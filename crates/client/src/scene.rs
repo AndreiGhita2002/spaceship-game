@@ -3,7 +3,7 @@
 use std::f32::consts::FRAC_PI_4;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Quat, Vec2, Vec3, vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
     BlockKind, DECK_HEIGHT, Entity, EntityKind, Item, Rect, Rng, ShipLayout, Stairs, World,
     megastructure,
@@ -245,14 +245,21 @@ impl Scene {
                 0.6..0.85 => vec3(0.45, 0.75, 1.0),
                 _ => vec3(1.0, 0.2, 0.12),
             };
-            let top = roof + Vec3::Z * 3.0;
-            add(top, housing * 0.6 + Vec3::Z, glow * 1.4, Layer::OutsideGlow);
             // Strips of light all the way round, further apart as they go down.
             for depth in [8.0, 26.0, 62.0] {
                 let size = tower.size.with_z(0.0) + vec3(0.5, 0.5, 0.6);
                 add(roof - Vec3::Z * depth, size, glow, Layer::OutsideGlow);
             }
-            let pos = top + Vec3::Z * 7.0;
+            // One big lamp on a wall, below the roof.
+            let mut rng = Rng((lamp * 1e6) as u64);
+            let side = [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y][(rng.unit() * 4.0) as usize];
+            let depth = rng.range(12.0, 22.0);
+            let along = side.yxz().abs();
+            let wall = side * tower.size * 0.5 - Vec3::Z * depth;
+            let on_wall = |out: f32| roof + ship.rotation().inverse() * (wall + side * out);
+            let size = along * tower.size * 0.4 + side.abs() * 1.6 + Vec3::Z * 3.0;
+            add(on_wall(0.8), size, glow * 1.4, Layer::OutsideGlow);
+            let pos = on_wall(7.0) + Vec3::Z * 1.5;
             self.lamps.push(Light { pos, range: 75.0, color: glow });
         }
     }
