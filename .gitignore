@@ -1,0 +1,4 @@
+/target
+/dist
+crates/client/dist
+.DS_Store

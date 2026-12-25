@@ -1,0 +1,50 @@
+# Spaceship Megastructure Coop Game
+
+Top-down co-op roguelike: a crew flies an oversized spaceship through a megastructure.
+Rust + raw wgpu (no Bevy), running natively and in the browser.
+
+## Working rules (from Iulia)
+- Commit whenever. Stay on `main` unless told otherwise. Do not make PRs.
+- Do not make art unless asked. Use ugly placeholders: boxes, cylinders, flat colours.
+- "Most things require multiple people" is a **design guideline**, not an in-game limit.
+  Never hard-block a lone player from doing something.
+- Any crew member can do any job; there are no fixed roles.
+
+## Commands
+- `cargo run`: native client
+- `cd crates/client && trunk serve`: web client on http://127.0.0.1:8080
+- `cargo test --workspace`: tests
+- `cargo clippy --workspace --all-targets`: lints. Also check the web target with
+  `cargo clippy -p client --target wasm32-unknown-unknown`
+
+## Architecture
+- `crates/sim`: the whole game state and its rules. No rendering, IO, clocks or windowing.
+- `crates/client`: window, input, wgpu renderer, HUD. Reads the sim, never mutates it except
+  through `World::step`.
+
+### Rules that keep multiplayer and saving possible
+- All gameplay state lives in `World`, and `World` must stay serde round-trippable.
+- State changes only through `World::step(inputs)`, one `PlayerInput` per player, at a fixed
+  `TICK_RATE`. Never use frame time or wall time in the sim.
+- Never assume a single player in the sim. "The local player" is a client concept.
+- One-off things the client should show (shots, later sounds) are returned as `Event`s, not stored.
+- Use `BTreeMap`, not `HashMap`, so iteration order is stable.
+- The plan is one authoritative simulation, not lockstep: float maths may differ between machines.
+
+### Coordinates
+- Z is up, units are metres, angles are radians counter-clockwise.
+- Everything aboard is in **ship-local** space: origin mid-ship, +Y is the bow. Crew physics
+  never sees the ship move. `Ship::to_local` maps the outside world in.
+- The renderer also works in ship-local space, so the outside moves around the ship.
+- Space is 3D (`Ship::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
+  undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
+
+### Vision
+- `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
+  `scene.wgsl` tests each pixel against it plus the 120 degree cone.
+- Each instance has a `Layer` saying what happens when it is out of sight: the ship goes dim,
+  creatures disappear, the outside goes black.
+- Hiding is only visual for now. A real server should avoid sending clients things they can't see.
+
+### Web limits
+- Must work on the WebGL2 fallback: no compute shaders, no storage buffers.
