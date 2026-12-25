@@ -10,7 +10,8 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
   Never hard-block a lone player from doing something.
 - Any crew member can do any job; there are no fixed roles.
 - Intended look, for when real art starts: atmospheric, maybe pixelated and lowpoly. The ship is
-  worn and ancient, mixing industrial and religious elements.
+  worn and ancient, mixing industrial and religious elements, or else biomechanical. Shaders are
+  very welcome.
 
 ## Commands
 - `cargo run`: native client
