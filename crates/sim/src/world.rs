@@ -133,6 +133,7 @@ pub struct World {
     pub operators: BTreeMap<StationKind, EntityId>,
     pub radar: Radar,
     pub biome: Biome,
+    /// Those of the biome.
     pub columns: Vec<Column>,
     pub debris: Vec<Debris>,
     next_entity: u32,
@@ -150,8 +151,7 @@ impl World {
             operators: BTreeMap::new(),
             radar: Radar::default(),
             biome: Biome::default(),
-            // Off the starboard bow: visible from the bridge, and in radar range.
-            columns: vec![Column { pos: vec2(22.0, 60.0), radius: 7.0 }],
+            columns: Biome::default().columns(),
             debris: debris::field(seed),
             next_entity: 0,
         };
@@ -257,6 +257,7 @@ impl World {
     ) {
         if let Some(biome) = input.biome {
             self.biome = biome;
+            self.columns = biome.columns();
             self.radar.forget_echoes();
         }
         if input.interact {

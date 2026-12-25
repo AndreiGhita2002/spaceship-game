@@ -95,8 +95,6 @@ pub struct Scene {
     pub lamps: Vec<Light>,
     /// On the ship's ceilings, in the same order as `vision::light_maps`.
     pub ceiling_lights: Vec<Light>,
-    /// Where the columns are, and their radius. They cast shadows in sunlight.
-    pub columns: Vec<Vec3>,
 }
 
 /// Eyes, guns and the mouse cursor all work at this height above the floor.
@@ -336,16 +334,8 @@ impl Scene {
         for column in &world.columns {
             let base = world.ship.to_local(column.pos.extend(megastructure::ABYSS_Z));
             let size = vec3(column.radius * 2.0, column.radius * 2.0, COLUMN_TOP - base.z);
-            self.columns.push(base.with_z(column.radius));
-            let is_concrete = world.biome == Biome::Concrete;
-            let color = match world.biome {
-                Biome::Towers => vec3(0.55, 0.42, 0.36),
-                Biome::Concrete | Biome::Space => Vec3::splat(0.6),
-            };
+            let color = vec3(0.55, 0.42, 0.36);
             self.cylinders.push(instance(base, size, 0.0, color, Layer::Outside));
-            if is_concrete {
-                continue;
-            }
             // Warning lights around it.
             let glow = vec3(1.0, 0.2, 0.12);
             for z in [-4.0, -30.0, -70.0] {

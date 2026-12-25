@@ -1,12 +1,12 @@
 //! Placeholder megastructure: an endless field of huge towers below the flight plane, generated
 //! from the seed on demand so it never needs saving or sending, and columns that cross the plane.
 
-use glam::{Vec2, Vec3, vec3};
+use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::Rng;
 
-/// What the megastructure looks like around the ship. The columns and debris are the same in all.
+/// What the megastructure looks like around the ship. The debris is the same in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Biome {
     /// Dark, dusty towers with lamps on them.
@@ -20,6 +20,15 @@ pub enum Biome {
 
 impl Biome {
     pub const ALL: [Self; 3] = [Self::Towers, Self::Concrete, Self::Space];
+
+    /// The columns in this biome.
+    pub fn columns(self) -> Vec<Column> {
+        match self {
+            // Off the starboard bow: visible from the bridge, and in radar range.
+            Self::Towers => vec![Column { pos: vec2(22.0, 60.0), radius: 7.0 }],
+            Self::Concrete | Self::Space => Vec::new(),
+        }
+    }
 
     /// Some biomes have an endless wall along the Y axis. Everything past this X is solid.
     pub fn wall(self) -> Option<f32> {

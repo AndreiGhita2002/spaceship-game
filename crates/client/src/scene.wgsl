@@ -114,8 +114,7 @@ fn space_sunshine(p: vec3<f32>, blur: f32) -> f32 {
     let far = max(a, b);
     let enter = max(max(near.x, near.y), max(near.z, 0.0));
     let leave = min(min(far.x, far.y), far.z);
-    let light = 1.0 - smoothstep(0.0, blur, leave - enter);
-    return light * past_columns(p, sun.xy, blur);
+    return 1.0 - smoothstep(0.0, blur, leave - enter);
 }
 
 // How far the panels on the wall stick out. Takes metres along the wall and up.

@@ -21,7 +21,7 @@ Usage: spaceship [options]
 Starting point:
   --deck N            start on this deck (0 is the top one)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
-  --ship X,Y          put the ship here in the megastructure; the column is at 22,60
+  --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
   --camera DEGREES    camera angle, 30 to 90
   --biome NAME        towers, concrete or space
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see

@@ -73,7 +73,7 @@ Still check the web build too when touching rendering, input or `app.rs`.
   replaced each time the beam passes and fade in between. The map shows nothing else.
 - Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
   client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
-- `World::columns` are obstacles: the ship collides with them, which adds to `Ship::damage`. Damage
+- `World::columns` are obstacles, loaded from the biome: the ship collides with them, which adds to `Ship::damage`. Damage
   is only shown on the ship map so far. The towers from `megastructure.rs` are scenery below the ship.
 - `World::debris` (`debris.rs`) drifts around the ship. Its shape is made in the sim (`Debris::parts`),
   so the renderer and the radar agree on it.
@@ -107,13 +107,12 @@ Still check the web build too when touching rendering, input or `app.rs`.
   map as the player's sight, and the closest `MAX_LIGHTS` lamps on the megastructure. The outside is
   meant to be dark apart from those lamps; the background light is a setting.
 
-- `World::biome` picks the scenery (`--biome`, or the settings). The ship, columns and debris are the
-  same in all of them. New ones need a `palette` in `scene.rs` and a number in `common.wgsl`.
+- `World::biome` picks the scenery (`--biome`, or the settings). The ship and debris are the same in
+  all of them, but obstacles (`Biome::columns`, `Biome::wall`) belong to the biome. New ones need a `palette` in `scene.rs` and a number in `common.wgsl`.
   - Concrete: the ground detail, ceiling and shadows are all worked out in the shaders: `sunshine` in
-    `common.wgsl` follows a point towards the sun and asks if the ceiling, the ship or a column is in
-    the way. The ceiling itself is never drawn.
+    `common.wgsl` follows a point towards the sun and asks if the ceiling or the ship is in the way. The ceiling itself is never drawn.
   - Space: outside the megastructure, beside one of its walls. The wall is solid (`Biome::wall`) for the
-    ship, debris and radar. `space_sunshine` works out the shadows of the ship and columns. The wall is
+    ship, debris and radar. `space_sunshine` works out the shadow of the ship. The wall is
     cut off below the ship when it would be between the camera and the ship.
 
 ### Git

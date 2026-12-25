@@ -18,8 +18,6 @@ use crate::{
 };
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// How many can cast shadows. Must match `common.wgsl`.
-const MAX_COLUMNS: usize = 4;
 const SAMPLES: u32 = 4;
 /// Distances and dust. Every browser can draw to this.
 const SMALL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -45,7 +43,6 @@ struct Globals {
     output: Vec4,
     outside: Vec4,
     unseen: Vec4,
-    columns: [Vec4; MAX_COLUMNS],
     lamps: [GpuLight; MAX_LIGHTS],
     ceiling_lights: [GpuLight; MAX_LIGHTS],
 }
@@ -662,9 +659,6 @@ impl Renderer {
                 };
                 color.powf(2.2).extend(dimmed)
             },
-            columns: std::array::from_fn(|i| {
-                frame.scene.columns.get(i).map_or(Vec4::ZERO, |column| column.extend(0.0))
-            }),
             lamps: gpu_lights(&frame.scene.lamps),
             ceiling_lights: gpu_lights(&frame.scene.ceiling_lights),
         };

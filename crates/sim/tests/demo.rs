@@ -514,14 +514,16 @@ fn ceiling_lights_are_not_inside_walls() {
 }
 
 #[test]
-fn switching_biome_leaves_everything_else_alone() {
+fn switching_biome_changes_only_the_surroundings() {
     let mut world = World::demo(7);
     world.add_player(P1);
     let mut switched = world.clone();
     run(&mut world, 1, PlayerInput::default());
     run(&mut switched, 1, PlayerInput { biome: Some(Biome::Concrete), ..Default::default() });
     assert_eq!(switched.biome, Biome::Concrete);
+    assert!(switched.columns.is_empty(), "the column belongs to the towers");
     switched.biome = world.biome;
+    switched.columns = world.columns.clone();
     assert_eq!(switched, world);
 }
 

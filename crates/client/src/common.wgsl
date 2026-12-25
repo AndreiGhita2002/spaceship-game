@@ -1,7 +1,6 @@
 // Shared by scene.wgsl and dust.wgsl: added to the start of both.
 
 const MAX_LIGHTS: i32 = 16;
-const MAX_COLUMNS: i32 = 4;
 
 struct Light {
     // w: how far it reaches, or 0 if unused
@@ -31,8 +30,6 @@ struct Globals {
     // rgb: colour of the outside where the player can't see it, or if w is 1, what to multiply its
     // brightness with
     unseen: vec4<f32>,
-    // xy: position, z: radius, or 0 if unused
-    columns: array<vec4<f32>, MAX_COLUMNS>,
     lamps: array<Light, MAX_LIGHTS>,
     ceiling_lights: array<Light, MAX_LIGHTS>,
 }
@@ -242,22 +239,6 @@ fn sunshine(p: vec3<f32>, blur: f32) -> f32 {
         let half = (globals.hull.zw - globals.hull.xy) * 0.5;
         let offset = abs(p.xy - local_slope * p.z - (globals.hull.xy + globals.hull.zw) * 0.5) - half;
         light *= smoothstep(-blur, blur, max(offset.x, offset.y));
-    }
-    return light * past_columns(p, local_slope, blur);
-}
-
-// 0..1: does light coming from this level direction get past the columns?
-fn past_columns(p: vec3<f32>, towards: vec2<f32>, blur: f32) -> f32 {
-    var light = 1.0;
-    for (var i = 0; i < MAX_COLUMNS; i++) {
-        let column = globals.columns[i];
-        let offset = column.xy - p.xy;
-        let along = dot(offset, normalize(towards));
-        // Surfaces of the column itself are shaded by the way they face.
-        if column.z > 0.0 && along > 0.0 && length(offset) > column.z + 0.5 {
-            let aside = sqrt(max(dot(offset, offset) - along * along, 0.0));
-            light *= smoothstep(column.z - blur, column.z + blur, aside);
-        }
     }
     return light;
 }
