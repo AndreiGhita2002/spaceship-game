@@ -149,8 +149,8 @@ impl World {
             players: BTreeMap::new(),
             operators: BTreeMap::new(),
             radar: Radar::default(),
-            // Off the starboard bow: visible from the bridge, and in radar range.
             biome: Biome::default(),
+            // Off the starboard bow: visible from the bridge, and in radar range.
             columns: vec![Column { pos: vec2(22.0, 60.0), radius: 7.0 }],
             debris: debris::field(seed),
             next_entity: 0,
@@ -232,13 +232,18 @@ impl World {
                 events.push(Event::Impact { pos, severity });
             }
         }
+        if let Some(wall) = self.biome.wall()
+            && let Some((pos, severity)) = self.ship.collide_wall(self.layout.hull, wall)
+        {
+            events.push(Event::Impact { pos, severity });
+        }
         for debris in &mut self.debris {
-            debris.step(self.ship.pos.truncate(), &self.columns);
+            debris.step(self.ship.pos.truncate(), &self.columns, self.biome.wall());
             if let Some((pos, severity)) = self.ship.hit_debris(self.layout.hull, debris) {
                 events.push(Event::Impact { pos, severity });
             }
         }
-        self.radar.step(self.tick, &self.ship, &self.columns, &self.debris);
+        self.radar.step(self.tick, &self.ship, &self.columns, self.biome.wall(), &self.debris);
         self.tick += 1;
         events
     }
@@ -252,6 +257,7 @@ impl World {
     ) {
         if let Some(biome) = input.biome {
             self.biome = biome;
+            self.radar.forget_echoes();
         }
         if input.interact {
             if let Some(station) = self.station_used_by(id) {

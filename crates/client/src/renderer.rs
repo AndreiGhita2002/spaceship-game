@@ -646,7 +646,11 @@ impl Renderer {
             ),
             outside: vec4(
                 frame.background_light,
-                f32::from(u8::from(frame.biome == Biome::Concrete)),
+                match frame.biome {
+                    Biome::Towers => 0.0,
+                    Biome::Concrete => 1.0,
+                    Biome::Space => 2.0,
+                },
                 0.0,
                 0.0,
             ),

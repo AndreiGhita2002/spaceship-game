@@ -90,7 +90,7 @@ impl Debris {
         self.radius.powi(3)
     }
 
-    pub(crate) fn step(&mut self, ship: Vec2, columns: &[Column]) {
+    pub(crate) fn step(&mut self, ship: Vec2, columns: &[Column], wall: Option<f32>) {
         if self.vel.length() > MAX_DRIFT {
             self.vel *= 1.0 - DRAG * DT;
         }
@@ -100,6 +100,15 @@ impl Debris {
         // Leaving on one side of the field means coming back on the other.
         let offset = self.pos - ship;
         self.pos = ship + (offset + FIELD).rem_euclid(Vec2::splat(FIELD * 2.0)) - FIELD;
+
+        // Some of the debris is inside the wall, where nobody sees it. It has to stay there.
+        if let Some(wall) = wall
+            && (self.pos.x - wall).abs() < self.radius
+        {
+            let side = if self.pos.x < wall { -1.0 } else { 1.0 };
+            self.pos.x = wall + side * self.radius;
+            self.vel.x = side * self.vel.x.abs();
+        }
 
         for column in columns {
             let away = self.pos - column.pos;

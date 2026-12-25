@@ -32,6 +32,8 @@ pub enum Layer {
     Ground = 7,
     /// Like `Outside`, but it moves, so it is hidden instead of dimmed.
     Drifting = 8,
+    /// Like `Outside`, but with the surface of the megastructure's outer wall.
+    Wall = 9,
 }
 
 /// Colours that belong to a biome.
@@ -49,6 +51,9 @@ pub fn palette(biome: Biome) -> Palette {
         }
         Biome::Concrete => {
             Palette { unseen: vec3(0.525, 0.513, 0.489), remembered: vec3(0.50, 0.53, 0.60) }
+        }
+        Biome::Space => {
+            Palette { unseen: vec3(0.449, 0.417, 0.375), remembered: vec3(0.50, 0.53, 0.60) }
         }
     }
 }
@@ -251,13 +256,17 @@ impl Scene {
         }
     }
 
-    pub fn add_outside(&mut self, world: &World) {
+    pub fn add_outside(&mut self, world: &World, camera: Vec3) {
         let ship = &world.ship;
         if world.biome == Biome::Concrete {
             // The shader draws all the detail, and works out the shadows of the ceiling.
             let size = vec3(5000.0, 5000.0, 1.0);
             let pos = Vec3::Z * (megastructure::GROUND_Z - size.z);
             self.solid_cubes.push(instance(pos, size, 0.0, Vec3::splat(0.66), Layer::Ground));
+            return;
+        }
+        if let Some(wall) = world.biome.wall() {
+            self.add_wall(world, wall, camera);
             return;
         }
         for tower in megastructure::towers_near(world.seed, ship.pos, VIEW_DISTANCE) {
@@ -296,13 +305,43 @@ impl Scene {
         }
     }
 
+    /// The outside of the megastructure. The shader draws the detail on it.
+    fn add_wall(&mut self, world: &World, wall: f32, camera: Vec3) {
+        const STRIP: f32 = 14.0;
+        const THICKNESS: f32 = 600.0;
+        let ship = &world.ship;
+        // When the camera would be inside the wall, cut it off below the ship to look over it.
+        let camera_x = (ship.pos + ship.rotation() * camera).x;
+        let in_front = ((wall - camera_x) / 25.0).clamp(0.0, 1.0);
+        let top = -4.0 + 600.0 * in_front * in_front;
+        let mut add = |y: f32, width: f32, bottom: f32| {
+            let base = ship.to_local(vec3(wall + THICKNESS * 0.5, y, bottom));
+            let size = vec3(THICKNESS, width, top - bottom);
+            let color = vec3(0.60, 0.57, 0.53);
+            self.solid_cubes.push(instance(base, size, -ship.heading, color, Layer::Wall));
+        };
+        add(ship.pos.y, 6000.0, megastructure::WALL_BOTTOM);
+        // Uneven bits hanging off the bottom.
+        let first = ((ship.pos.y - VIEW_DISTANCE) / STRIP).floor() as i32;
+        let last = ((ship.pos.y + VIEW_DISTANCE) / STRIP).ceil() as i32;
+        for i in first..=last {
+            let mut rng = Rng(world.seed ^ (i as u32 as u64) << 20);
+            let depth = 1.0 + 26.0 * rng.unit().powi(2);
+            let width = STRIP * rng.range(0.4, 1.0);
+            add(i as f32 * STRIP, width, megastructure::WALL_BOTTOM - depth);
+        }
+    }
+
     pub fn add_columns(&mut self, world: &World) {
         for column in &world.columns {
             let base = world.ship.to_local(column.pos.extend(megastructure::ABYSS_Z));
             let size = vec3(column.radius * 2.0, column.radius * 2.0, COLUMN_TOP - base.z);
             self.columns.push(base.with_z(column.radius));
             let is_concrete = world.biome == Biome::Concrete;
-            let color = if is_concrete { Vec3::splat(0.6) } else { vec3(0.55, 0.42, 0.36) };
+            let color = match world.biome {
+                Biome::Towers => vec3(0.55, 0.42, 0.36),
+                Biome::Concrete | Biome::Space => Vec3::splat(0.6),
+            };
             self.cylinders.push(instance(base, size, 0.0, color, Layer::Outside));
             if is_concrete {
                 continue;
@@ -333,6 +372,9 @@ impl Scene {
         let ship = &world.ship;
         let to_ship = ship.rotation().inverse();
         for debris in &world.debris {
+            if world.biome.wall().is_some_and(|wall| debris.pos.x > wall) {
+                continue; // inside the wall
+            }
             let middle = ship.to_local(debris.pos.extend(0.0));
             let tint = Rng(debris.shape.into()).unit();
             let color = vec3(0.45, 0.47, 0.5).lerp(vec3(0.55, 0.33, 0.2), tint);

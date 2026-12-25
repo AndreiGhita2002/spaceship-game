@@ -91,6 +91,97 @@ fn concrete_ground(p: vec3<f32>, base: vec3<f32>, far: f32) -> vec3<f32> {
     return base * shade * (concrete_ambient() + CONCRETE_SUNLIGHT * CONCRETE_SUN.z * sun);
 }
 
+// The sun outside the megastructure, in megastructure space. It is off to port, so the ship is
+// between it and the wall.
+const SPACE_SUN: vec3<f32> = vec3<f32>(-0.8152, -0.2398, 0.5275);
+const SPACE_SUNLIGHT: vec3<f32> = vec3<f32>(1.75, 1.66, 1.5);
+// Top and bottom of the ship.
+const SHIP_TOP: f32 = 2.5;
+const SHIP_BOTTOM: f32 = -2.8;
+
+// There is no air to scatter light into the shadows.
+fn space_ambient() -> vec3<f32> {
+    return vec3<f32>(0.010, 0.012, 0.018) + vec3<f32>(0.25) * globals.outside.x;
+}
+
+// 0..1: does the sun outside the megastructure reach this ship-local point?
+fn space_sunshine(p: vec3<f32>, blur: f32) -> f32 {
+    let sun = to_ship(SPACE_SUN);
+    // How much of the ship a ray towards the sun goes through.
+    let a = (vec3<f32>(globals.hull.xy, SHIP_BOTTOM) - p) / sun;
+    let b = (vec3<f32>(globals.hull.zw, SHIP_TOP) - p) / sun;
+    let near = min(a, b);
+    let far = max(a, b);
+    let enter = max(max(near.x, near.y), max(near.z, 0.0));
+    let leave = min(min(far.x, far.y), far.z);
+    let light = 1.0 - smoothstep(0.0, blur, leave - enter);
+    return light * past_columns(p, sun.xy, blur);
+}
+
+// How far the panels on the wall stick out. Takes metres along the wall and up.
+fn wall_height(p: vec2<f32>) -> f32 {
+    let row = floor(p.y / 9.0);
+    let big = hash(vec2<f32>(floor(p.x / 17.0 + hash(vec2<f32>(row, 5.0))), row) + 31.0);
+    let small = hash(floor(p / vec2<f32>(4.25, 3.0)) + 57.0);
+    return 1.4 * step(0.72, big) + 0.5 * step(0.8, small);
+}
+
+// Colour of the megastructure's outer wall, with light. `far` is the distance to the camera.
+fn outer_wall(p: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, far: f32) -> vec3<f32> {
+    // Where it is cut open to look at the ship.
+    if normal.z > 0.5 {
+        return vec3<f32>(0.012, 0.013, 0.017);
+    }
+    let light = max(dot(normal, to_ship(SPACE_SUN)), 0.0);
+    // Only the front has any detail.
+    if dot(normal, to_ship(vec3<f32>(-1.0, 0.0, 0.0))) < 0.5 {
+        return base * 0.7 * (space_ambient() + SPACE_SUNLIGHT * light * space_sunshine(p, 0.1));
+    }
+    let at = to_world(p).yz;
+    let pixel = pixel_size(far);
+
+    let height = wall_height(at);
+    var shade = 0.7 + 0.35 * hash(floor(at / vec2<f32>(4.25, 3.0)) + 11.0);
+    shade *= 0.75 + 0.5 * bumps(at / vec2<f32>(23.0, 40.0));
+    // Streaks running down.
+    shade *= 1.0 - 0.3 * smoothstep(0.55, 0.9, bumps(at * vec2<f32>(0.9, 0.05)));
+    // Seams, no thinner than a pixel but fainter instead.
+    let part = fract(at / vec2<f32>(4.25, 3.0)) * vec2<f32>(4.25, 3.0);
+    let to_edge = min(part, vec2<f32>(4.25, 3.0) - part);
+    let gap = max(0.07, pixel * 0.7);
+    shade *= 1.0 - 0.55 * (0.07 / gap) * (1.0 - smoothstep(gap * 0.5, gap * 1.5, min(to_edge.x, to_edge.y)));
+
+    // Panels that stick out cast shadows on the ones behind them.
+    var sun = space_sunshine(p, max(0.1, pixel));
+    for (var i = 1; i <= 6; i++) {
+        let out = f32(i) * 0.3;
+        if wall_height(at + SPACE_SUN.yz / -SPACE_SUN.x * out) > height + out {
+            sun = 0.0;
+        }
+    }
+    return base * shade * (space_ambient() + SPACE_SUNLIGHT * light * sun);
+}
+
+// Colour of the sky. Takes a direction in megastructure space, which must point down.
+fn stars(dir: vec3<f32>) -> vec3<f32> {
+    let pixel = 0.354 / globals.output.z;
+    let flat_dir = dir.xy / -dir.z;
+    var light = vec3<f32>(0.0);
+    // Many faint ones and a few bright ones.
+    for (var i = 0; i < 2; i++) {
+        let size = select(0.045, 0.014, i == 0);
+        let cell = floor(flat_dir / size);
+        let seed = cell + f32(i) * 91.0;
+        let spot = (cell + 0.15 + 0.7 * vec2<f32>(hash(seed + 3.0), hash(seed + 47.0))) * size;
+        let off = distance(normalize(vec3<f32>(spot, -1.0)), dir) / pixel;
+        let brightness = pow(hash(seed + 19.0), select(3.0, 7.0, i == 0)) * select(1.0, 0.5, i == 0);
+        let tint = mix(vec3<f32>(1.0, 0.8, 0.6), vec3<f32>(0.7, 0.85, 1.0), hash(seed + 73.0));
+        let radius = select(1.6, 1.1, i == 0);
+        light += tint * brightness * (1.0 - smoothstep(radius * 0.4, radius, off));
+    }
+    return light;
+}
+
 const CONCRETE_SUNLIGHT: vec3<f32> = vec3<f32>(1.5, 1.36, 1.12);
 
 // Light in the shadows. The background light setting makes it stronger.
@@ -133,7 +224,8 @@ fn outside_visibility(p: vec3<f32>) -> f32 {
 }
 
 fn is_outside(layer: i32) -> bool {
-    return layer == OUTSIDE || layer == OUTSIDE_GLOW || layer == GROUND || layer == DRIFTING;
+    return layer == OUTSIDE || layer == OUTSIDE_GLOW || layer == GROUND || layer == DRIFTING
+        || layer == WALL;
 }
 
 // Moving things would give away what is going on out of sight.
@@ -202,7 +294,13 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let camera = globals.camera.xyz;
     let dir = pixel_ray(clip.xy / globals.output.yz);
     let visible = seen(camera.xy + dir.xy * ((globals.params.z - camera.z) / dir.z));
-    return vec4<f32>(encode(outside_color(behind_dust(fog_color(), clip.xy, FAR), visible)), 1.0);
+    var color = vec3<f32>(0.0);
+    if in_space() {
+        color = stars(normalize(to_world(dir) - to_world(vec3<f32>(0.0))));
+    } else {
+        color = behind_dust(fog_color(), clip.xy, FAR);
+    }
+    return vec4<f32>(encode(outside_color(color, visible)), 1.0);
 }
 
 @fragment
@@ -217,9 +315,14 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     var color = in.color.rgb;
     if in.layer == GROUND {
         color = concrete_ground(in.world, color, distance(in.world, camera));
+    } else if in.layer == WALL {
+        color = outer_wall(in.world, normal, color, distance(in.world, camera));
+    } else if (in.layer == OUTSIDE || in.layer == DRIFTING) && in_space() {
+        let sun = max(dot(normal, to_ship(SPACE_SUN)), 0.0) * space_sunshine(in.world + normal * 0.2, 0.1);
+        color *= space_ambient() + SPACE_SUNLIGHT * sun + lamp_light(in.world, normal);
     } else if (in.layer == OUTSIDE || in.layer == DRIFTING) && in_concrete() {
         // Moved out a little, so that nothing shades itself.
-        let sun = max(dot(normal, concrete_sun()), 0.0) * sunshine(in.world + normal * 0.2, 0.3);
+        let sun = max(dot(normal, to_ship(CONCRETE_SUN)), 0.0) * sunshine(in.world + normal * 0.2, 0.3);
         color *= concrete_ambient() * (1.0 + 0.5 * normal.z) + CONCRETE_SUNLIGHT * sun;
     } else if in.layer == OUTSIDE || in.layer == DRIFTING {
         color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);

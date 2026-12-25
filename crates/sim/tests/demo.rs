@@ -524,3 +524,22 @@ fn switching_biome_leaves_everything_else_alone() {
     switched.biome = world.biome;
     assert_eq!(switched, world);
 }
+
+#[test]
+fn the_wall_in_space_stops_the_ship_and_debris_and_shows_on_the_radar() {
+    let mut world = World::demo(7);
+    world.add_player(P1);
+    run(&mut world, 1, PlayerInput { biome: Some(Biome::Space), ..Default::default() });
+    let wall = world.biome.wall().unwrap();
+    let start_inside: Vec<bool> = world.debris.iter().map(|d| d.pos.x > wall).collect();
+    for _ in 0..600 {
+        world.ship.vel.x = 20.0;
+        run(&mut world, 1, PlayerInput::default());
+        assert!(world.ship.pos.x + world.layout.hull.max.x < wall + 0.5);
+    }
+    assert!(!world.ship.damage.is_empty());
+    assert!(start_inside.contains(&true) && start_inside.contains(&false));
+    assert!(world.debris.iter().all(|d| (d.pos.x - wall).abs() > d.radius - 0.1));
+    let on_wall = world.radar.echoes().filter(|echo| (echo.pos.x - wall).abs() < 0.6).count();
+    assert!(on_wall > 100, "{on_wall}");
+}

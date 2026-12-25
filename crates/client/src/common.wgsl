@@ -26,7 +26,7 @@ struct Globals {
     // w: 1 to see everything
     output: vec4<f32>,
     // x: 0..1, light outside that doesn't come from lamps
-    // y: 1 in the concrete biome
+    // y: the biome. 0: towers, 1: concrete, 2: space
     outside: vec4<f32>,
     // rgb: colour of the outside where the player can't see it, or if w is 1, what to multiply its
     // brightness with
@@ -54,6 +54,7 @@ const GLOW: i32 = 5;
 const OUTSIDE_GLOW: i32 = 6;
 const GROUND: i32 = 7;
 const DRIFTING: i32 = 8;
+const WALL: i32 = 9;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
@@ -143,7 +144,11 @@ fn pixel_ray(at: vec2<f32>) -> vec3<f32> {
 }
 
 fn in_concrete() -> bool {
-    return globals.outside.y > 0.5;
+    return globals.outside.y == 1.0;
+}
+
+fn in_space() -> bool {
+    return globals.outside.y == 2.0;
 }
 
 fn fog_color() -> vec3<f32> {
@@ -155,6 +160,9 @@ fn fog_color() -> vec3<f32> {
 
 // Fog by depth and distance, but not by zoom.
 fn fog_amount(p: vec3<f32>) -> f32 {
+    if in_space() {
+        return 0.0;
+    }
     let offset = p - vec3<f32>(globals.viewer.xy, 0.0);
     return 1.0 - exp(-pow(length(offset) / globals.params.w, 2.0) * 3.0);
 }
@@ -173,6 +181,12 @@ fn to_world(p: vec3<f32>) -> vec3<f32> {
         p.x * turn.y + p.y * turn.x + globals.ship.y,
         p.z,
     );
+}
+
+// A direction in megastructure space to ship-local.
+fn to_ship(v: vec3<f32>) -> vec3<f32> {
+    let turn = globals.ship.zw;
+    return vec3<f32>(v.x * turn.x + v.y * turn.y, v.y * turn.x - v.x * turn.y, v.z);
 }
 
 fn hash(p: vec2<f32>) -> f32 {
@@ -222,18 +236,23 @@ fn sunshine(p: vec3<f32>, blur: f32) -> f32 {
     let world = to_world(p);
     let slope = CONCRETE_SUN.xy / CONCRETE_SUN.z;
     var light = 1.0 - ceiling(world.xy + slope * (CEILING_Z - world.z), blur);
-    let turn = globals.ship.zw;
-    let local_slope = vec2<f32>(slope.x * turn.x + slope.y * turn.y, slope.y * turn.x - slope.x * turn.y);
+    let local_slope = to_ship(vec3<f32>(slope, 0.0)).xy;
     // The ship.
     if p.z < -3.0 {
         let half = (globals.hull.zw - globals.hull.xy) * 0.5;
         let offset = abs(p.xy - local_slope * p.z - (globals.hull.xy + globals.hull.zw) * 0.5) - half;
         light *= smoothstep(-blur, blur, max(offset.x, offset.y));
     }
+    return light * past_columns(p, local_slope, blur);
+}
+
+// 0..1: does light coming from this level direction get past the columns?
+fn past_columns(p: vec3<f32>, towards: vec2<f32>, blur: f32) -> f32 {
+    var light = 1.0;
     for (var i = 0; i < MAX_COLUMNS; i++) {
         let column = globals.columns[i];
         let offset = column.xy - p.xy;
-        let along = dot(offset, normalize(local_slope));
+        let along = dot(offset, normalize(towards));
         // Surfaces of the column itself are shaded by the way they face.
         if column.z > 0.0 && along > 0.0 && length(offset) > column.z + 0.5 {
             let aside = sqrt(max(dot(offset, offset) - along * along, 0.0));
@@ -241,13 +260,6 @@ fn sunshine(p: vec3<f32>, blur: f32) -> f32 {
         }
     }
     return light;
-}
-
-// The direction to the sun of the concrete biome, ship-local.
-fn concrete_sun() -> vec3<f32> {
-    let turn = globals.ship.zw;
-    let sun = CONCRETE_SUN;
-    return vec3<f32>(sun.x * turn.x + sun.y * turn.y, sun.y * turn.x - sun.x * turn.y, sun.z);
 }
 
 // Size in metres of a pixel at some distance from the camera.

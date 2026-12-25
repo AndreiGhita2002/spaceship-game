@@ -153,7 +153,7 @@ impl Game {
 
         let mut scene = Scene::default();
         scene.add_ship(&view, viewer);
-        scene.add_outside(&view);
+        scene.add_outside(&view, self.camera(eye, screen).eye);
         scene.add_columns(&view);
         scene.pick_lamps(eye);
         scene.add_debris(&view);

@@ -46,7 +46,7 @@ fn density(p: vec3<f32>, detailed: bool) -> f32 {
 fn fs_dust(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let camera = globals.camera.xyz;
     let end = unpack_distance(textureLoad(distances, vec2<i32>(clip.xy), 0));
-    if end <= 0.0 {
+    if end <= 0.0 || in_space() {
         return vec4<f32>(0.0);
     }
     let size = vec2<f32>(textureDimensions(distances));

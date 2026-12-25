@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Rng;
 
-/// What the megastructure looks like around the ship. Only scenery for now: obstacles stay the same.
+/// What the megastructure looks like around the ship. The columns and debris are the same in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Biome {
     /// Dark, dusty towers with lamps on them.
@@ -14,7 +14,23 @@ pub enum Biome {
     Towers,
     /// A flat concrete plain, with the sun shining through a broken ceiling high above.
     Concrete,
+    /// Outside the megastructure, next to one of its walls, with nothing but stars beyond.
+    Space,
 }
+
+impl Biome {
+    pub const ALL: [Self; 3] = [Self::Towers, Self::Concrete, Self::Space];
+
+    /// Some biomes have an endless wall along the Y axis. Everything past this X is solid.
+    pub fn wall(self) -> Option<f32> {
+        (self == Self::Space).then_some(WALL_X)
+    }
+}
+
+/// To starboard of where the ship starts.
+const WALL_X: f32 = 26.0;
+/// Where the wall in the space biome ends, though some parts hang lower.
+pub const WALL_BOTTOM: f32 = -36.0;
 
 /// Height of the plain in the concrete biome.
 pub const GROUND_Z: f32 = -140.0;

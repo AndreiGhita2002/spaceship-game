@@ -23,7 +23,7 @@ Starting point:
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --ship X,Y          put the ship here in the megastructure; the column is at 22,60
   --camera DEGREES    camera angle, 30 to 90
-  --biome NAME        towers or concrete
+  --biome NAME        towers, concrete or space
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
   --cone              see only in a cone instead of in every direction
@@ -152,6 +152,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 options.biome = match value()?.to_ascii_lowercase().as_str() {
                     "towers" => Biome::Towers,
                     "concrete" => Biome::Concrete,
+                    "space" => Biome::Space,
                     other => return Err(format!("unknown biome '{other}'")),
                 }
             }

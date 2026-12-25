@@ -1,4 +1,4 @@
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{DT, Debris, Rect, megastructure::Column};
@@ -103,8 +103,27 @@ impl Ship {
         }
         let towards = (center - contact).try_normalize().unwrap_or(Vec2::Y);
         let normal = self.rotation() * towards.extend(0.0);
-        self.pos -= normal * (column.radius - gap);
+        self.bump(contact, normal, column.radius - gap)
+    }
 
+    /// Like `collide`, for a wall that fills everything past some X.
+    pub(crate) fn collide_wall(&mut self, hull: Rect, wall: f32) -> Option<(Vec2, f32)> {
+        let corners =
+            [hull.min, vec2(hull.max.x, hull.min.y), hull.max, vec2(hull.min.x, hull.max.y)]
+                .map(|corner| (corner, self.pos.x + (self.rotation() * corner.extend(0.0)).x));
+        let furthest = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        if furthest <= wall {
+            return None;
+        }
+        // A whole side can hit at once, and then the middle of it gets the dent.
+        let touching = corners.iter().filter(|c| c.1 > furthest - 0.2);
+        let contact = touching.clone().map(|c| c.0).sum::<Vec2>() / touching.count() as f32;
+        self.bump(contact, Vec3::X, furthest - wall)
+    }
+
+    /// Pushes the ship back along `normal`, which points into the obstacle.
+    fn bump(&mut self, contact: Vec2, normal: Vec3, depth: f32) -> Option<(Vec2, f32)> {
+        self.pos -= normal * depth;
         let speed = self.vel.dot(normal);
         if speed <= 0.0 {
             return None;

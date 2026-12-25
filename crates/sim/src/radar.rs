@@ -80,7 +80,19 @@ impl Radar {
     /// uneven surfaces apart.
     pub const HEIGHTS: [f32; 3] = [-0.9, 0.0, 0.9];
 
-    pub(crate) fn step(&mut self, tick: u64, ship: &Ship, columns: &[Column], debris: &[Debris]) {
+    /// For when the surroundings are replaced.
+    pub(crate) fn forget_echoes(&mut self) {
+        self.echoes.clear();
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        tick: u64,
+        ship: &Ship,
+        columns: &[Column],
+        wall: Option<f32>,
+        debris: &[Debris],
+    ) {
         self.contacts.retain(|c| tick < c.seen_at + CONTACT_TICKS);
         let period = match self.mode {
             RadarMode::Auto => AUTO_PERIOD,
@@ -92,7 +104,7 @@ impl Radar {
             self.phase = (self.phase + DT / period / RAYS_PER_TICK as f32).fract();
             let dir = Vec2::from_angle(self.beam() + ship.heading);
             for (level, height) in Self::HEIGHTS.into_iter().enumerate() {
-                self.cast(tick, origin, dir, level, height, columns, debris);
+                self.cast(tick, origin, dir, level, height, columns, wall, debris);
             }
         }
     }
@@ -106,11 +118,14 @@ impl Radar {
         level: usize,
         height: f32,
         columns: &[Column],
+        wall: Option<f32>,
         debris: &[Debris],
     ) {
+        let wall = wall.filter(|_| dir.x > 0.0).map(|wall| (wall - origin.x) / dir.x);
         let fixed = columns
             .iter()
             .filter_map(|c| ray_circle(origin, dir, c.pos, c.radius))
+            .chain(wall.filter(|distance| *distance >= 0.0))
             .fold(f32::INFINITY, f32::min);
         let moving = debris
             .iter()

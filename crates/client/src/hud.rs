@@ -78,7 +78,7 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
             egui::ComboBox::from_label("Biome")
                 .selected_text(format!("{:?}", settings.biome))
                 .show_ui(ui, |ui| {
-                    for biome in [Biome::Towers, Biome::Concrete] {
+                    for biome in Biome::ALL {
                         ui.selectable_value(&mut settings.biome, biome, format!("{biome:?}"));
                     }
                 });

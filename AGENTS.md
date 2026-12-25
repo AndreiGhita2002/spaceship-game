@@ -107,10 +107,14 @@ Still check the web build too when touching rendering, input or `app.rs`.
   map as the player's sight, and the closest `MAX_LIGHTS` lamps on the megastructure. The outside is
   meant to be dark apart from those lamps; the background light is a setting.
 
-- `World::biome` picks the scenery (`--biome`, or the settings). It changes nothing about the ship or the
-  obstacles. The concrete biome's ground detail, ceiling and shadows are all worked out in the
-  shaders: `sunshine` in `common.wgsl` follows a point towards the sun and asks if the ceiling, the
-  ship or a column is in the way. The ceiling itself is never drawn.
+- `World::biome` picks the scenery (`--biome`, or the settings). The ship, columns and debris are the
+  same in all of them. New ones need a `palette` in `scene.rs` and a number in `common.wgsl`.
+  - Concrete: the ground detail, ceiling and shadows are all worked out in the shaders: `sunshine` in
+    `common.wgsl` follows a point towards the sun and asks if the ceiling, the ship or a column is in
+    the way. The ceiling itself is never drawn.
+  - Space: outside the megastructure, beside one of its walls. The wall is solid (`Biome::wall`) for the
+    ship, debris and radar. `space_sunshine` works out the shadows of the ship and columns. The wall is
+    cut off below the ship when it would be between the camera and the ship.
 
 ### Git
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.
