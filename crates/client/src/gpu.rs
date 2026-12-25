@@ -10,7 +10,7 @@ use winit::window::Window;
 use crate::{
     game::Frame,
     mesh::{self, Vertex},
-    scene::{EYE_HEIGHT, Instance, VIEW_DISTANCE},
+    scene::{Instance, VIEW_DISTANCE},
     vision,
 };
 
@@ -441,7 +441,7 @@ impl Gpu {
             view_proj: frame.camera.view_proj,
             camera: frame.camera.eye.extend(1.0),
             viewer: vec4(frame.eye.x, frame.eye.y, frame.facing.x, frame.facing.y),
-            params: vec4(vision::HALF_CONE.cos(), frame.reveal, EYE_HEIGHT, VIEW_DISTANCE),
+            params: vec4(vision::HALF_CONE.cos(), frame.reveal, frame.eye.z, VIEW_DISTANCE),
             output: vec4(encode_srgb, 0.0, 0.0, 0.0),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));

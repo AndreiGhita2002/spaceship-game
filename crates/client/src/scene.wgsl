@@ -23,6 +23,7 @@ const SHIP: i32 = 0;
 const CREATURE: i32 = 1;
 const OUTSIDE: i32 = 2;
 const ALWAYS: i32 = 3;
+const OTHER_DECK: i32 = 4;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
@@ -37,6 +38,11 @@ fn encode(color: vec3<f32>) -> vec3<f32> {
     }
     let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+// 0..1 noise with an even, fine pattern, for dissolving without blending.
+fn dither(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
 }
 
 // Colours are written in Rust as they should look on screen; lighting needs linear light.
@@ -96,6 +102,9 @@ fn vs_scene(
 
 @fragment
 fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
+    if in.color.a <= dither(floor(in.clip.xy)) {
+        discard;
+    }
     let camera = globals.camera.xyz;
     // Lights the port and stern sides differently, as those are the ones the camera sees.
     let sun = normalize(vec3<f32>(-0.45, -0.15, 0.85));
@@ -118,12 +127,14 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
         if alpha < 0.02 {
             discard;
         }
-    } else if in.layer == SHIP {
+    } else if in.layer == SHIP || in.layer == OTHER_DECK {
         let grey = dot(color, vec3<f32>(0.3, 0.6, 0.1));
         let remembered = grey * vec3<f32>(0.22, 0.26, 0.36);
         var visible = seen(in.world.xy);
         // The camera can look at the far side of a wall that the player can't.
-        if in.normal.z < 0.5 && dot(in.normal.xy, globals.viewer.xy - in.world.xy) < 0.0 {
+        let hidden_side = in.normal.z < 0.5
+            && dot(in.normal.xy, globals.viewer.xy - in.world.xy) < 0.0;
+        if hidden_side || in.layer == OTHER_DECK {
             visible = 0.0;
         }
         color = mix(remembered, color, visible);

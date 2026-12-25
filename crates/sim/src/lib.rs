@@ -7,7 +7,7 @@ mod ship;
 mod world;
 
 pub use geom::Rect;
-pub use layout::{Block, BlockKind, ShipLayout, Station, StationKind};
+pub use layout::{Block, BlockKind, DECK_HEIGHT, Deck, ShipLayout, Stairs, Station, StationKind};
 pub use ship::Ship;
 pub use world::*;
 

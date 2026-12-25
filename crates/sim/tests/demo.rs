@@ -50,7 +50,7 @@ fn doorway_is_passable() {
 #[test]
 fn sight_passes_windows_but_not_walls() {
     let layout = ShipLayout::demo();
-    let see = |from, dir| layout.raycast(from, dir, 100.0, BlockKind::blocks_sight);
+    let see = |from, dir| layout.decks[0].raycast(from, dir, 100.0, BlockKind::blocks_sight);
     assert_eq!(see(vec2(0.0, 6.0), Vec2::Y), 100.0);
     assert!(see(vec2(0.0, 6.0), Vec2::NEG_Y) < 1.0);
 }
@@ -176,4 +176,84 @@ fn towers_stay_below_flight_plane() {
     let towers: Vec<_> = megastructure::towers_near(7, glam::Vec3::ZERO, 500.0).collect();
     assert!(towers.len() > 100);
     assert!(towers.iter().all(|t| t.top.z < -10.0 && t.size.z > 0.0));
+}
+
+/// Puts the player at the top of the demo stairs, facing nothing in particular.
+fn at_stairs() -> (World, EntityId, Stairs) {
+    let (mut world, me) = world();
+    let stairs = world.layout.stairs[0];
+    let top = stairs.rect.center() - stairs.down * 2.5;
+    world.entities.get_mut(&me).unwrap().pos = top;
+    (world, me, stairs)
+}
+
+#[test]
+fn stairs_lead_down_and_back_up() {
+    let (mut world, me, stairs) = at_stairs();
+    let floor = |w: &World| w.layout.floor_z(w.entities[&me].deck, w.entities[&me].pos);
+    let mut z = floor(&world);
+    assert_eq!(z, 0.0);
+
+    for _ in 0..80 {
+        run(&mut world, 1, walk(stairs.down.x, stairs.down.y));
+        let next = floor(&world);
+        assert!((z - 0.1..=z).contains(&next), "the way down should be a slope: {z} to {next}");
+        z = next;
+    }
+    assert_eq!((world.entities[&me].deck, z), (1, -DECK_HEIGHT));
+
+    run(&mut world, 80, walk(-stairs.down.x, -stairs.down.y));
+    assert_eq!((world.entities[&me].deck, floor(&world)), (0, 0.0));
+}
+
+#[test]
+fn stairs_can_only_be_entered_at_their_ends() {
+    let (mut world, me, stairs) = at_stairs();
+    let center = stairs.rect.center();
+    let beyond_bottom = center + stairs.down * 3.0;
+    let beyond_top = center - stairs.down * 3.0;
+    let port = center - glam::Vec2::X * 2.0;
+    for (deck, start) in [(0, beyond_bottom), (1, beyond_top), (0, port), (1, port)] {
+        let entity = world.entities.get_mut(&me).unwrap();
+        (entity.deck, entity.pos) = (deck, start);
+        let dir = (center - start).normalize();
+        run(&mut world, 120, walk(dir.x, dir.y));
+        let entity = &world.entities[&me];
+        assert_eq!(entity.deck, deck);
+        assert!(!stairs.rect.contains(entity.pos), "got in from {start} on deck {deck}");
+    }
+}
+
+#[test]
+fn decks_have_their_own_walls() {
+    let (mut world, me) = world();
+    let hull = world.layout.hull;
+    let entity = world.entities.get_mut(&me).unwrap();
+    (entity.deck, entity.pos) = (1, vec2(0.0, 6.0));
+    // The main deck has a bulkhead at y = 5 here; the cargo bay doesn't.
+    run(&mut world, 30, walk(0.0, -1.0));
+    assert!(world.entities[&me].pos.y < 4.5);
+    run(&mut world, 600, walk(-1.0, 0.0));
+    assert!(world.entities[&me].pos.x > hull.min.x);
+}
+
+#[test]
+fn floors_stop_shots() {
+    let (mut world, me) = world();
+    let npc = world.entities[&NPC].pos;
+    let entity = world.entities.get_mut(&me).unwrap();
+    (entity.deck, entity.pos) = (1, npc + Vec2::Y);
+    run(&mut world, 1, gun());
+    let shots =
+        run(&mut world, 1, PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() });
+    assert!(matches!(shots[..], [Event::Shot { deck: 1, hit: None, .. }]));
+}
+
+#[test]
+fn helm_is_out_of_reach_from_the_deck_below() {
+    let (mut world, me) = world();
+    let helm = world.layout.decks[0].stations[0].pos;
+    let entity = world.entities.get_mut(&me).unwrap();
+    (entity.deck, entity.pos) = (1, helm);
+    assert_eq!(world.station_in_reach(me), None);
 }

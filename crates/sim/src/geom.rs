@@ -21,6 +21,10 @@ impl Rect {
         self.max - self.min
     }
 
+    pub fn contains(&self, p: Vec2) -> bool {
+        p.cmpge(self.min).all() && p.cmple(self.max).all()
+    }
+
     /// Distance along a ray to this rectangle. `dir` must be normalised.
     /// Returns 0 if the origin is inside.
     pub fn raycast(&self, origin: Vec2, dir: Vec2) -> Option<f32> {

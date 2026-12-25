@@ -39,6 +39,12 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 - Everything aboard is in **ship-local** space: origin mid-ship, +Y is the bow. Crew physics
   never sees the ship move. `Ship::to_local` maps the outside world in.
 - The renderer also works in ship-local space, so the outside moves around the ship.
+- `ShipLayout::decks` runs from the top down: deck 0's floor is at z = 0, and more decks go on the
+  end. Every entity and `Event` that has a position also has a `deck`. Walls, sight, shots and
+  stations only work within one deck.
+- `Stairs` are a slope covering the same area on two decks. Height comes from `floor_z`, never from
+  stored state, and the deck changes at the halfway point. Add them with `add_stairs`, which places
+  the railings that stop people entering from the side.
 - Space is 3D (`Ship::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 
@@ -50,7 +56,12 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
   `scene.wgsl` tests each pixel against it plus the 120 degree cone.
 - Each instance has a `Layer` saying what happens when it is out of sight: the ship goes dim,
   creatures disappear, the outside goes black.
+- Decks above the player are not drawn; they dissolve as you go down the stairs. Decks below are
+  drawn dimmed and creatures on them are hidden.
 - Hiding is only visual for now. A real server should avoid sending clients things they can't see.
+
+### Git
+- This repo uses SHA-256 object hashes, because the GitHub repo was created that way.
 
 ### Web limits
 - Must work on the WebGL2 fallback: no compute shaders, no storage buffers.

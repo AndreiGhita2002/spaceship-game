@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use glam::{Vec2, vec2};
+use glam::{Vec2, Vec3, vec2};
 use sim::{DT, EntityId, Event, PlayerId, PlayerInput, World};
 
 use crate::{
     input::Input,
-    scene::{CAMERA_YAW, Camera, EYE_HEIGHT, Scene},
+    scene::{CAMERA_YAW, Camera, EYE_HEIGHT, Scene, Viewer},
     vision,
 };
 
@@ -22,7 +22,7 @@ const HURT_TIME: f32 = 0.15;
 /// Everything the renderer needs for one frame.
 pub struct Frame {
     pub camera: Camera,
-    pub eye: Vec2,
+    pub eye: Vec3,
     pub facing: Vec2,
     /// 0..1, how much of the outside shows regardless of sight.
     pub reveal: f32,
@@ -31,8 +31,10 @@ pub struct Frame {
 }
 
 struct Tracer {
+    deck: usize,
     from: Vec2,
     to: Vec2,
+    z: f32,
     time_left: f32,
 }
 
@@ -102,8 +104,7 @@ impl Game {
         self.zoom.update(input.take_scroll(), piloting, dt);
         self.reveal += (f32::from(u8::from(piloting)) - self.reveal) * (1.0 - (-dt * 6.0).exp());
 
-        let my_pos = self.interpolated().entities[&self.me].pos;
-        let aim = self.aim(my_pos, input.cursor, screen);
+        let aim = self.aim(self.eye(&self.interpolated()), input.cursor, screen);
 
         self.unsimulated += dt;
         while self.unsimulated >= DT {
@@ -125,17 +126,28 @@ impl Game {
         let mut view = self.interpolated();
         let me = view.entities.get_mut(&self.me).expect("local player exists");
         me.facing = aim; // don't make the mouse wait for a tick
-        let eye = me.pos;
+        let eye = self.eye(&view);
+        let deck = view.entities[&self.me].deck;
+        let viewer = Viewer { deck, floor_z: eye.z - EYE_HEIGHT };
 
         let mut scene = Scene::default();
-        scene.add_ship(&view);
+        scene.add_ship(&view, viewer);
         scene.add_outside(&view);
         for (id, entity) in &view.entities {
+            // Other decks are out of sight, but the stairs between are not.
+            let on_shared_stairs = view
+                .layout
+                .stairs_at(entity.deck, entity.pos)
+                .is_some_and(|s| deck == s.upper_deck || deck == s.upper_deck + 1);
+            if entity.deck != deck && !on_shared_stairs {
+                continue;
+            }
+            let floor_z = view.layout.floor_z(entity.deck, entity.pos);
             let hurt = self.hurt.get(id).map_or(0.0, |t| t / HURT_TIME);
-            scene.add_entity(entity, *id == self.me, hurt);
+            scene.add_entity(entity, floor_z, *id == self.me, hurt);
         }
-        for t in &self.tracers {
-            scene.add_tracer(t.from, t.to, t.time_left / TRACER_TIME);
+        for t in self.tracers.iter().filter(|t| t.deck == deck) {
+            scene.add_tracer(t.from, t.to, t.z, t.time_left / TRACER_TIME);
         }
 
         Frame {
@@ -143,7 +155,7 @@ impl Game {
             eye,
             facing: Vec2::from_angle(aim),
             reveal: self.reveal,
-            visibility: vision::visibility_map(&view.layout, eye),
+            visibility: vision::visibility_map(&view.layout.decks[deck], eye.truncate()),
             scene,
         }
     }
@@ -160,10 +172,11 @@ impl Game {
         self.previous = self.world.clone();
         for event in self.world.step(&BTreeMap::from([(ME, input)])) {
             match event {
-                Event::Shot { from, to, hit } => {
+                Event::Shot { deck, from, to, hit } => {
+                    let z = self.world.layout.floor_z(deck, from) + EYE_HEIGHT;
                     // Start the visible streak at the barrel rather than inside the shooter.
                     let from = from + (to - from).clamp_length_max(0.9);
-                    self.tracers.push(Tracer { from, to, time_left: TRACER_TIME });
+                    self.tracers.push(Tracer { deck, from, to, z, time_left: TRACER_TIME });
                     if let Some(id) = hit {
                         self.hurt.insert(id, HURT_TIME);
                     }
@@ -187,13 +200,19 @@ impl Game {
         view
     }
 
-    fn camera(&self, focus: Vec2, screen: Vec2) -> Camera {
+    /// The local player's eyes, in ship-local space.
+    fn eye(&self, world: &World) -> Vec3 {
+        let me = &world.entities[&self.me];
+        me.pos.extend(world.layout.floor_z(me.deck, me.pos) + EYE_HEIGHT)
+    }
+
+    fn camera(&self, focus: Vec3, screen: Vec2) -> Camera {
         Camera::new(focus, self.zoom.current, self.elevation, screen.x / screen.y)
     }
 
-    fn aim(&self, from: Vec2, cursor: Vec2, screen: Vec2) -> f32 {
+    fn aim(&self, eye: Vec3, cursor: Vec2, screen: Vec2) -> f32 {
         let ndc = (cursor / screen * 2.0 - 1.0) * vec2(1.0, -1.0);
-        let offset = self.camera(from, screen).pick(ndc, EYE_HEIGHT) - from;
+        let offset = self.camera(eye, screen).pick(ndc, eye.z) - eye.truncate();
         if offset.length() < 0.05 {
             return self.world.entities[&self.me].facing;
         }

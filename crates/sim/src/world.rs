@@ -60,6 +60,8 @@ pub enum EntityKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entity {
     pub pos: Vec2,
+    /// Index into `ShipLayout::decks`.
+    pub deck: usize,
     /// Angle from +X.
     pub facing: f32,
     pub radius: f32,
@@ -96,7 +98,7 @@ pub struct PlayerInput {
 /// Things that happened during a step, for the client to show.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
-    Shot { from: Vec2, to: Vec2, hit: Option<EntityId> },
+    Shot { deck: usize, from: Vec2, to: Vec2, hit: Option<EntityId> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +129,7 @@ impl World {
         let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)];
         world.spawn(Entity {
             pos: patrol[0],
+            deck: 0,
             facing: 0.0,
             radius: 0.4,
             health: 100.0,
@@ -147,6 +150,7 @@ impl World {
         use Item::*;
         let id = self.spawn(Entity {
             pos: vec2(0.0, 6.5),
+            deck: 0,
             facing: std::f32::consts::FRAC_PI_2,
             radius: 0.35,
             health: 100.0,
@@ -163,8 +167,8 @@ impl World {
 
     /// The station this entity would use if it interacted now.
     pub fn station_in_reach(&self, id: EntityId) -> Option<StationKind> {
-        let pos = self.entities.get(&id)?.pos;
-        self.layout
+        let Entity { pos, deck, .. } = *self.entities.get(&id)?;
+        self.layout.decks[deck]
             .stations
             .iter()
             .filter(|s| s.pos.distance(pos) <= INTERACT_RANGE)
@@ -214,10 +218,12 @@ impl World {
             *helm = input.movement.clamp(Vec2::NEG_ONE, Vec2::ONE);
         } else {
             let walk = input.movement.clamp_length_max(1.0) * WALK_SPEED * DT;
-            entity.pos = self.layout.collide(entity.pos + walk, entity.radius);
+            let deck = &self.layout.decks[entity.deck];
+            entity.pos = deck.collide(entity.pos + walk, entity.radius);
+            entity.deck = self.layout.deck_after_move(entity.deck, entity.pos);
         }
 
-        let origin = entity.pos;
+        let (deck, origin) = (entity.deck, entity.pos);
         let EntityKind::Crew(crew) = &mut entity.kind else { return };
         match input.slot {
             Some(SlotChange::Select(slot)) if slot < INVENTORY_SLOTS => crew.selected = Some(slot),
@@ -227,16 +233,17 @@ impl World {
         let can_fire = crew.held() == Some(Item::Gun) && self.tick >= crew.gun_ready_at;
         if input.fire && can_fire && !piloting {
             crew.gun_ready_at = self.tick + GUN_COOLDOWN_TICKS;
-            events.push(self.shoot(id, origin, Vec2::from_angle(input.aim)));
+            events.push(self.shoot(id, deck, origin, Vec2::from_angle(input.aim)));
         }
     }
 
-    fn shoot(&mut self, shooter: EntityId, from: Vec2, dir: Vec2) -> Event {
-        let wall = self.layout.raycast(from, dir, GUN_RANGE, |kind| kind.blocks_shots());
+    fn shoot(&mut self, shooter: EntityId, deck: usize, from: Vec2, dir: Vec2) -> Event {
+        let wall =
+            self.layout.decks[deck].raycast(from, dir, GUN_RANGE, |kind| kind.blocks_shots());
         let target = self
             .entities
             .iter_mut()
-            .filter(|(id, e)| **id != shooter && e.alive())
+            .filter(|(id, e)| **id != shooter && e.deck == deck && e.alive())
             .filter_map(|(id, e)| Some((ray_circle(from, dir, e.pos, e.radius)?, *id, e)))
             .filter(|(dist, ..)| *dist < wall)
             .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -247,7 +254,7 @@ impl World {
             }
             None => (wall, None),
         };
-        Event::Shot { from, to: from + dir * dist, hit }
+        Event::Shot { deck, from, to: from + dir * dist, hit }
     }
 }
 

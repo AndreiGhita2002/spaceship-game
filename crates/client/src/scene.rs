@@ -4,7 +4,10 @@ use std::f32::consts::FRAC_PI_4;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4, vec3};
-use sim::{BlockKind, Entity, EntityKind, Item, Rect, World, megastructure};
+use sim::{
+    BlockKind, DECK_HEIGHT, Entity, EntityKind, Item, Rect, ShipLayout, Stairs, World,
+    megastructure,
+};
 
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
 #[derive(Clone, Copy, PartialEq)]
@@ -17,6 +20,8 @@ pub enum Layer {
     Outside = 2,
     /// Always fully drawn.
     Always = 3,
+    /// A deck the player isn't on, so it is always dimmed.
+    OtherDeck = 4,
 }
 
 #[repr(C)]
@@ -27,6 +32,7 @@ pub struct Instance {
     pub yaw: f32,
     pub size: Vec3,
     pub layer: f32,
+    /// Alpha below 1 dissolves the instance.
     pub color: Vec4,
 }
 
@@ -39,7 +45,9 @@ pub struct Scene {
     pub cylinders: Vec<Instance>,
 }
 
+/// Eyes, guns and the mouse cursor all work at this height above the floor.
 pub const EYE_HEIGHT: f32 = 0.7;
+const FLOOR_DEPTH: f32 = 0.25;
 const WALL_HEIGHT: f32 = 1.3;
 /// How far away towers are drawn. Fog hides the edge.
 pub const VIEW_DISTANCE: f32 = 520.0;
@@ -48,28 +56,111 @@ fn instance(pos: Vec3, size: Vec3, yaw: f32, color: Vec3, layer: Layer) -> Insta
     Instance { pos, yaw, size, layer: layer as u8 as f32, color: color.extend(1.0) }
 }
 
-fn on_deck(rect: Rect, z: f32, height: f32, color: Vec3) -> Instance {
-    let size = rect.size().extend(height);
-    instance(rect.center().extend(z), size, 0.0, color, Layer::Ship)
+fn on_deck(rect: Rect, z: f32, height: f32, color: Vec3, layer: Layer) -> Instance {
+    instance(rect.center().extend(z), rect.size().extend(height), 0.0, color, layer)
+}
+
+/// Where the local player is looking from.
+#[derive(Clone, Copy)]
+pub struct Viewer {
+    pub deck: usize,
+    /// Height of the floor they stand on, which is between decks when on stairs.
+    pub floor_z: f32,
+}
+
+impl Viewer {
+    /// 0..1. Decks above dissolve as the viewer goes down the stairs.
+    fn deck_opacity(&self, deck: usize) -> f32 {
+        let decks_below = (ShipLayout::deck_z(deck) - self.floor_z) / DECK_HEIGHT;
+        let t = ((decks_below - 0.25) / 0.4).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// The parts of `rect` left after cutting `hole` out of it.
+fn cut_out(rect: Rect, hole: Rect) -> Vec<Rect> {
+    let hole = Rect { min: hole.min.max(rect.min), max: hole.max.min(rect.max) };
+    if hole.size().cmple(Vec2::ZERO).any() {
+        return vec![rect];
+    }
+    let pieces = [
+        Rect { min: rect.min, max: Vec2::new(rect.max.x, hole.min.y) },
+        Rect { min: Vec2::new(rect.min.x, hole.max.y), max: rect.max },
+        Rect { min: Vec2::new(rect.min.x, hole.min.y), max: Vec2::new(hole.min.x, hole.max.y) },
+        Rect { min: Vec2::new(hole.max.x, hole.min.y), max: Vec2::new(rect.max.x, hole.max.y) },
+    ];
+    pieces.into_iter().filter(|r| r.size().cmpgt(Vec2::ZERO).all()).collect()
 }
 
 impl Scene {
-    pub fn add_ship(&mut self, world: &World) {
+    pub fn add_ship(&mut self, world: &World, viewer: Viewer) {
+        for deck in 0..world.layout.decks.len() {
+            let opacity = viewer.deck_opacity(deck);
+            if opacity > 0.0 {
+                let first = self.solid_cubes.len();
+                self.add_deck(world, deck, viewer);
+                self.solid_cubes[first..].iter_mut().for_each(|i| i.color.w = opacity);
+            }
+        }
+        for stairs in &world.layout.stairs {
+            self.add_stairs(stairs, viewer);
+        }
+    }
+
+    fn add_deck(&mut self, world: &World, index: usize, viewer: Viewer) {
         let layout = &world.layout;
-        self.solid_cubes.push(on_deck(layout.hull, -0.6, 0.6, vec3(0.23, 0.24, 0.27)));
-        for block in &layout.blocks {
-            let (height, color) = match block.kind {
+        let deck = &layout.decks[index];
+        let z = ShipLayout::deck_z(index);
+        let layer = if index == viewer.deck { Layer::Ship } else { Layer::OtherDeck };
+
+        let mut floor = vec![layout.hull];
+        for stairs in layout.stairs.iter().filter(|s| s.upper_deck == index) {
+            floor = floor.into_iter().flat_map(|r| cut_out(r, stairs.rect)).collect();
+        }
+        for rect in floor {
+            let color = vec3(0.23, 0.24, 0.27);
+            self.solid_cubes.push(on_deck(rect, z - FLOOR_DEPTH, FLOOR_DEPTH, color, layer));
+        }
+
+        for block in &deck.blocks {
+            let (mut height, color) = match block.kind {
                 BlockKind::Wall => (WALL_HEIGHT, vec3(0.42, 0.45, 0.5)),
                 BlockKind::Window => (0.35, vec3(0.2, 0.75, 0.9)),
                 BlockKind::Furniture => (0.6, vec3(0.45, 0.33, 0.2)),
+                BlockKind::Railing => (0.55, vec3(0.75, 0.6, 0.15)),
             };
-            self.solid_cubes.push(on_deck(block.rect, 0.0, height, color));
+            // Seen from above, a deck is closed off by the ceiling its walls reach up to.
+            if index > viewer.deck && matches!(block.kind, BlockKind::Wall | BlockKind::Window) {
+                height = DECK_HEIGHT - FLOOR_DEPTH;
+            }
+            self.solid_cubes.push(on_deck(block.rect, z, height, color, layer));
         }
-        for station in &layout.stations {
+        for station in &deck.stations {
             let color =
                 if world.pilot.is_some() { vec3(0.2, 0.9, 0.3) } else { vec3(0.9, 0.7, 0.1) };
             let pad = Rect::new(station.pos - 0.35, station.pos + 0.35);
-            self.solid_cubes.push(on_deck(pad, 0.0, 0.04, color));
+            self.solid_cubes.push(on_deck(pad, z, 0.04, color, layer));
+        }
+    }
+
+    fn add_stairs(&mut self, stairs: &Stairs, viewer: Viewer) {
+        // Nothing to see of stairs that are entirely above.
+        if stairs.upper_deck + 1 < viewer.deck {
+            return;
+        }
+        let connected = [stairs.upper_deck, stairs.upper_deck + 1].contains(&viewer.deck);
+        let layer = if connected { Layer::Ship } else { Layer::OtherDeck };
+        const STEPS: usize = 10;
+        // Full width across, one step long.
+        let size = stairs.rect.size() * (1.0 - stairs.down.abs() * (1.0 - 1.0 / STEPS as f32));
+        for i in 0..STEPS {
+            let progress = (i as f32 + 0.5) / STEPS as f32;
+            let offset = stairs.down * stairs.rect.size() * (progress - 0.5);
+            let center = stairs.rect.center() + offset;
+            let top = ShipLayout::deck_z(stairs.upper_deck) - progress * DECK_HEIGHT;
+            let tread = Rect::new(center - size * 0.5, center + size * 0.5);
+            let color = vec3(0.5, 0.45, 0.32);
+            self.solid_cubes.push(on_deck(tread, top - 0.12, 0.12, color, layer));
         }
     }
 
@@ -89,7 +180,7 @@ impl Scene {
     }
 
     /// `hurt` is 0..1 and flashes the body white.
-    pub fn add_entity(&mut self, entity: &Entity, is_local: bool, hurt: f32) {
+    pub fn add_entity(&mut self, entity: &Entity, floor_z: f32, is_local: bool, hurt: f32) {
         let layer = if is_local { Layer::Always } else { Layer::Creature };
         let color = match entity.kind {
             EntityKind::Crew(_) => vec3(0.25, 0.5, 0.95),
@@ -99,7 +190,7 @@ impl Scene {
         let width = entity.radius * 2.0;
         let at = |forward: f32, side: f32, z: f32| {
             let offset = Vec2::from_angle(entity.facing).rotate(Vec2::new(forward, side));
-            (entity.pos + offset).extend(z)
+            (entity.pos + offset).extend(floor_z + z)
         };
 
         if !entity.alive() {
@@ -126,7 +217,7 @@ impl Scene {
         if health < 1.0 {
             let bar = |fill: f32, z: f32, color| {
                 let left_aligned = Vec2::from_angle(CAMERA_YAW) * (fill - 1.0) * 0.5;
-                let pos = (entity.pos + left_aligned).extend(z);
+                let pos = (entity.pos + left_aligned).extend(floor_z + z);
                 instance(pos, vec3(fill, 0.16, 0.02), CAMERA_YAW, color, layer)
             };
             self.cubes.push(bar(1.0, 1.6, Vec3::splat(0.05)));
@@ -134,8 +225,8 @@ impl Scene {
         }
     }
 
-    pub fn add_tracer(&mut self, from: Vec2, to: Vec2, strength: f32) {
-        let mid = ((from + to) * 0.5).extend(EYE_HEIGHT);
+    pub fn add_tracer(&mut self, from: Vec2, to: Vec2, z: f32, strength: f32) {
+        let mid = ((from + to) * 0.5).extend(z);
         let size = vec3(from.distance(to), 0.05 * strength, 0.05);
         let yaw = (to - from).to_angle();
         self.cubes.push(instance(mid, size, yaw, vec3(2.0, 1.6, 0.5), Layer::Creature));
@@ -158,7 +249,7 @@ pub const CAMERA_YAW: f32 = -FRAC_PI_4;
 /// Narrow, so the view is nearly parallel but the megastructure keeps some depth.
 const CAMERA_FOV: f32 = 0.35;
 
-/// Looks at a point on the deck from an isometric-style angle.
+/// Looks at a point in the ship from an isometric-style angle.
 pub struct Camera {
     pub eye: Vec3,
     pub view_proj: Mat4,
@@ -167,8 +258,7 @@ pub struct Camera {
 impl Camera {
     /// `half_height` is how many metres fit between the centre and the top of the screen.
     /// `elevation` is the angle above the horizon: true isometric is about 35 degrees.
-    pub fn new(focus: Vec2, half_height: f32, elevation: f32, aspect: f32) -> Self {
-        let focus = focus.extend(EYE_HEIGHT);
+    pub fn new(focus: Vec3, half_height: f32, elevation: f32, aspect: f32) -> Self {
         let distance = half_height / (CAMERA_FOV * 0.5).tan();
         let up_screen = Vec2::from_angle(CAMERA_YAW).rotate(Vec2::Y);
         let (sin, cos) = elevation.sin_cos();
@@ -202,11 +292,31 @@ mod tests {
     fn pick_inverts_projection() {
         // Straight down is the case where a careless up vector breaks.
         for elevation in [0.6, FRAC_PI_2] {
-            let camera = Camera::new(vec2(3.0, -2.0), 8.0, elevation, 1.6);
+            let camera = Camera::new(vec3(3.0, -2.0, EYE_HEIGHT), 8.0, elevation, 1.6);
             let point = vec2(3.0, 1.0);
             let ndc = camera.view_proj.project_point3(point.extend(EYE_HEIGHT));
             assert!(camera.pick(ndc.truncate(), EYE_HEIGHT).distance(point) < 1e-2);
             assert!(ndc.x < 0.0 && ndc.y > 0.0, "the bow points up and left");
         }
+    }
+
+    #[test]
+    fn cut_out_removes_exactly_the_hole() {
+        let area = |r: &Rect| r.size().x * r.size().y;
+        let floor = Rect::new(vec2(0.0, 0.0), vec2(10.0, 8.0));
+        let inside = Rect::new(vec2(2.0, 3.0), vec2(4.0, 6.0));
+        let pieces = cut_out(floor, inside);
+        assert_eq!(pieces.iter().map(area).sum::<f32>(), 80.0 - 6.0);
+        assert!(!pieces.iter().any(|r| r.contains(inside.center())));
+
+        let outside = Rect::new(vec2(20.0, 0.0), vec2(21.0, 1.0));
+        assert_eq!(cut_out(floor, outside), [floor]);
+    }
+
+    #[test]
+    fn decks_above_hide_and_decks_below_do_not() {
+        let on = |deck| Viewer { deck, floor_z: ShipLayout::deck_z(deck) };
+        assert_eq!([0, 1].map(|d| on(0).deck_opacity(d)), [1.0, 1.0]);
+        assert_eq!([0, 1].map(|d| on(1).deck_opacity(d)), [0.0, 1.0]);
     }
 }
