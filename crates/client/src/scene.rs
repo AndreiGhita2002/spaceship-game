@@ -248,7 +248,7 @@ impl Scene {
             // Strips of light all the way round, further apart as they go down.
             for depth in [8.0, 26.0, 62.0] {
                 let size = tower.size.with_z(0.0) + vec3(0.5, 0.5, 0.6);
-                add(roof - Vec3::Z * depth, size, glow, Layer::OutsideGlow);
+                add(roof - Vec3::Z * depth, size, glow * 0.4, Layer::OutsideGlow);
             }
             // One big lamp on a wall, below the roof.
             let mut rng = Rng((lamp * 1e6) as u64);
@@ -258,9 +258,9 @@ impl Scene {
             let wall = side * tower.size * 0.5 - Vec3::Z * depth;
             let on_wall = |out: f32| roof + ship.rotation().inverse() * (wall + side * out);
             let size = along * tower.size * 0.4 + side.abs() * 1.6 + Vec3::Z * 3.0;
-            add(on_wall(0.8), size, glow * 1.4, Layer::OutsideGlow);
+            add(on_wall(0.8), size, glow * 0.9, Layer::OutsideGlow);
             let pos = on_wall(7.0) + Vec3::Z * 1.5;
-            self.lamps.push(Light { pos, range: 75.0, color: glow });
+            self.lamps.push(Light { pos, range: 45.0, color: glow });
         }
     }
 
@@ -274,7 +274,13 @@ impl Scene {
             let glow = vec3(1.0, 0.2, 0.12);
             for z in [-4.0, -30.0, -70.0] {
                 let size = vec3(size.x + 0.6, size.y + 0.6, 0.6);
-                self.cylinders.push(instance(base.with_z(z), size, 0.0, glow, Layer::OutsideGlow));
+                self.cylinders.push(instance(
+                    base.with_z(z),
+                    size,
+                    0.0,
+                    glow * 0.6,
+                    Layer::OutsideGlow,
+                ));
                 self.lamps.push(Light { pos: base.with_z(z), range: 45.0, color: glow * 0.4 });
             }
         }

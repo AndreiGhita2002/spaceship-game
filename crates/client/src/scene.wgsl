@@ -63,7 +63,7 @@ fn lamp_light(p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
             sum += lamp.color.rgb * facing * lamp_strength(dist, lamp.pos_range.w);
         }
     }
-    return sum * 5.0;
+    return sum * 1.2;
 }
 
 // 0..1: can the player see this point outside the ship? Negative if it should not be drawn.

@@ -82,7 +82,7 @@ fn fs_dust(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
                 let lamp = globals.lamps[j];
                 let dist = distance(lamp.pos_range.xyz, p);
                 if dist < lamp.pos_range.w {
-                    color += lamp.color.rgb * 0.7 * lamp_strength(dist, lamp.pos_range.w);
+                    color += lamp.color.rgb * 0.15 * lamp_strength(dist, lamp.pos_range.w);
                 }
             }
             color = mix(color, fog_color(), fog);

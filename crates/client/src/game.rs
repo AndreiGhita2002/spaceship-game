@@ -182,7 +182,8 @@ impl Game {
             visibility: vision::visibility_map(&view.layout.decks[deck], eye.truncate()),
             light_maps: self.light_maps.clone(),
             see_all: settings.debug,
-            background_light: settings.background_light / 100.0,
+            // Squared, for finer control over how dark it is.
+            background_light: (settings.background_light / 100.0).powi(2),
             scene,
         }
     }
