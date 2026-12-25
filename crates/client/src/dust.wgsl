@@ -51,8 +51,8 @@ fn fs_dust(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let size = vec2<f32>(textureDimensions(distances));
     let dir = pixel_ray(clip.xy / size);
-    // Don't waste time on what the player can't see.
-    if dir.z > -0.05 || seen(camera.xy + dir.xy * ((globals.params.z - camera.z) / dir.z)) <= 0.0 {
+    // Not skipped where the player can't see, or the edges of their view would get dark outlines.
+    if dir.z > -0.05 {
         return vec4<f32>(0.0);
     }
 

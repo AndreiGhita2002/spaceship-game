@@ -28,6 +28,9 @@ struct Globals {
     // x: 0..1, light outside that doesn't come from lamps
     // y: 1 in the concrete biome
     outside: vec4<f32>,
+    // rgb: colour of the outside where the player can't see it, or if w is 1, what to multiply its
+    // brightness with
+    unseen: vec4<f32>,
     // xy: position, z: radius, or 0 if unused
     columns: array<vec4<f32>, MAX_COLUMNS>,
     lamps: array<Light, MAX_LIGHTS>,
@@ -50,6 +53,7 @@ const OTHER_DECK: i32 = 4;
 const GLOW: i32 = 5;
 const OUTSIDE_GLOW: i32 = 6;
 const GROUND: i32 = 7;
+const DRIFTING: i32 = 8;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;

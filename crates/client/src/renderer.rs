@@ -10,9 +10,10 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     game::Frame,
+    hud::Unseen,
     mesh::{self, Vertex},
     noise,
-    scene::{Instance, Light, MAX_LIGHTS, VIEW_DISTANCE},
+    scene::{self, Instance, Light, MAX_LIGHTS, VIEW_DISTANCE},
     vision,
 };
 
@@ -43,6 +44,7 @@ struct Globals {
     ship: Vec4,
     output: Vec4,
     outside: Vec4,
+    unseen: Vec4,
     columns: [Vec4; MAX_COLUMNS],
     lamps: [GpuLight; MAX_LIGHTS],
     ceiling_lights: [GpuLight; MAX_LIGHTS],
@@ -622,7 +624,13 @@ impl Renderer {
             inverse_view_proj: frame.camera.view_proj.inverse(),
             camera: frame.camera.eye.extend(1.0),
             viewer: vec4(frame.eye.x, frame.eye.y, frame.facing.x, frame.facing.y),
-            params: vec4(vision::HALF_CONE.cos(), frame.time, frame.eye.z, VIEW_DISTANCE),
+            params: vec4(
+                // Every direction passes the test if the cosine is below -1.
+                if frame.all_around { -2.0 } else { vision::HALF_CONE.cos() },
+                frame.time,
+                frame.eye.z,
+                VIEW_DISTANCE,
+            ),
             hull: vec4(frame.hull.min.x, frame.hull.min.y, frame.hull.max.x, frame.hull.max.y),
             ship: vec4(
                 frame.ship_pos.x,
@@ -642,6 +650,14 @@ impl Renderer {
                 0.0,
                 0.0,
             ),
+            unseen: {
+                let palette = scene::palette(frame.biome);
+                let (color, dimmed) = match frame.unseen {
+                    Unseen::Flat => (palette.unseen, 0.0),
+                    Unseen::Dimmed => (palette.remembered, 1.0),
+                };
+                color.powf(2.2).extend(dimmed)
+            },
             columns: std::array::from_fn(|i| {
                 frame.scene.columns.get(i).map_or(Vec4::ZERO, |column| column.extend(0.0))
             }),

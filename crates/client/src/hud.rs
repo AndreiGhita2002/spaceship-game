@@ -5,6 +5,16 @@ use sim::{Biome, Crew, EntityId, EntityKind, FlightMode, Item, StationKind, Worl
 
 use crate::{game::Game, renderer::UiFrame, scene::held_item};
 
+/// How to draw the parts of the outside that the player can't see. The colours depend on the biome.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Unseen {
+    /// One colour, close to the average of the biome.
+    #[default]
+    Flat,
+    /// Dim and nearly grey, like the parts of the ship out of sight. Moving things are hidden.
+    Dimmed,
+}
+
 /// Client-side preferences. These are not part of the game state.
 pub struct Settings {
     /// Degrees above the horizon: 90 looks straight down.
@@ -13,13 +23,23 @@ pub struct Settings {
     pub background_light: f32,
     /// For looking at the different biomes.
     pub biome: Biome,
+    pub unseen: Unseen,
+    /// See in every direction instead of in a cone. Walls still block it.
+    pub all_around: bool,
     /// See everything, walk through walls and zoom out further.
     pub debug: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { camera_angle: 50.0, background_light: 10.0, biome: Biome::default(), debug: false }
+        Self {
+            camera_angle: 50.0,
+            background_light: 10.0,
+            biome: Biome::default(),
+            unseen: Unseen::default(),
+            all_around: false,
+            debug: false,
+        }
     }
 }
 
@@ -62,6 +82,14 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
                         ui.selectable_value(&mut settings.biome, biome, format!("{biome:?}"));
                     }
                 });
+            egui::ComboBox::from_label("Unseen outside")
+                .selected_text(format!("{:?}", settings.unseen))
+                .show_ui(ui, |ui| {
+                    for unseen in [Unseen::Flat, Unseen::Dimmed] {
+                        ui.selectable_value(&mut settings.unseen, unseen, format!("{unseen:?}"));
+                    }
+                });
+            ui.checkbox(&mut settings.all_around, "See all around");
             ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
         },
     );

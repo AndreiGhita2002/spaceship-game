@@ -132,6 +132,24 @@ fn outside_visibility(p: vec3<f32>) -> f32 {
     return seen(p.xy);
 }
 
+fn is_outside(layer: i32) -> bool {
+    return layer == OUTSIDE || layer == OUTSIDE_GLOW || layer == GROUND || layer == DRIFTING;
+}
+
+// Moving things would give away what is going on out of sight.
+fn is_hidden(layer: i32, visible: f32) -> bool {
+    return visible < 0.0 || (layer == DRIFTING && globals.unseen.w > 0.5 && visible < 0.5);
+}
+
+// Colour of something outside, by how well the player can see it.
+fn outside_color(color: vec3<f32>, visible: f32) -> vec3<f32> {
+    var unseen = globals.unseen.rgb;
+    if globals.unseen.w > 0.5 {
+        unseen *= dot(color, vec3<f32>(0.3, 0.6, 0.1));
+    }
+    return mix(unseen, color, visible);
+}
+
 // Puts dust in front of something `far` away from the camera.
 fn behind_dust(color: vec3<f32>, pixel: vec2<f32>, far: f32) -> vec3<f32> {
     let size = textureDimensions(dust);
@@ -163,11 +181,11 @@ fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
     if in.color.a < 0.5 {
         discard;
     }
-    if in.layer != OUTSIDE && in.layer != OUTSIDE_GLOW && in.layer != GROUND {
+    if !is_outside(in.layer) {
         return vec4<f32>(0.0);
     }
     let visible = outside_visibility(in.world);
-    if visible < 0.0 {
+    if is_hidden(in.layer, visible) {
         discard;
     }
     return pack_distance(distance(in.world, globals.camera.xyz));
@@ -184,7 +202,7 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let camera = globals.camera.xyz;
     let dir = pixel_ray(clip.xy / globals.output.yz);
     let visible = seen(camera.xy + dir.xy * ((globals.params.z - camera.z) / dir.z));
-    return vec4<f32>(encode(behind_dust(fog_color(), clip.xy, FAR) * visible), 1.0);
+    return vec4<f32>(encode(outside_color(behind_dust(fog_color(), clip.xy, FAR), visible)), 1.0);
 }
 
 @fragment
@@ -197,30 +215,29 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     let normal = normalize(in.normal);
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = in.color.rgb;
-    let is_outside = in.layer == OUTSIDE || in.layer == OUTSIDE_GLOW || in.layer == GROUND;
     if in.layer == GROUND {
         color = concrete_ground(in.world, color, distance(in.world, camera));
-    } else if in.layer == OUTSIDE && in_concrete() {
+    } else if (in.layer == OUTSIDE || in.layer == DRIFTING) && in_concrete() {
         // Moved out a little, so that nothing shades itself.
         let sun = max(dot(normal, concrete_sun()), 0.0) * sunshine(in.world + normal * 0.2, 0.3);
         color *= concrete_ambient() * (1.0 + 0.5 * normal.z) + CONCRETE_SUNLIGHT * sun;
-    } else if in.layer == OUTSIDE {
+    } else if in.layer == OUTSIDE || in.layer == DRIFTING {
         color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);
     } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW {
         color *= sunlight * 0.3 + ceiling_light(in.world, normal);
     }
     var alpha = 1.0;
 
-    if is_outside {
+    if is_outside(in.layer) {
         let visible = outside_visibility(in.world);
-        if visible < 0.0 {
+        if is_hidden(in.layer, visible) {
             discard;
         }
         color = mix(color, fog_color(), fog_amount(in.world));
         if in.world.z < DUST_TOP {
             color = behind_dust(color, in.clip.xy, distance(in.world, camera));
         }
-        color *= visible;
+        color = outside_color(color, visible);
     } else if in.layer == CREATURE || in.layer == GLOW {
         alpha = seen(in.world.xy);
         if alpha < 0.02 {

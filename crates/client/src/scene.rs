@@ -18,7 +18,7 @@ pub enum Layer {
     Ship = 0,
     /// Hidden.
     Creature = 1,
-    /// Black.
+    /// Drawn as `Unseen` says.
     Outside = 2,
     /// Always fully drawn.
     Always = 3,
@@ -26,10 +26,31 @@ pub enum Layer {
     OtherDeck = 4,
     /// Hidden like `Creature`, but gives off its own light.
     Glow = 5,
-    /// Black like `Outside`, but gives off its own light.
+    /// Like `Outside`, but gives off its own light.
     OutsideGlow = 6,
     /// Like `Outside`, but with a concrete surface.
     Ground = 7,
+    /// Like `Outside`, but it moves, so it is hidden instead of dimmed.
+    Drifting = 8,
+}
+
+/// Colours that belong to a biome.
+pub struct Palette {
+    /// For `Unseen::Flat`. Measured: the average colour of the outside with everything visible.
+    pub unseen: Vec3,
+    /// For `Unseen::Dimmed`: what a white surface looks like out of sight.
+    pub remembered: Vec3,
+}
+
+pub fn palette(biome: Biome) -> Palette {
+    match biome {
+        Biome::Towers => {
+            Palette { unseen: vec3(0.206, 0.153, 0.166), remembered: vec3(0.62, 0.58, 0.66) }
+        }
+        Biome::Concrete => {
+            Palette { unseen: vec3(0.525, 0.513, 0.489), remembered: vec3(0.50, 0.53, 0.60) }
+        }
+    }
 }
 
 /// Something that lights up what is around it.
@@ -321,7 +342,7 @@ impl Scene {
                     part.size,
                     to_ship * part.rotation,
                     color * shade,
-                    Layer::Outside,
+                    Layer::Drifting,
                 ));
             }
         }

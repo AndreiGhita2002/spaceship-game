@@ -10,7 +10,7 @@ use crate::{
     app,
     game::Game,
     gpu::request_device,
-    hud::{self, Settings},
+    hud::{self, Settings, Unseen},
     input::Input,
     renderer::Renderer,
 };
@@ -24,7 +24,9 @@ Starting point:
   --ship X,Y          put the ship here in the megastructure; the column is at 22,60
   --camera DEGREES    camera angle, 30 to 90
   --biome NAME        towers or concrete
+  --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
+  --all-around        see in every direction instead of in a cone
   --debug             see everything, walk through walls and zoom out further
 
 Without opening a window (any of these):
@@ -58,6 +60,8 @@ struct Options {
     camera: Option<f32>,
     light: Option<f32>,
     biome: Biome,
+    unseen: Unseen,
+    all_around: bool,
     debug: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
@@ -78,8 +82,13 @@ pub fn run() {
     if let Some(pos) = options.ship {
         game.place_ship(pos);
     }
-    let mut settings =
-        Settings { debug: options.debug, biome: options.biome, ..Default::default() };
+    let mut settings = Settings {
+        debug: options.debug,
+        biome: options.biome,
+        unseen: options.unseen,
+        all_around: options.all_around,
+        ..Default::default()
+    };
     if let Some(angle) = options.camera {
         settings.camera_angle = angle;
     }
@@ -108,6 +117,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         camera: None,
         light: None,
         biome: Biome::default(),
+        unseen: Unseen::default(),
+        all_around: false,
         debug: false,
         script: None,
         screenshot: None,
@@ -119,6 +130,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--state" => options.state = true,
+            "--all-around" => options.all_around = true,
             "--debug" => options.debug = true,
             "--deck" => options.deck = number(&value()?)?,
             "--pos" => {
@@ -141,6 +153,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                     "towers" => Biome::Towers,
                     "concrete" => Biome::Concrete,
                     other => return Err(format!("unknown biome '{other}'")),
+                }
+            }
+            "--unseen" => {
+                options.unseen = match value()?.to_ascii_lowercase().as_str() {
+                    "flat" => Unseen::Flat,
+                    "dimmed" => Unseen::Dimmed,
+                    other => return Err(format!("unknown style '{other}'")),
                 }
             }
             "--light" => {

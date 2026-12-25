@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3, vec2};
 use sim::{Biome, DT, EntityId, Event, PlayerId, PlayerInput, Rect, StationKind, World};
 
 use crate::{
-    hud::Settings,
+    hud::{Settings, Unseen},
     input::Input,
     scene::{CAMERA_YAW, Camera, EYE_HEIGHT, Scene, Viewer},
     vision,
@@ -31,6 +31,8 @@ pub struct Frame {
     pub light_maps: Arc<[f32]>,
     pub see_all: bool,
     pub biome: Biome,
+    pub unseen: Unseen,
+    pub all_around: bool,
     /// 0..1
     pub background_light: f32,
     pub hull: Rect,
@@ -185,6 +187,8 @@ impl Game {
             light_maps: self.light_maps.clone(),
             see_all: settings.debug,
             biome: view.biome,
+            unseen: settings.unseen,
+            all_around: settings.all_around,
             background_light: settings.background_light / 100.0,
             scene,
         }
