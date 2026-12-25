@@ -121,7 +121,7 @@ fn helm_moves_ship_not_player() {
     let seat = world.entities[&me].pos;
 
     run(&mut world, 1, interact());
-    assert_eq!(world.pilot, Some(me));
+    assert_eq!(world.operators.get(&StationKind::Helm), Some(&me));
     run(&mut world, 60, walk(0.0, 1.0));
     assert_eq!(world.entities[&me].pos, seat);
     assert!(world.ship.pos.y > 1.0);
@@ -130,7 +130,7 @@ fn helm_moves_ship_not_player() {
     assert_eq!(world.ship.pos.z, 0.0);
 
     run(&mut world, 1, interact());
-    assert_eq!(world.pilot, None);
+    assert_eq!(world.operators.get(&StationKind::Helm), None);
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn only_one_pilot_at_a_time() {
         world.step(&BTreeMap::from([(P1, walk(0.0, 1.0)), (p2, walk(0.0, 1.0))]));
     }
     world.step(&BTreeMap::from([(P1, interact()), (p2, interact())]));
-    assert_eq!(world.pilot, Some(me));
+    assert_eq!(world.operators.get(&StationKind::Helm), Some(&me));
 }
 
 #[test]
@@ -256,4 +256,114 @@ fn helm_is_out_of_reach_from_the_deck_below() {
     let entity = world.entities.get_mut(&me).unwrap();
     (entity.deck, entity.pos) = (1, helm);
     assert_eq!(world.station_in_reach(me), None);
+}
+
+fn mode(number: usize) -> PlayerInput {
+    PlayerInput { slot: Some(SlotChange::Select(number - 1)), ..Default::default() }
+}
+
+/// A world with the player using a station.
+fn at_station(kind: StationKind) -> (World, EntityId) {
+    let (mut world, me) = world();
+    let station = world.layout.decks[0].stations.iter().find(|s| s.kind == kind).unwrap();
+    world.entities.get_mut(&me).unwrap().pos = station.pos;
+    run(&mut world, 1, interact());
+    assert_eq!(world.station_used_by(me), Some(kind));
+    (world, me)
+}
+
+#[test]
+fn fine_mode_stops_when_the_pilot_leaves_but_cruise_keeps_going() {
+    let speed_after_leaving = |flight_mode| {
+        let (mut world, _) = at_station(StationKind::Helm);
+        world.columns.clear();
+        run(&mut world, 1, mode(flight_mode));
+        run(&mut world, 180, walk(0.0, 1.0));
+        run(&mut world, 1, interact());
+        run(&mut world, 1200, PlayerInput::default());
+        world.ship.vel.length()
+    };
+    assert!(speed_after_leaving(1) < 0.1);
+    let cruising = speed_after_leaving(2);
+    assert!(cruising > FlightMode::Fine.top_speed() * 2.0, "cruise only reached {cruising}");
+}
+
+#[test]
+fn station_modes_do_not_change_the_held_item() {
+    let (mut world, me) = at_station(StationKind::Radar);
+    run(&mut world, 1, mode(2));
+    assert_eq!(world.radar.mode, RadarMode::Manual);
+    let EntityKind::Crew(crew) = &world.entities[&me].kind else { unreachable!() };
+    assert_eq!(crew.selected, None);
+}
+
+#[test]
+fn unattended_radar_finds_the_column() {
+    let (mut world, _) = world();
+    run(&mut world, 5 * TICK_RATE, PlayerInput::default());
+    let column = world.columns[0];
+    let echoes: Vec<_> = world.radar.echoes().collect();
+    assert!(!echoes.is_empty());
+    for echo in echoes {
+        let error = (echo.distance(column.pos) - column.radius).abs();
+        assert!(error <= Radar::CELL, "echo at {echo} is {error} m off the surface");
+    }
+}
+
+#[test]
+fn radar_sees_nothing_when_off() {
+    let (mut world, _) = at_station(StationKind::Radar);
+    world.radar = Radar::default();
+    run(&mut world, 1, mode(3));
+    assert_eq!(world.radar.mode, RadarMode::Off);
+    run(&mut world, 5 * TICK_RATE, PlayerInput::default());
+    assert_eq!(world.radar.echoes().count(), 0);
+}
+
+#[test]
+fn manual_radar_reaches_further_but_only_where_aimed() {
+    let scan = |radar_mode, aim| {
+        let (mut world, _) = at_station(StationKind::Radar);
+        world.columns[0].pos = vec2(0.0, 140.0);
+        run(&mut world, 1, mode(radar_mode));
+        run(&mut world, 5 * TICK_RATE, PlayerInput { aim, ..Default::default() });
+        world.radar.echoes().count()
+    };
+    assert_eq!(scan(1, FRAC_PI_2), 0, "out of automatic range");
+    assert!(scan(2, FRAC_PI_2) > 0);
+    assert_eq!(scan(2, -FRAC_PI_2), 0, "pointed the wrong way");
+}
+
+#[test]
+fn ramming_the_column_stops_and_dents_the_ship() {
+    let (mut world, _) = at_station(StationKind::Helm);
+    world.columns[0].pos = vec2(0.0, 60.0);
+    run(&mut world, 1, mode(2));
+    let events = run(&mut world, 600, walk(0.0, 1.0));
+    assert!(events.iter().any(|e| matches!(e, Event::Impact { .. })));
+
+    let hull = world.layout.hull;
+    let column = world.columns[0];
+    assert!(world.ship.pos.y + hull.max.y <= column.pos.y - column.radius + 0.01);
+    let hit = world.ship.damage[0];
+    assert_eq!(hit.pos.y, hull.max.y, "the bow was hit");
+    assert!(hit.severity > 0.0 && hit.severity <= 1.0);
+}
+
+#[test]
+fn gentle_contact_is_harmless() {
+    let (mut world, _) = world();
+    let column = world.columns[0];
+    world.ship.pos = (column.pos - Vec2::Y * (column.radius + 10.5)).extend(0.0);
+    world.ship.vel = glam::vec3(0.0, 1.5, 0.0);
+    let events = run(&mut world, 120, PlayerInput::default());
+    assert!(events.is_empty() && world.ship.damage.is_empty());
+}
+
+#[test]
+fn a_dead_pilot_frees_the_seat() {
+    let (mut world, me) = at_station(StationKind::Helm);
+    world.entities.get_mut(&me).unwrap().health = 0.0;
+    run(&mut world, 1, PlayerInput::default());
+    assert!(world.operators.is_empty());
 }

@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{DT, Ship, ShipLayout, StationKind, geom::ray_circle};
+use crate::{
+    DT, FlightMode, Radar, RadarMode, Ship, ShipLayout, StationKind, geom::ray_circle,
+    megastructure::Column,
+};
 
 const WALK_SPEED: f32 = 4.0;
 const NPC_SPEED: f32 = 1.5;
@@ -92,13 +95,24 @@ pub struct PlayerInput {
     pub fire: bool,
     /// True only on the tick the key was pressed.
     pub interact: bool,
+    /// Picks an item, or the mode of the station being used.
     pub slot: Option<SlotChange>,
 }
 
 /// Things that happened during a step, for the client to show.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
-    Shot { deck: usize, from: Vec2, to: Vec2, hit: Option<EntityId> },
+    Shot {
+        deck: usize,
+        from: Vec2,
+        to: Vec2,
+        hit: Option<EntityId>,
+    },
+    /// The ship hit something. `pos` is on the hull, ship-local.
+    Impact {
+        pos: Vec2,
+        speed: f32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,8 +123,10 @@ pub struct World {
     pub layout: ShipLayout,
     pub entities: BTreeMap<EntityId, Entity>,
     pub players: BTreeMap<PlayerId, EntityId>,
-    /// Whoever is at the helm.
-    pub pilot: Option<EntityId>,
+    /// Who is using each station.
+    pub operators: BTreeMap<StationKind, EntityId>,
+    pub radar: Radar,
+    pub columns: Vec<Column>,
     next_entity: u32,
 }
 
@@ -123,7 +139,10 @@ impl World {
             layout: ShipLayout::demo(),
             entities: BTreeMap::new(),
             players: BTreeMap::new(),
-            pilot: None,
+            operators: BTreeMap::new(),
+            radar: Radar::default(),
+            // Off the starboard bow: visible from the bridge, and in radar range.
+            columns: vec![Column { pos: vec2(22.0, 60.0), radius: 7.0 }],
             next_entity: 0,
         };
         let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)];
@@ -176,10 +195,16 @@ impl World {
             .map(|s| s.kind)
     }
 
+    /// The station this entity is using, if any.
+    pub fn station_used_by(&self, id: EntityId) -> Option<StationKind> {
+        self.operators.iter().find(|(_, user)| **user == id).map(|(kind, _)| *kind)
+    }
+
     /// Advances the world by one tick. Players without an input stand still.
     pub fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
         let mut events = Vec::new();
         let mut helm = Vec2::ZERO;
+        self.operators.retain(|_, id| self.entities[id].alive());
 
         for (player, id) in self.players.clone() {
             if let Some(input) = inputs.get(&player)
@@ -192,6 +217,12 @@ impl World {
             step_npc(entity);
         }
         self.ship.step(helm);
+        for column in &self.columns {
+            if let Some((pos, speed)) = self.ship.collide(self.layout.hull, column) {
+                events.push(Event::Impact { pos, speed });
+            }
+        }
+        self.radar.step(&self.ship, &self.columns);
         self.tick += 1;
         events
     }
@@ -204,24 +235,46 @@ impl World {
         events: &mut Vec<Event>,
     ) {
         if input.interact {
-            if self.pilot == Some(id) {
-                self.pilot = None;
-            } else if self.pilot.is_none() && self.station_in_reach(id) == Some(StationKind::Helm) {
-                self.pilot = Some(id);
+            if let Some(station) = self.station_used_by(id) {
+                self.operators.remove(&station);
+            } else if let Some(station) = self.station_in_reach(id) {
+                self.operators.entry(station).or_insert(id);
             }
         }
-        let piloting = self.pilot == Some(id);
+        let station = self.station_used_by(id);
 
         let entity = self.entities.get_mut(&id).expect("player has an entity");
         entity.facing = input.aim;
-        if piloting {
-            *helm = input.movement.clamp(Vec2::NEG_ONE, Vec2::ONE);
-        } else {
-            let walk = input.movement.clamp_length_max(1.0) * WALK_SPEED * DT;
-            let deck = &self.layout.decks[entity.deck];
-            entity.pos = deck.collide(entity.pos + walk, entity.radius);
-            entity.deck = self.layout.deck_after_move(entity.deck, entity.pos);
+        if let Some(station) = station {
+            let mode = match input.slot {
+                Some(SlotChange::Select(slot)) => Some(slot),
+                _ => None,
+            };
+            match station {
+                StationKind::Helm => {
+                    *helm = input.movement.clamp(Vec2::NEG_ONE, Vec2::ONE);
+                    match mode {
+                        Some(0) => self.ship.mode = FlightMode::Fine,
+                        Some(1) => self.ship.mode = FlightMode::Cruise,
+                        _ => {}
+                    }
+                }
+                StationKind::Radar => {
+                    self.radar.aim = input.aim;
+                    match mode {
+                        Some(0) => self.radar.mode = RadarMode::Auto,
+                        Some(1) => self.radar.mode = RadarMode::Manual,
+                        Some(2) => self.radar.mode = RadarMode::Off,
+                        _ => {}
+                    }
+                }
+            }
+            return; // hands are busy
         }
+        let walk = input.movement.clamp_length_max(1.0) * WALK_SPEED * DT;
+        let deck = &self.layout.decks[entity.deck];
+        entity.pos = deck.collide(entity.pos + walk, entity.radius);
+        entity.deck = self.layout.deck_after_move(entity.deck, entity.pos);
 
         let (deck, origin) = (entity.deck, entity.pos);
         let EntityKind::Crew(crew) = &mut entity.kind else { return };
@@ -231,7 +284,7 @@ impl World {
             _ => {}
         }
         let can_fire = crew.held() == Some(Item::Gun) && self.tick >= crew.gun_ready_at;
-        if input.fire && can_fire && !piloting {
+        if input.fire && can_fire {
             crew.gun_ready_at = self.tick + GUN_COOLDOWN_TICKS;
             events.push(self.shoot(id, deck, origin, Vec2::from_angle(input.aim)));
         }

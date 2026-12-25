@@ -1,7 +1,15 @@
-//! Placeholder megastructure: an endless field of huge towers below the flight plane.
-//! Generated from the seed on demand, so it never needs saving or sending.
+//! Placeholder megastructure: an endless field of huge towers below the flight plane, generated
+//! from the seed on demand so it never needs saving or sending, and columns that cross the plane.
 
-use glam::{Vec3, vec3};
+use glam::{Vec2, Vec3, vec3};
+use serde::{Deserialize, Serialize};
+
+/// An obstacle that reaches from the abyss to far above the flight plane.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    pub pos: Vec2,
+    pub radius: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tower {
@@ -14,7 +22,7 @@ pub struct Tower {
 }
 
 const CELL: f32 = 55.0;
-/// Every tower ends here.
+/// Every tower and column starts here.
 pub const ABYSS_Z: f32 = -260.0;
 
 /// All towers in the grid cells within `radius` of `around`.

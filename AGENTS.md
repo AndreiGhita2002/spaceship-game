@@ -26,6 +26,7 @@ The native build can run scripted input and save screenshots with no window (`cr
 ```
 cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
 cargo run -- --pos 2.6,4.2 --run 'aim:-90 2 click:1.5' --state
+cargo run -- --pos 0,7.2 --run 'aim:90 E 2 W:3' --screenshot /tmp/helm.png
 ```
 Still check the web build too when touching rendering, input or `app.rs`.
 
@@ -59,6 +60,19 @@ Still check the web build too when touching rendering, input or `app.rs`.
 
 - The camera is turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), so the client rotates WASD to match the
   screen before sending it. The sim knows nothing about the camera.
+
+### Stations, displays and flight
+- A `Station` is used with E, by one person at a time (`World::operators`). While using it, number
+  keys pick its mode instead of an item, and the user can't walk or shoot.
+- Helm: fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
+  never changes the camera or what the pilot can see; they rely on the telemetry display.
+- Radar (`radar.rs`): automatic, manual (narrower and further, where the user looks) or off. It works
+  unattended. It only detects things that cross the flight plane, and its remembered echoes are
+  the only source for the environment map.
+- Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
+  client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
+- `World::columns` are obstacles: the ship collides with them, which adds to `Ship::damage`. Damage
+  is only shown on the ship map so far. The towers from `megastructure.rs` are scenery below the ship.
 
 ### Vision
 - `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and

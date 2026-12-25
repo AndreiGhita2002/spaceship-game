@@ -21,6 +21,7 @@ Usage: spaceship [options]
 Starting point:
   --deck N            start on this deck (0 is the top one)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
+  --ship X,Y          put the ship here in the megastructure; the column is at 22,60
   --camera DEGREES    camera angle, 30 to 90
 
 Without opening a window (any of these):
@@ -50,6 +51,7 @@ enum Step {
 struct Options {
     deck: usize,
     pos: Option<Vec2>,
+    ship: Option<Vec2>,
     camera: Option<f32>,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
@@ -66,6 +68,9 @@ pub fn run() {
     let mut game = Game::new();
     if let Err(error) = game.place_player(options.deck, options.pos) {
         fail(&error);
+    }
+    if let Some(pos) = options.ship {
+        game.place_ship(pos);
     }
     let mut settings = Settings::default();
     if let Some(angle) = options.camera {
@@ -89,6 +94,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
     let mut options = Options {
         deck: 0,
         pos: None,
+        ship: None,
         camera: None,
         script: None,
         screenshot: None,
@@ -104,6 +110,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--pos" => {
                 let [x, y] = pair(&value()?, ',')?;
                 options.pos = Some(vec2(x, y));
+            }
+            "--ship" => {
+                let [x, y] = pair(&value()?, ',')?;
+                options.ship = Some(vec2(x, y));
             }
             "--camera" => {
                 let angle = number(&value()?)?;

@@ -28,6 +28,7 @@ struct Globals {
     camera: Vec4,
     viewer: Vec4,
     params: Vec4,
+    hull: Vec4,
     output: Vec4,
 }
 
@@ -376,7 +377,8 @@ impl Renderer {
             view_proj: frame.camera.view_proj,
             camera: frame.camera.eye.extend(1.0),
             viewer: vec4(frame.eye.x, frame.eye.y, frame.facing.x, frame.facing.y),
-            params: vec4(vision::HALF_CONE.cos(), frame.reveal, frame.eye.z, VIEW_DISTANCE),
+            params: vec4(vision::HALF_CONE.cos(), 0.0, frame.eye.z, VIEW_DISTANCE),
+            hull: vec4(frame.hull.min.x, frame.hull.min.y, frame.hull.max.x, frame.hull.max.y),
             output: vec4(encode_srgb, 0.0, 0.0, 0.0),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));

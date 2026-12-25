@@ -31,9 +31,10 @@ pub struct Block {
     pub kind: BlockKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum StationKind {
     Helm,
+    Radar,
 }
 
 /// Something crew can use with the interact key.
@@ -43,11 +44,29 @@ pub struct Station {
     pub pos: Vec2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayKind {
+    /// Speed, heading and flight mode.
+    Telemetry,
+    /// The ship and its damage.
+    ShipMap,
+    /// What the radar has found around the ship.
+    EnvironmentMap,
+}
+
+/// A screen set into the floor. It can be walked on, which blocks the view of it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    pub kind: DisplayKind,
+    pub rect: Rect,
+}
+
 /// One floor of the ship.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
     pub blocks: Vec<Block>,
     pub stations: Vec<Station>,
+    pub displays: Vec<Display>,
 }
 
 /// A sloped walkway between a deck and the one below it. It covers the same area on both, and is
@@ -151,7 +170,16 @@ impl Deck {
     /// Bridge at the bow, cabin and hall amidships, engine room at the stern.
     fn main() -> Self {
         let mut deck = Self::default();
-        deck.stations.push(Station { kind: StationKind::Helm, pos: vec2(0.0, 8.2) });
+        deck.stations.extend([
+            Station { kind: StationKind::Helm, pos: vec2(0.0, 7.2) },
+            Station { kind: StationKind::Radar, pos: vec2(3.8, 5.8) },
+        ]);
+        let display = |kind, a, b| Display { kind, rect: Rect::new(a, b) };
+        deck.displays.extend([
+            display(DisplayKind::Telemetry, vec2(-1.7, 7.9), vec2(1.7, 9.6)),
+            display(DisplayKind::ShipMap, vec2(-5.6, 6.7), vec2(-2.1, 9.5)),
+            display(DisplayKind::EnvironmentMap, vec2(2.2, 6.4), vec2(5.4, 9.6)),
+        ]);
         // Hull. Gap positions are absolute coordinates along the wall.
         deck.wall_x(10.0, -6.0, 6.0, &[Window(-4.5, 4.5)]);
         deck.wall_x(-10.0, -6.0, 6.0, &[]);
@@ -162,7 +190,6 @@ impl Deck {
         deck.wall_x(-4.0, -6.0, 6.0, &[Door(2.0, 3.8)]);
         deck.wall_y(-1.0, -4.0, 5.0, &[Door(-0.5, 1.3)]);
 
-        deck.furniture(vec2(-1.2, 8.4), vec2(1.2, 9.2)); // helm console
         deck.furniture(vec2(-5.6, -3.6), vec2(-4.4, -1.6)); // bunk
         deck.furniture(vec2(-5.6, 2.8), vec2(-4.4, 4.7)); // bunk
         deck.furniture(vec2(4.6, 3.6), vec2(5.6, 4.6)); // crate

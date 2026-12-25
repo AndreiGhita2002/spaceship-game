@@ -3,12 +3,17 @@
 mod geom;
 mod layout;
 pub mod megastructure;
+mod radar;
 mod ship;
 mod world;
 
 pub use geom::Rect;
-pub use layout::{Block, BlockKind, DECK_HEIGHT, Deck, ShipLayout, Stairs, Station, StationKind};
-pub use ship::Ship;
+pub use layout::{
+    Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, ShipLayout, Stairs, Station,
+    StationKind,
+};
+pub use radar::{Radar, RadarMode};
+pub use ship::{FlightMode, HullDamage, Ship};
 pub use world::*;
 
 /// Simulation steps per second.

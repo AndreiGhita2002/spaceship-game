@@ -3,6 +3,7 @@
 mod app;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
+mod displays;
 mod game;
 mod gpu;
 mod hud;

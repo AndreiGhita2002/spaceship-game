@@ -1,0 +1,245 @@
+//! Screens set into the ship's floor. Their contents are flat boxes lying on the screen, so crew
+//! standing on one cover it up, and nobody can read a screen they can't see.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use glam::{Vec2, Vec3, vec2, vec3};
+use sim::{BlockKind, Display, DisplayKind, FlightMode, Radar, RadarMode, StationKind, World};
+
+use crate::scene::{Instance, Layer, Scene, instance};
+
+const GREEN: Vec3 = vec3(0.3, 1.0, 0.5);
+const DIM_GREEN: Vec3 = vec3(0.08, 0.32, 0.18);
+const AMBER: Vec3 = vec3(1.0, 0.7, 0.2);
+const RED: Vec3 = vec3(1.0, 0.15, 0.1);
+const WHITE: Vec3 = vec3(0.9, 1.0, 0.95);
+
+/// Height of the screen surface above the floor.
+const SURFACE: f32 = 0.03;
+/// Size of one pixel of text, in metres.
+const TEXT: f32 = 0.045;
+/// Distance from the ship to the edge of the environment map, in metres.
+const MAP_RANGE: f32 = 160.0;
+
+/// Draws on a horizontal surface.
+struct Canvas<'a> {
+    out: &'a mut Vec<Instance>,
+    z: f32,
+}
+
+impl Canvas<'_> {
+    /// `level` stacks things that overlap: higher ones cover lower ones.
+    fn rect(&mut self, center: Vec2, size: Vec2, yaw: f32, level: u8, color: Vec3) {
+        let pos = center.extend(self.z + 0.006 * f32::from(level));
+        self.out.push(instance(pos, size.extend(0.006), yaw, color, Layer::Creature));
+    }
+
+    fn line(&mut self, from: Vec2, to: Vec2, width: f32, level: u8, color: Vec3) {
+        let size = vec2(from.distance(to), width);
+        self.rect((from + to) * 0.5, size, (to - from).to_angle(), level, color);
+    }
+
+    fn circle(&mut self, center: Vec2, radius: f32, color: Vec3) {
+        const SEGMENTS: usize = 40;
+        let point = |i: usize| center + Vec2::from_angle(i as f32 / SEGMENTS as f32 * TAU) * radius;
+        for i in 0..SEGMENTS {
+            self.line(point(i), point(i + 1), 0.02, 0, color);
+        }
+    }
+
+    /// Writes towards starboard, with the top of the letters towards the bow.
+    /// `top_left` is the forward port corner.
+    fn text(&mut self, text: &str, top_left: Vec2, color: Vec3) {
+        for (i, c) in text.chars().enumerate() {
+            let bits = glyph(c);
+            for bit in (0..15).filter(|bit| bits >> (14 - bit) & 1 == 1) {
+                let cell = vec2((i * 4 + bit % 3) as f32 + 0.5, -((bit / 3) as f32) - 0.5);
+                self.rect(top_left + cell * TEXT, Vec2::splat(TEXT), 0.0, 3, color);
+            }
+        }
+    }
+}
+
+impl Scene {
+    pub fn add_display_contents(&mut self, world: &World, display: &Display, floor_z: f32) {
+        let mut canvas = Canvas { out: &mut self.cubes, z: floor_z + SURFACE };
+        match display.kind {
+            DisplayKind::Telemetry => telemetry(&mut canvas, world, display),
+            DisplayKind::ShipMap => ship_map(&mut canvas, world, display),
+            DisplayKind::EnvironmentMap => environment_map(&mut canvas, world, display),
+        }
+    }
+
+    /// Names the station on the floor, on the side away from the bow.
+    pub fn add_station_label(&mut self, kind: StationKind, pos: Vec2, floor_z: f32) {
+        let text = match kind {
+            StationKind::Helm => "HELM",
+            StationKind::Radar => "RADAR",
+        };
+        let width = (text.len() * 4 - 1) as f32 * TEXT;
+        let mut canvas = Canvas { out: &mut self.cubes, z: floor_z };
+        canvas.text(text, pos + vec2(-width * 0.5, -0.42), AMBER);
+    }
+}
+
+pub fn background(display: &Display, floor_z: f32) -> Instance {
+    let pos = display.rect.center().extend(floor_z);
+    instance(pos, display.rect.size().extend(SURFACE), 0.0, vec3(0.04, 0.1, 0.09), Layer::Ship)
+}
+
+/// The forward port corner, inset by a margin.
+fn top_left(display: &Display) -> Vec2 {
+    vec2(display.rect.min.x + 0.15, display.rect.max.y - 0.15)
+}
+
+fn telemetry(canvas: &mut Canvas, world: &World, display: &Display) {
+    let ship = &world.ship;
+    let start = top_left(display);
+    let line = vec2(0.0, -0.36);
+    let speed = ship.vel.length();
+    // Compass style: clockwise from the starting direction.
+    let heading = (-ship.heading.to_degrees()).rem_euclid(360.0) as u32;
+    canvas.text(&format!("SPD {speed:03.0} M/S"), start, GREEN);
+    canvas.text(&format!("HDG {heading:03}"), start + line, GREEN);
+    match ship.mode {
+        FlightMode::Fine => canvas.text("FINE", start + line * 2.0, GREEN),
+        FlightMode::Cruise => {
+            canvas.text("CRUISE", start + line * 2.0, AMBER);
+            // Throttle bar.
+            let bar_start = start + line * 3.0 + vec2(0.0, -0.1);
+            let length = 1.9;
+            let bar_end = bar_start + vec2(length, 0.0);
+            canvas.line(bar_start, bar_end, 0.14, 0, DIM_GREEN);
+            if ship.throttle > 0.0 {
+                let filled = bar_start + vec2(length * ship.throttle, 0.0);
+                canvas.line(bar_start, filled, 0.14, 1, AMBER);
+            }
+        }
+    }
+
+    // Which way the ship is drifting, relative to the bow.
+    let radius = 0.42;
+    let dial = vec2(display.rect.max.x - 0.55, display.rect.center().y);
+    canvas.circle(dial, radius, DIM_GREEN);
+    canvas.rect(dial, vec2(0.08, 0.2), 0.0, 1, GREEN);
+    let drift = ship.to_local(ship.pos + ship.vel).truncate();
+    if drift.length() > 0.2 {
+        let reach = (drift / ship.mode.top_speed()).clamp_length_max(1.0) * radius;
+        canvas.line(dial, dial + reach, 0.05, 2, AMBER);
+    }
+}
+
+fn ship_map(canvas: &mut Canvas, world: &World, display: &Display) {
+    let layout = &world.layout;
+    let hull = layout.hull;
+    let count = layout.decks.len() as f32;
+    let slot = display.rect.size() / vec2(count, 1.0);
+    // Leave a margin, and a line of text above.
+    let scale = ((slot - vec2(0.3, 0.6)) / hull.size()).min_element();
+
+    for (i, deck) in layout.decks.iter().enumerate() {
+        let left = display.rect.min.x + slot.x * i as f32;
+        let center = vec2(left + slot.x * 0.5, display.rect.center().y - 0.15);
+        let on_map = |p: Vec2| center + (p - hull.center()) * scale;
+        let name = format!("DECK {}", i + 1);
+        canvas.text(&name, vec2(on_map(hull.min).x, display.rect.max.y - 0.12), GREEN);
+
+        canvas.rect(center, hull.size() * scale, 0.0, 0, DIM_GREEN * 0.6);
+        for block in &deck.blocks {
+            let color = match block.kind {
+                BlockKind::Wall => GREEN * 0.75,
+                BlockKind::Window => vec3(0.2, 0.6, 0.8),
+                BlockKind::Furniture | BlockKind::Railing => DIM_GREEN,
+            };
+            let size = (block.rect.size() * scale).max(Vec2::splat(0.03));
+            canvas.rect(on_map(block.rect.center()), size, 0.0, 1, color);
+        }
+        // Damage goes through every deck for now.
+        for damage in &world.ship.damage {
+            let blink = 0.7 + 0.3 * (world.tick as f32 * 0.12).sin();
+            let size = Vec2::splat(0.1 + 0.2 * damage.severity);
+            canvas.rect(on_map(damage.pos), size, 0.0, 2, RED * blink);
+        }
+    }
+}
+
+fn environment_map(canvas: &mut Canvas, world: &World, display: &Display) {
+    let radar = &world.radar;
+    let center = display.rect.center();
+    let radius = display.rect.size().min_element() * 0.5 - 0.08;
+    let scale = radius / MAP_RANGE;
+
+    canvas.circle(center, radius, DIM_GREEN);
+    // The map keeps the bow at the top, so it lines up with the real surroundings.
+    let hull = world.layout.hull.size() * scale;
+    canvas.rect(center, hull.max(vec2(0.07, 0.12)), 0.0, 2, WHITE);
+
+    let status = match radar.mode {
+        RadarMode::Auto => "AUTO",
+        RadarMode::Manual => "MANUAL",
+        RadarMode::Off => "OFF",
+    };
+    let status_color = if radar.mode == RadarMode::Off { RED } else { GREEN };
+    canvas.text(status, top_left(display), status_color);
+
+    if radar.mode != RadarMode::Off {
+        let range = radar.mode.range() * scale;
+        if range < radius {
+            canvas.circle(center, range, DIM_GREEN * 0.6);
+        }
+        canvas.line(center, center + Vec2::from_angle(radar.beam()) * range, 0.03, 1, GREEN * 0.6);
+    }
+    for echo in radar.echoes() {
+        let offset = world.ship.to_local(echo.extend(world.ship.pos.z)).truncate() * scale;
+        if offset.length() <= radius {
+            let size = Vec2::splat((Radar::CELL * scale).max(0.06));
+            // Turn with the world, so neighbouring echoes stay lined up.
+            canvas.rect(center + offset, size, -world.ship.heading % FRAC_PI_2, 2, AMBER);
+        }
+    }
+}
+
+/// A 3x5 pixel font. Each octal digit is one row, top first.
+fn glyph(c: char) -> u16 {
+    match c {
+        'A' => 0o25755,
+        'B' => 0o65656,
+        'C' => 0o34443,
+        'D' => 0o65556,
+        'E' => 0o74647,
+        'F' => 0o74644,
+        'G' => 0o34553,
+        'H' => 0o55755,
+        'I' => 0o72227,
+        'J' => 0o11152,
+        'K' => 0o55655,
+        'L' => 0o44447,
+        'M' => 0o57755,
+        'N' => 0o65555,
+        'O' => 0o25552,
+        'P' => 0o65644,
+        'Q' => 0o25563,
+        'R' => 0o65655,
+        'S' => 0o34216,
+        'T' => 0o72222,
+        'U' => 0o55557,
+        'V' => 0o55552,
+        'W' => 0o55775,
+        'X' => 0o55255,
+        'Y' => 0o55222,
+        'Z' => 0o71247,
+        '0' => 0o75557,
+        '1' => 0o26227,
+        '2' => 0o71747,
+        '3' => 0o71717,
+        '4' => 0o55711,
+        '5' => 0o74717,
+        '6' => 0o74757,
+        '7' => 0o71111,
+        '8' => 0o75757,
+        '9' => 0o75717,
+        '/' => 0o11244,
+        '-' => 0o00700,
+        _ => 0,
+    }
+}

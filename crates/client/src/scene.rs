@@ -9,6 +9,8 @@ use sim::{
     megastructure,
 };
 
+use crate::displays;
+
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Layer {
@@ -16,7 +18,7 @@ pub enum Layer {
     Ship = 0,
     /// Hidden.
     Creature = 1,
-    /// Black, unless piloting.
+    /// Black.
     Outside = 2,
     /// Always fully drawn.
     Always = 3,
@@ -49,10 +51,12 @@ pub struct Scene {
 pub const EYE_HEIGHT: f32 = 0.7;
 const FLOOR_DEPTH: f32 = 0.25;
 const WALL_HEIGHT: f32 = 1.3;
+/// Columns end far above anything the camera can see.
+const COLUMN_TOP: f32 = 120.0;
 /// How far away towers are drawn. Fog hides the edge.
 pub const VIEW_DISTANCE: f32 = 520.0;
 
-fn instance(pos: Vec3, size: Vec3, yaw: f32, color: Vec3, layer: Layer) -> Instance {
+pub fn instance(pos: Vec3, size: Vec3, yaw: f32, color: Vec3, layer: Layer) -> Instance {
     Instance { pos, yaw, size, layer: layer as u8 as f32, color: color.extend(1.0) }
 }
 
@@ -136,10 +140,20 @@ impl Scene {
             self.solid_cubes.push(on_deck(block.rect, z, height, color, layer));
         }
         for station in &deck.stations {
-            let color =
-                if world.pilot.is_some() { vec3(0.2, 0.9, 0.3) } else { vec3(0.9, 0.7, 0.1) };
+            let in_use = world.operators.contains_key(&station.kind);
+            let color = if in_use { vec3(0.2, 0.9, 0.3) } else { vec3(0.9, 0.7, 0.1) };
             let pad = Rect::new(station.pos - 0.35, station.pos + 0.35);
             self.solid_cubes.push(on_deck(pad, z, 0.04, color, layer));
+            if index == viewer.deck {
+                self.add_station_label(station.kind, station.pos, z);
+            }
+        }
+        for display in &deck.displays {
+            self.solid_cubes
+                .push(Instance { layer: layer as u8 as f32, ..displays::background(display, z) });
+            if index == viewer.deck {
+                self.add_display_contents(world, display, z);
+            }
         }
     }
 
@@ -176,6 +190,15 @@ impl Scene {
             // A lit block on the roof gives a sense of scale and speed.
             let roof = base + Vec3::Z * tower.size.z;
             add(roof, tower.size * vec3(0.3, 0.3, 0.0) + Vec3::Z * 3.0, vec3(1.6, 1.1, 0.5));
+        }
+    }
+
+    pub fn add_columns(&mut self, world: &World) {
+        for column in &world.columns {
+            let base = world.ship.to_local(column.pos.extend(megastructure::ABYSS_Z));
+            let size = vec3(column.radius * 2.0, column.radius * 2.0, COLUMN_TOP - base.z);
+            let color = vec3(0.55, 0.42, 0.36);
+            self.cylinders.push(instance(base, size, 0.0, color, Layer::Outside));
         }
     }
 

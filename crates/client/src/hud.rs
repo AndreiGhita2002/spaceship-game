@@ -1,7 +1,7 @@
 //! Placeholder HUD, drawn with egui.
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
-use sim::{Crew, EntityId, EntityKind, Item, StationKind, World};
+use sim::{Crew, EntityId, EntityKind, FlightMode, Item, StationKind, World};
 
 use crate::{game::Game, renderer::UiFrame, scene::held_item};
 
@@ -35,7 +35,6 @@ pub fn run(
 
 fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
     let ctx = ui.ctx().clone();
-    let piloting = world.pilot == Some(me);
 
     egui::Window::new("Settings").anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0)).resizable(false).show(
         &ctx,
@@ -47,29 +46,29 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
         },
     );
 
+    let using = world.station_used_by(me);
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
-        ui.weak(if piloting {
-            "W/S: thrust\nA/D: turn\nWheel: zoom"
-        } else {
-            "WASD: move\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+        ui.weak(match using {
+            Some(StationKind::Helm) => match world.ship.mode {
+                FlightMode::Fine => "W/S: thrust\nA/D: turn\n1: fine mode\n2: cruise mode",
+                FlightMode::Cruise => "W/S: throttle\nA/D: turn\n1: fine mode\n2: cruise mode",
+            },
+            Some(StationKind::Radar) => {
+                "1: automatic\n2: manual, scans where you look\n3: off"
+            }
+            None => {
+                "WASD: move\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+            }
         });
     });
 
-    if piloting {
-        let speed = world.ship.vel.length();
-        // Compass style: clockwise from the starting direction.
-        let heading = (-world.ship.heading.to_degrees()).rem_euclid(360.0) as u32;
-        label(&ctx, "flight", Align2::CENTER_TOP, vec2(0.0, 8.0), |ui| {
-            let status = format!("Speed {speed:.0} m/s   Heading {heading:03}°");
-            ui.label(RichText::new(status).size(20.0).strong());
-        });
-    }
-
-    let prompt = match world.station_in_reach(me) {
-        _ if piloting => Some("[E] Leave helm"),
-        Some(StationKind::Helm) if world.pilot.is_none() => Some("[E] Pilot ship"),
-        Some(StationKind::Helm) => Some("Helm in use"),
-        None => None,
+    let prompt = match (using, world.station_in_reach(me)) {
+        (Some(StationKind::Helm), _) => Some("[E] Leave helm"),
+        (Some(StationKind::Radar), _) => Some("[E] Leave radar"),
+        (None, Some(kind)) if world.operators.contains_key(&kind) => Some("In use"),
+        (None, Some(StationKind::Helm)) => Some("[E] Pilot ship"),
+        (None, Some(StationKind::Radar)) => Some("[E] Control radar"),
+        (None, None) => None,
     };
     if let Some(prompt) = prompt {
         label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {

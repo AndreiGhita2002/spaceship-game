@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3, vec2};
-use sim::{DT, EntityId, Event, PlayerId, PlayerInput, World};
+use sim::{DT, EntityId, Event, PlayerId, PlayerInput, Rect, StationKind, World};
 
 use crate::{
     input::Input,
@@ -24,10 +24,9 @@ pub struct Frame {
     pub camera: Camera,
     pub eye: Vec3,
     pub facing: Vec2,
-    /// 0..1, how much of the outside shows regardless of sight.
-    pub reveal: f32,
     pub visibility: Vec<f32>,
     pub scene: Scene,
+    pub hull: Rect,
 }
 
 struct Tracer {
@@ -38,21 +37,16 @@ struct Tracer {
     time_left: f32,
 }
 
-/// Smoothed zoom (in metres from centre to screen edge), with separate zoom levels for walking and piloting.
+/// Smoothed zoom, in metres from the centre to the top of the screen.
 struct Zoom {
-    walking: f32,
-    piloting: f32,
+    target: f32,
     current: f32,
 }
 
 impl Zoom {
-    fn update(&mut self, scroll: f32, piloting: bool, dt: f32) {
-        let (target, min, max) = match piloting {
-            true => (&mut self.piloting, 16.0, 95.0),
-            false => (&mut self.walking, 3.0, 19.0),
-        };
-        *target = (*target * (-scroll * 0.12).exp()).clamp(min, max);
-        self.current += (*target - self.current) * (1.0 - (-dt * 9.0).exp());
+    fn update(&mut self, scroll: f32, dt: f32) {
+        self.target = (self.target * (-scroll * 0.12).exp()).clamp(3.0, 19.0);
+        self.current += (self.target - self.current) * (1.0 - (-dt * 9.0).exp());
     }
 }
 
@@ -63,7 +57,7 @@ pub struct Game {
     unsimulated: f32,
     elevation: f32,
     zoom: Zoom,
-    reveal: f32,
+    shake: f32,
     tracers: Vec<Tracer>,
     hurt: BTreeMap<EntityId, f32>,
 }
@@ -78,8 +72,8 @@ impl Game {
             me,
             unsimulated: 0.0,
             elevation: 0.0, // set every frame
-            zoom: Zoom { walking: 7.5, piloting: 45.0, current: 7.5 },
-            reveal: 0.0,
+            zoom: Zoom { target: 7.5, current: 7.5 },
+            shake: 0.0,
             tracers: Vec::new(),
             hurt: BTreeMap::new(),
         }
@@ -100,9 +94,8 @@ impl Game {
             *time_left > 0.0
         });
 
-        let piloting = self.world.pilot == Some(self.me);
-        self.zoom.update(input.take_scroll(), piloting, dt);
-        self.reveal += (f32::from(u8::from(piloting)) - self.reveal) * (1.0 - (-dt * 6.0).exp());
+        self.shake *= (-dt * 6.0).exp();
+        self.zoom.update(input.take_scroll(), dt);
 
         let aim = input
             .aim
@@ -112,7 +105,7 @@ impl Game {
         while self.unsimulated >= DT {
             self.unsimulated -= DT;
             // Walking follows the screen; at the helm the keys are thrust and turn.
-            let movement = match self.world.pilot == Some(self.me) {
+            let movement = match self.world.station_used_by(self.me) == Some(StationKind::Helm) {
                 true => input.movement(),
                 false => Vec2::from_angle(CAMERA_YAW).rotate(input.movement()),
             };
@@ -135,6 +128,7 @@ impl Game {
         let mut scene = Scene::default();
         scene.add_ship(&view, viewer);
         scene.add_outside(&view);
+        scene.add_columns(&view);
         for (id, entity) in &view.entities {
             // Other decks are out of sight, but the stairs between are not.
             let on_shared_stairs = view
@@ -153,10 +147,10 @@ impl Game {
         }
 
         Frame {
-            camera: self.camera(eye, screen),
+            camera: self.camera(eye + self.shake_offset(), screen),
+            hull: view.layout.hull,
             eye,
             facing: Vec2::from_angle(aim),
-            reveal: self.reveal,
             visibility: vision::visibility_map(&view.layout.decks[deck], eye.truncate()),
             scene,
         }
@@ -180,6 +174,13 @@ impl Game {
         Ok(())
     }
 
+    /// Moves the ship without flying there. Only for testing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn place_ship(&mut self, pos: Vec2) {
+        self.world.ship.pos = pos.extend(0.0);
+        self.previous = self.world.clone();
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -192,6 +193,7 @@ impl Game {
         self.previous = self.world.clone();
         for event in self.world.step(&BTreeMap::from([(ME, input)])) {
             match event {
+                Event::Impact { speed, .. } => self.shake = (speed * 0.04).min(0.6),
                 Event::Shot { deck, from, to, hit } => {
                     let z = self.world.layout.floor_z(deck, from) + EYE_HEIGHT;
                     // Start the visible streak at the barrel rather than inside the shooter.
@@ -218,6 +220,11 @@ impl Game {
         view.ship.pos = before.pos.lerp(view.ship.pos, alpha);
         view.ship.heading = before.heading + (view.ship.heading - before.heading) * alpha;
         view
+    }
+
+    fn shake_offset(&self) -> Vec3 {
+        let time = self.world.tick as f32;
+        Vec3::new((time * 1.9).sin(), (time * 2.3).cos(), 0.0) * self.shake
     }
 
     /// The local player's eyes, in ship-local space.

@@ -5,9 +5,10 @@ struct Globals {
     camera: vec4<f32>,
     // xy: the player's position, zw: the direction they look in
     viewer: vec4<f32>,
-    // x: cos of half the view cone, y: how far the outside is revealed,
-    // z: eye height, w: fog distance
+    // x: cos of half the view cone, y: unused, z: eye height, w: fog distance
     params: vec4<f32>,
+    // The ship's outline. xy: min, zw: max
+    hull: vec4<f32>,
     // x: 1 if we must encode to sRGB ourselves
     output: vec4<f32>,
 }
@@ -116,8 +117,18 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
         // Where this pixel's line of sight crosses the deck decides whether it is seen,
         // so windows cut wedges out of the dark.
         let t = (globals.params.z - camera.z) / (in.world.z - camera.z);
-        let on_deck = mix(camera.xy, in.world.xy, t);
-        let visible = max(seen(on_deck), globals.params.y);
+        var on_deck = mix(camera.xy, in.world.xy, t);
+        let is_above = in.world.z > globals.params.z;
+        if is_above {
+            // Tall things must not cover the ship when they are between it and the camera.
+            let margin = 0.2;
+            if all(on_deck > globals.hull.xy - margin) && all(on_deck < globals.hull.zw + margin) {
+                discard;
+            }
+            // The player sees the thing itself, not what the camera sees behind it.
+            on_deck = in.world.xy;
+        }
+        let visible = seen(on_deck);
         // Fog by depth and distance, but not by zoom.
         let offset = in.world - vec3<f32>(globals.viewer.xy, 0.0);
         let fog = 1.0 - exp(-pow(length(offset) / globals.params.w, 2.0) * 3.0);

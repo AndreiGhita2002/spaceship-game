@@ -1,14 +1,56 @@
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::DT;
+use crate::{DT, Rect, megastructure::Column};
 
-const THRUST: f32 = 14.0;
-const TURN_THRUST: f32 = 1.4;
-const DRAG: f32 = 0.45;
-const TURN_DRAG: f32 = 1.6;
+/// Impacts slower than this (m/s) do no damage.
+const SAFE_IMPACT: f32 = 2.0;
+/// Impacts this fast do the most damage a single hit can.
+const WORST_IMPACT: f32 = 25.0;
+/// Hits this close together (metres) make existing damage worse instead of adding more.
+const DAMAGE_MERGE_DISTANCE: f32 = 2.0;
+const BOUNCE: f32 = 0.3;
 
-/// The ship's motion through the megastructure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlightMode {
+    /// Slow and responsive. Coasts to a stop when nobody is steering.
+    #[default]
+    Fine,
+    /// Fast, but sluggish. The throttle stays where it was set, even if the pilot leaves.
+    Cruise,
+}
+
+struct Handling {
+    thrust: f32,
+    drag: f32,
+    turn_thrust: f32,
+    turn_drag: f32,
+}
+
+impl FlightMode {
+    fn handling(self) -> Handling {
+        match self {
+            Self::Fine => Handling { thrust: 7.0, drag: 0.9, turn_thrust: 1.4, turn_drag: 2.4 },
+            Self::Cruise => Handling { thrust: 12.0, drag: 0.3, turn_thrust: 0.4, turn_drag: 1.2 },
+        }
+    }
+
+    /// Speed reached at full thrust.
+    pub fn top_speed(self) -> f32 {
+        let handling = self.handling();
+        handling.thrust / handling.drag
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HullDamage {
+    /// On the edge of the hull, ship-local.
+    pub pos: Vec2,
+    /// 0..1
+    pub severity: f32,
+}
+
+/// The ship's motion through the megastructure, and the state of its hull.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ship {
     pub pos: Vec3,
@@ -16,17 +58,67 @@ pub struct Ship {
     /// Counter-clockwise around Z; 0 points the bow at world +Y.
     pub heading: f32,
     pub turn_rate: f32,
+    pub mode: FlightMode,
+    /// 0..1. Only used in cruise mode.
+    pub throttle: f32,
+    pub damage: Vec<HullDamage>,
 }
 
 impl Ship {
-    /// `controls`: x turns (positive is right), y is forward thrust. Each in -1..=1.
+    /// `controls`: x turns (positive is right), y is thrust, or changes the throttle in cruise
+    /// mode. Each in -1..=1.
     pub fn step(&mut self, controls: Vec2) {
-        self.turn_rate += (-controls.x * TURN_THRUST - self.turn_rate * TURN_DRAG) * DT;
+        let handling = self.mode.handling();
+        let thrust = match self.mode {
+            FlightMode::Fine => {
+                self.throttle = 0.0;
+                controls.y
+            }
+            FlightMode::Cruise => {
+                self.throttle = (self.throttle + controls.y * 0.6 * DT).clamp(0.0, 1.0);
+                self.throttle
+            }
+        };
+        self.turn_rate +=
+            (-controls.x * handling.turn_thrust - self.turn_rate * handling.turn_drag) * DT;
         self.heading += self.turn_rate * DT;
-        let accel = self.rotation() * Vec3::Y * (controls.y * THRUST);
-        self.vel += (accel - self.vel * DRAG) * DT;
+        let accel = self.rotation() * Vec3::Y * (thrust * handling.thrust);
+        self.vel += (accel - self.vel * handling.drag) * DT;
         self.vel.z = 0.0; // flight is locked to a plane for now
         self.pos += self.vel * DT;
+    }
+
+    /// Pushes the ship out of a column and dents the hull. Returns the place that was hit
+    /// (ship-local) and the speed, if it was hard enough to notice.
+    pub(crate) fn collide(&mut self, hull: Rect, column: &Column) -> Option<(Vec2, f32)> {
+        let center = self.to_local(column.pos.extend(self.pos.z)).truncate();
+        let contact = center.clamp(hull.min, hull.max);
+        let gap = center.distance(contact);
+        if gap >= column.radius {
+            return None;
+        }
+        let towards = (center - contact).try_normalize().unwrap_or(Vec2::Y);
+        let normal = self.rotation() * towards.extend(0.0);
+        self.pos -= normal * (column.radius - gap);
+
+        let speed = self.vel.dot(normal);
+        if speed <= 0.0 {
+            return None;
+        }
+        self.vel -= normal * speed * (1.0 + BOUNCE);
+        if speed < SAFE_IMPACT {
+            return None;
+        }
+        self.throttle = 0.0; // don't keep ramming it
+        self.add_damage(contact, (speed / WORST_IMPACT).min(1.0));
+        Some((contact, speed))
+    }
+
+    fn add_damage(&mut self, pos: Vec2, severity: f32) {
+        match self.damage.iter_mut().find(|d| d.pos.distance(pos) < DAMAGE_MERGE_DISTANCE) {
+            Some(damage) => damage.severity = (damage.severity + severity).min(1.0),
+            None => self.damage.push(HullDamage { pos, severity }),
+        }
     }
 
     pub fn rotation(&self) -> Quat {
