@@ -175,14 +175,11 @@ impl Scene {
             self.add_stairs(stairs, viewer);
         }
         for (index, deck) in world.layout.decks.iter().enumerate() {
+            // The lamps themselves are not drawn, as they would hang from a ceiling that isn't either.
             for light in &deck.lights {
                 let pos = light.extend(ShipLayout::deck_z(index) + CEILING_LIGHT_HEIGHT);
                 let color = vec3(1.0, 0.88, 0.7);
                 self.ceiling_lights.push(Light { pos, range: 8.5, color });
-                if index == viewer.deck {
-                    let size = vec3(0.7, 0.14, 0.05);
-                    self.cubes.push(instance(pos, size, 0.0, color * 1.3, Layer::Glow));
-                }
             }
         }
     }

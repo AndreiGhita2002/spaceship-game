@@ -103,7 +103,8 @@ Still check the web build too when touching rendering, input or `app.rs`.
   outside surfaces only. Dust is raymarched through noise made at startup (`noise.rs`), and
   stays below the flight plane so that it never hides gameplay objects. It is only visual.
 - Colours are written as they look on screen. `Layer::Glow` and `Layer::OutsideGlow` are not lit.
-- Lights: at most `MAX_LIGHTS` ceiling lights (`Deck::lights`), whose shadows come from the same kind of
+- Lights: at most `MAX_LIGHTS` ceiling lights (`Deck::lights`; only their light is drawn, like
+  the ceiling they are invisible), whose shadows come from the same kind of
   map as the player's sight, and the closest `MAX_LIGHTS` lamps on the megastructure. The outside is
   meant to be dark apart from those lamps; the background light is a setting.
 
