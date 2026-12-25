@@ -103,6 +103,7 @@ pub const EYE_HEIGHT: f32 = 0.7;
 const CEILING_LIGHT_HEIGHT: f32 = 2.15;
 const FLOOR_DEPTH: f32 = 0.25;
 const WALL_HEIGHT: f32 = 1.3;
+const WALL_COLOR: Vec3 = vec3(0.42, 0.45, 0.5);
 /// Columns end far above anything the camera can see.
 const COLUMN_TOP: f32 = 120.0;
 /// How far away towers are drawn. Fog hides the edge.
@@ -201,7 +202,7 @@ impl Scene {
 
         for block in &deck.blocks {
             let (mut height, color) = match block.kind {
-                BlockKind::Wall => (WALL_HEIGHT, vec3(0.42, 0.45, 0.5)),
+                BlockKind::Wall => (WALL_HEIGHT, WALL_COLOR),
                 BlockKind::Window => (0.35, vec3(0.2, 0.75, 0.9)),
                 BlockKind::Furniture => (0.6, vec3(0.45, 0.33, 0.2)),
                 BlockKind::Railing => (0.55, vec3(0.75, 0.6, 0.15)),
@@ -211,6 +212,12 @@ impl Scene {
                 height = DECK_HEIGHT - FLOOR_DEPTH;
             }
             self.solid_cubes.push(on_deck(block.rect, z, height, color, layer));
+            // The hull sticks out past the floor, so it needs something to join it to the deck below.
+            let from_middle = (block.rect.center() - layout.hull.center()).abs();
+            if (from_middle - layout.hull.size() * 0.5).abs().min_element() < 0.01 {
+                let below = z - FLOOR_DEPTH;
+                self.solid_cubes.push(on_deck(block.rect, below, FLOOR_DEPTH, WALL_COLOR, layer));
+            }
         }
         for station in &deck.stations {
             let in_use = world.operators.contains_key(&station.kind);
