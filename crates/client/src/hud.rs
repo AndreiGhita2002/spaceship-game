@@ -17,7 +17,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { camera_angle: 50.0, background_light: 15.0, debug: false }
+        Self { camera_angle: 50.0, background_light: 10.0, debug: false }
     }
 }
 
