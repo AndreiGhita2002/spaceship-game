@@ -96,7 +96,8 @@ fn walls_stop_shots() {
     npc.pos = vec2(0.0, 4.0);
     npc.kind = EntityKind::Npc(Npc { patrol: [vec2(0.0, 4.0); 2], target: 0 });
     run(&mut world, 1, gun());
-    let shots = run(&mut world, 1, PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() });
+    let shots =
+        run(&mut world, 1, PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() });
     assert!(matches!(shots[..], [Event::Shot { hit: None, .. }]));
 }
 

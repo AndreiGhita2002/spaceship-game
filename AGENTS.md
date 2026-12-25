@@ -1,6 +1,6 @@
 # Spaceship Megastructure Coop Game
 
-Top-down co-op roguelike: a crew flies an oversized spaceship through a megastructure.
+Isometric-style co-op roguelike: a crew flies an oversized spaceship through a megastructure.
 Rust + raw wgpu (no Bevy), running natively and in the browser.
 
 ## Working rules (from Iulia)
@@ -9,6 +9,8 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 - "Most things require multiple people" is a **design guideline**, not an in-game limit.
   Never hard-block a lone player from doing something.
 - Any crew member can do any job; there are no fixed roles.
+- Intended look, for when real art starts: atmospheric, maybe pixelated and lowpoly. The ship is
+  worn and ancient, mixing industrial and religious elements.
 
 ## Commands
 - `cargo run`: native client
@@ -39,6 +41,9 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 - Space is 3D (`Ship::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 
+- The camera is turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), so the client rotates WASD to match the
+  screen before sending it. The sim knows nothing about the camera.
+
 ### Vision
 - `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
   `scene.wgsl` tests each pixel against it plus the 120 degree cone.
@@ -48,3 +53,6 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 
 ### Web limits
 - Must work on the WebGL2 fallback: no compute shaders, no storage buffers.
+- The HUD is egui (`hud.rs`). egui decides the wgpu version, so bump `wgpu`, `egui`, `egui-wgpu`
+  and `egui-winit` together.
+- `.github/workflows/pages.yml` deploys the web build to GitHub Pages on every push to `main`.

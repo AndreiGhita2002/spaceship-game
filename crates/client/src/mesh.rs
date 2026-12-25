@@ -1,0 +1,66 @@
+//! Placeholder meshes. Both fill a 1x1x1 box standing on z = 0, centred in x and y.
+
+use std::f32::consts::TAU;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Vec3, vec3};
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Vertex {
+    pub pos: Vec3,
+    pub normal: Vec3,
+}
+
+type Mesh = (Vec<Vertex>, Vec<u16>);
+
+pub fn cube() -> Mesh {
+    let mut mesh: Mesh = Default::default();
+    for normal in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z] {
+        let u = if normal.z == 0.0 { Vec3::Z } else { Vec3::X };
+        let v = normal.cross(u);
+        let corners = [-u - v, u - v, u + v, -u + v];
+        let base = mesh.0.len() as u16;
+        mesh.0.extend(
+            corners.map(|c| Vertex { pos: (normal + c) * 0.5 + vec3(0.0, 0.0, 0.5), normal }),
+        );
+        mesh.1.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+    mesh
+}
+
+pub fn cylinder() -> Mesh {
+    const SIDES: u16 = 24;
+    let rim = |i: u16| {
+        let (sin, cos) = (i as f32 / SIDES as f32 * TAU).sin_cos();
+        vec3(cos, sin, 0.0)
+    };
+    let mut mesh: Mesh = Default::default();
+    for i in 0..SIDES {
+        let (a, b) = (rim(i), rim(i + 1));
+        let base = mesh.0.len() as u16;
+        let (pa, pb, up) = (a * 0.5, b * 0.5, Vec3::Z);
+        let vertices = [(pa, a), (pb, b), (pb + up, b), (pa + up, a)];
+        mesh.0.extend(vertices.map(|(pos, normal)| Vertex { pos, normal }));
+        // Caps are fans around the centre. The bottom one is never visible from above.
+        mesh.0.extend([up, pa + up, pb + up].map(|pos| Vertex { pos, normal: up }));
+        mesh.1.extend([0, 1, 2, 0, 2, 3, 4, 5, 6].map(|i| base + i));
+    }
+    mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn triangles_face_their_normals() {
+        for (vertices, indices) in [cube(), cylinder()] {
+            for tri in indices.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|i| vertices[tri[i] as usize]);
+                let facing = (b.pos - a.pos).cross(c.pos - a.pos);
+                assert!(facing.dot(a.normal) > 0.0);
+            }
+        }
+    }
+}

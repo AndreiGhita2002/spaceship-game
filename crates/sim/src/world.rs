@@ -211,7 +211,7 @@ impl World {
         let entity = self.entities.get_mut(&id).expect("player has an entity");
         entity.facing = input.aim;
         if piloting {
-            *helm = input.movement;
+            *helm = input.movement.clamp(Vec2::NEG_ONE, Vec2::ONE);
         } else {
             let walk = input.movement.clamp_length_max(1.0) * WALK_SPEED * DT;
             entity.pos = self.layout.collide(entity.pos + walk, entity.radius);
@@ -259,7 +259,6 @@ fn sanitise(mut input: PlayerInput) -> PlayerInput {
     if !input.aim.is_finite() {
         input.aim = 0.0;
     }
-    input.movement = input.movement.clamp(Vec2::NEG_ONE, Vec2::ONE);
     input
 }
 

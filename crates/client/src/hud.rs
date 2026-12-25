@@ -1,0 +1,125 @@
+//! Placeholder HUD, drawn with egui.
+
+use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
+use sim::{Crew, EntityId, EntityKind, Item, StationKind, World};
+
+use crate::scene::held_item;
+
+/// Client-side preferences. These are not part of the game state.
+pub struct Settings {
+    /// Degrees above the horizon: 90 looks straight down.
+    pub camera_angle: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { camera_angle: 50.0 }
+    }
+}
+
+pub fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
+    let ctx = ui.ctx().clone();
+    let piloting = world.pilot == Some(me);
+
+    egui::Window::new("Settings").anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0)).resizable(false).show(
+        &ctx,
+        |ui| {
+            ui.label("Camera angle");
+            ui.add(
+                egui::Slider::new(&mut settings.camera_angle, 30.0..=90.0).integer().suffix("°"),
+            );
+        },
+    );
+
+    label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
+        ui.weak(if piloting {
+            "W/S: thrust\nA/D: turn\nWheel: zoom"
+        } else {
+            "WASD: move\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+        });
+    });
+
+    if piloting {
+        let speed = world.ship.vel.length();
+        // Compass style: clockwise from the starting direction.
+        let heading = (-world.ship.heading.to_degrees()).rem_euclid(360.0) as u32;
+        label(&ctx, "flight", Align2::CENTER_TOP, vec2(0.0, 8.0), |ui| {
+            let status = format!("Speed {speed:.0} m/s   Heading {heading:03}°");
+            ui.label(RichText::new(status).size(20.0).strong());
+        });
+    }
+
+    let prompt = match world.station_in_reach(me) {
+        _ if piloting => Some("[E] Leave helm"),
+        Some(StationKind::Helm) if world.pilot.is_none() => Some("[E] Pilot ship"),
+        Some(StationKind::Helm) => Some("Helm in use"),
+        None => None,
+    };
+    if let Some(prompt) = prompt {
+        label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {
+            ui.label(RichText::new(prompt).size(20.0).strong());
+        });
+    }
+
+    if let EntityKind::Crew(crew) = &world.entities[&me].kind {
+        label(&ctx, "inventory", Align2::CENTER_BOTTOM, vec2(0.0, -12.0), |ui| {
+            inventory(ui, crew);
+        });
+    }
+}
+
+/// Anchored content that lets clicks through to the game.
+fn label(
+    ctx: &egui::Context,
+    id: &'static str,
+    align: Align2,
+    offset: egui::Vec2,
+    contents: impl FnOnce(&mut Ui),
+) {
+    Area::new(Id::unique(id)).anchor(align, offset).interactable(false).show(ctx, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        contents(ui);
+    });
+}
+
+fn inventory(ui: &mut Ui, crew: &Crew) {
+    ui.vertical_centered(|ui| {
+        ui.label(crew.held().map_or("", item_name));
+        ui.horizontal(|ui| {
+            for (i, item) in crew.inventory.iter().enumerate() {
+                let selected = crew.selected == Some(i);
+                let accent = if selected { Color32::GOLD } else { Color32::DARK_GRAY };
+                let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(rect, 4.0, Color32::from_black_alpha(200));
+                painter.rect_stroke(rect, 4.0, (2.0, accent), StrokeKind::Inside);
+                if let Some(item) = item {
+                    let (size, color) = held_item(*item);
+                    let icon =
+                        egui::Rect::from_center_size(rect.center(), vec2(size.x, size.y) * 60.0);
+                    // The gun is nearly black, so lift every icon a little.
+                    let [r, g, b] =
+                        ((color + 0.12).min(glam::Vec3::ONE) * 255.0).to_array().map(|c| c as u8);
+                    painter.rect_filled(icon, 0.0, Color32::from_rgb(r, g, b));
+                }
+                painter.text(
+                    rect.min + vec2(6.0, 4.0),
+                    Align2::LEFT_TOP,
+                    i + 1,
+                    FontId::proportional(13.0),
+                    if selected { Color32::GOLD } else { Color32::GRAY },
+                );
+            }
+        });
+    });
+}
+
+fn item_name(item: Item) -> &'static str {
+    match item {
+        Item::Wrench => "Wrench",
+        Item::Gun => "Gun",
+        Item::Scanner => "Scanner",
+        Item::Medkit => "Medkit",
+        Item::Flare => "Flare",
+    }
+}

@@ -1,0 +1,3 @@
+[build]
+# Relative, so the build works from any folder (GitHub Pages serves it from /spaceship-game/).
+public_url = "./"

@@ -1,0 +1,83 @@
+use std::collections::HashSet;
+
+use glam::{Vec2, vec2};
+use sim::{INVENTORY_SLOTS, SlotChange};
+use winit::keyboard::KeyCode;
+
+/// Raw input state. Presses are latched until a sim tick consumes them, so a quick tap between
+/// two ticks is never lost and never counted twice.
+#[derive(Default)]
+pub struct Input {
+    held: HashSet<KeyCode>,
+    mouse_held: bool,
+    mouse_pressed: bool,
+    interact: bool,
+    slot: Option<SlotChange>,
+    reset: bool,
+    pub cursor: Vec2,
+    pub scroll: f32,
+}
+
+impl Input {
+    pub fn key(&mut self, key: KeyCode, down: bool) {
+        if !down {
+            self.held.remove(&key);
+            return;
+        }
+        self.held.insert(key);
+        let digits =
+            [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
+        const { assert!(INVENTORY_SLOTS == 5) };
+        match key {
+            KeyCode::KeyE => self.interact = true,
+            KeyCode::KeyR => self.reset = true,
+            KeyCode::Digit0 => self.slot = Some(SlotChange::Deselect),
+            _ => {
+                if let Some(slot) = digits.iter().position(|d| *d == key) {
+                    self.slot = Some(SlotChange::Select(slot));
+                }
+            }
+        }
+    }
+
+    pub fn mouse_left(&mut self, down: bool) {
+        self.mouse_held = down;
+        self.mouse_pressed |= down;
+    }
+
+    pub fn release_all(&mut self) {
+        self.held.clear();
+        self.mouse_held = false;
+    }
+
+    pub fn movement(&self) -> Vec2 {
+        let axis = |negative: [KeyCode; 2], positive: [KeyCode; 2]| {
+            let down = |keys: [KeyCode; 2]| keys.iter().any(|k| self.held.contains(k)) as i8;
+            f32::from(down(positive) - down(negative))
+        };
+        vec2(
+            axis([KeyCode::KeyA, KeyCode::ArrowLeft], [KeyCode::KeyD, KeyCode::ArrowRight]),
+            axis([KeyCode::KeyS, KeyCode::ArrowDown], [KeyCode::KeyW, KeyCode::ArrowUp]),
+        )
+    }
+
+    pub fn take_fire(&mut self) -> bool {
+        std::mem::take(&mut self.mouse_pressed) || self.mouse_held
+    }
+
+    pub fn take_interact(&mut self) -> bool {
+        std::mem::take(&mut self.interact)
+    }
+
+    pub fn take_slot(&mut self) -> Option<SlotChange> {
+        self.slot.take()
+    }
+
+    pub fn take_reset(&mut self) -> bool {
+        std::mem::take(&mut self.reset)
+    }
+
+    pub fn take_scroll(&mut self) -> f32 {
+        std::mem::take(&mut self.scroll)
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd crates/client && CARGO_TARGET_DIR=../../target/web trunk serve --port 8080"],
+      "port": 8080
+    }
+  ]
+}
