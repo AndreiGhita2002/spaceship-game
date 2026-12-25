@@ -1,11 +1,12 @@
 //! Runs the simulation at a fixed rate and prepares each frame to be drawn.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use glam::{Vec2, Vec3, vec2};
 use sim::{DT, EntityId, Event, PlayerId, PlayerInput, Rect, StationKind, World};
 
 use crate::{
+    hud::Settings,
     input::Input,
     scene::{CAMERA_YAW, Camera, EYE_HEIGHT, Scene, Viewer},
     vision,
@@ -26,7 +27,17 @@ pub struct Frame {
     pub facing: Vec2,
     pub visibility: Vec<f32>,
     pub scene: Scene,
+    /// See `vision::light_maps`.
+    pub light_maps: Arc<[f32]>,
+    pub see_all: bool,
+    /// 0..1
+    pub background_light: f32,
     pub hull: Rect,
+    /// Where the ship is in the megastructure.
+    pub ship_pos: Vec2,
+    pub heading: f32,
+    /// Seconds since the world began.
+    pub time: f32,
 }
 
 struct Tracer {
@@ -44,8 +55,8 @@ struct Zoom {
 }
 
 impl Zoom {
-    fn update(&mut self, scroll: f32, dt: f32) {
-        self.target = (self.target * (-scroll * 0.12).exp()).clamp(3.0, 19.0);
+    fn update(&mut self, scroll: f32, max: f32, dt: f32) {
+        self.target = (self.target * (-scroll * 0.12).exp()).clamp(3.0, max);
         self.current += (self.target - self.current) * (1.0 - (-dt * 9.0).exp());
     }
 }
@@ -58,6 +69,8 @@ pub struct Game {
     elevation: f32,
     zoom: Zoom,
     shake: f32,
+    /// Made once, as walls can't change yet.
+    light_maps: Arc<[f32]>,
     tracers: Vec<Tracer>,
     hurt: BTreeMap<EntityId, f32>,
 }
@@ -66,6 +79,7 @@ impl Game {
     pub fn new() -> Self {
         let mut world = World::demo(SEED);
         let me = world.add_player(ME);
+        let light_maps = vision::light_maps(&world.layout).into();
         Self {
             previous: world.clone(),
             world,
@@ -74,16 +88,23 @@ impl Game {
             elevation: 0.0, // set every frame
             zoom: Zoom { target: 7.5, current: 7.5 },
             shake: 0.0,
+            light_maps,
             tracers: Vec::new(),
             hurt: BTreeMap::new(),
         }
     }
 
-    pub fn frame(&mut self, input: &mut Input, screen: Vec2, elevation: f32, dt: f32) -> Frame {
+    pub fn frame(
+        &mut self,
+        input: &mut Input,
+        screen: Vec2,
+        settings: &Settings,
+        dt: f32,
+    ) -> Frame {
         if input.take_reset() {
             *self = Self::new();
         }
-        self.elevation = elevation;
+        self.elevation = settings.camera_angle.to_radians();
         let dt = dt.min(MAX_CATCH_UP);
         self.tracers.retain_mut(|t| {
             t.time_left -= dt;
@@ -95,7 +116,7 @@ impl Game {
         });
 
         self.shake *= (-dt * 6.0).exp();
-        self.zoom.update(input.take_scroll(), dt);
+        self.zoom.update(input.take_scroll(), if settings.debug { 120.0 } else { 19.0 }, dt);
 
         let aim = input
             .aim
@@ -115,6 +136,7 @@ impl Game {
                 fire: input.take_fire(),
                 interact: input.take_interact(),
                 slot: input.take_slot(),
+                noclip: settings.debug,
             });
         }
 
@@ -129,6 +151,7 @@ impl Game {
         scene.add_ship(&view, viewer);
         scene.add_outside(&view);
         scene.add_columns(&view);
+        scene.pick_lamps(eye);
         scene.add_debris(&view);
         for (id, entity) in &view.entities {
             // Other decks are out of sight, but the stairs between are not.
@@ -136,7 +159,8 @@ impl Game {
                 .layout
                 .stairs_at(entity.deck, entity.pos)
                 .is_some_and(|s| deck == s.upper_deck || deck == s.upper_deck + 1);
-            if entity.deck != deck && !on_shared_stairs {
+            let inspected = settings.debug && entity.deck > deck;
+            if entity.deck != deck && !on_shared_stairs && !inspected {
                 continue;
             }
             let floor_z = view.layout.floor_z(entity.deck, entity.pos);
@@ -150,9 +174,15 @@ impl Game {
         Frame {
             camera: self.camera(eye + self.shake_offset(), screen),
             hull: view.layout.hull,
+            ship_pos: view.ship.pos.truncate(),
+            heading: view.ship.heading,
+            time: self.previous.tick as f32 * DT + self.unsimulated,
             eye,
             facing: Vec2::from_angle(aim),
             visibility: vision::visibility_map(&view.layout.decks[deck], eye.truncate()),
+            light_maps: self.light_maps.clone(),
+            see_all: settings.debug,
+            background_light: settings.background_light / 100.0,
             scene,
         }
     }

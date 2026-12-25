@@ -491,3 +491,24 @@ fn debris_parts_fit_inside_its_collision_circle() {
         }
     }
 }
+
+#[test]
+fn noclip_passes_walls_and_turning_it_off_comes_back_aboard() {
+    let (mut world, me) = world();
+    run(&mut world, 120, PlayerInput { noclip: true, ..walk(0.0, 1.0) });
+    assert!(!world.layout.hull.contains(world.entities[&me].pos));
+    run(&mut world, 1, PlayerInput::default());
+    let (pos, hull) = (world.entities[&me].pos, world.layout.hull);
+    assert!(pos.cmpgt(hull.min).all() && pos.cmplt(hull.max).all(), "left at {pos}");
+}
+
+#[test]
+fn ceiling_lights_are_not_inside_walls() {
+    for deck in ShipLayout::demo().decks {
+        assert!(!deck.lights.is_empty());
+        for light in &deck.lights {
+            let inside = |b: &&Block| b.kind.blocks_sight() && b.rect.contains(*light);
+            assert!(deck.blocks.iter().find(inside).is_none(), "{light}");
+        }
+    }
+}

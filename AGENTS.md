@@ -24,6 +24,7 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 The native build can run scripted input and save screenshots with no window (`crates/client/src/cli.rs`,
 `cargo run -- --help`). Prefer this to driving the browser:
 ```
+cargo run -- --debug --run 'zoom:-25 wait:1' --screenshot /tmp/outside.png
 cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
 cargo run -- --pos 2.6,4.2 --run 'aim:-90 2 click:1.5' --state
 cargo run -- --pos 0,7.2 --run 'aim:90 E 2 W:3' --screenshot /tmp/helm.png
@@ -87,6 +88,19 @@ Still check the web build too when touching rendering, input or `app.rs`.
 - Decks above the player are not drawn; they dissolve as you go down the stairs. Decks below are
   drawn dimmed and creatures on them are hidden.
 - Hiding is only visual for now. A real server should avoid sending clients things they can't see.
+
+- The debug setting (`--debug`, or the checkbox) shows everything. Walking through walls is
+  `PlayerInput::noclip`, which a real server should ignore.
+
+### Rendering
+- Shaders: `common.wgsl` is added to the start of `scene.wgsl` and `dust.wgsl`.
+- Passes: distance to the outside (small), dust (small), then the scene, which lays the dust over
+  outside surfaces only. Dust is raymarched through noise made at startup (`noise.rs`), and
+  stays below the flight plane so that it never hides gameplay objects. It is only visual.
+- Colours are written as they look on screen. `Layer::Glow` and `Layer::OutsideGlow` are not lit.
+- Lights: at most `MAX_LIGHTS` ceiling lights (`Deck::lights`), whose shadows come from the same kind of
+  map as the player's sight, and the closest `MAX_LIGHTS` lamps on the megastructure. The outside is
+  meant to be dark apart from those lamps; the background light is a setting.
 
 ### Git
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.

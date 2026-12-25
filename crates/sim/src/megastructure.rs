@@ -21,6 +21,8 @@ pub struct Tower {
     pub size: Vec3,
     /// 0..1, for visual variety.
     pub shade: f32,
+    /// Towers with lights on them have a number from 0 to 1, for choosing the colour.
+    pub lamp: Option<f32>,
 }
 
 const CELL: f32 = 55.0;
@@ -44,5 +46,6 @@ fn tower(seed: u64, x: i32, y: i32) -> Tower {
         top: vec3((x as f32 + rand()) * CELL, (y as f32 + rand()) * CELL, top_z),
         size: width.with_z(top_z - ABYSS_Z),
         shade: rand(),
+        lamp: (rand() < 0.45).then(rand),
     }
 }

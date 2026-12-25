@@ -23,6 +23,8 @@ Starting point:
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --ship X,Y          put the ship here in the megastructure; the column is at 22,60
   --camera DEGREES    camera angle, 30 to 90
+  --light PERCENT     background light outside the ship, 0 to 100
+  --debug             see everything, walk through walls and zoom out further
 
 Without opening a window (any of these):
   --run SCRIPT        play scripted input as fast as possible
@@ -53,6 +55,8 @@ struct Options {
     pos: Option<Vec2>,
     ship: Option<Vec2>,
     camera: Option<f32>,
+    light: Option<f32>,
+    debug: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
     state: bool,
@@ -72,9 +76,12 @@ pub fn run() {
     if let Some(pos) = options.ship {
         game.place_ship(pos);
     }
-    let mut settings = Settings::default();
+    let mut settings = Settings { debug: options.debug, ..Default::default() };
     if let Some(angle) = options.camera {
         settings.camera_angle = angle;
+    }
+    if let Some(light) = options.light {
+        settings.background_light = light;
     }
     if options.script.is_none() && options.screenshot.is_none() && !options.state {
         return app::run(game, settings);
@@ -96,6 +103,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         pos: None,
         ship: None,
         camera: None,
+        light: None,
+        debug: false,
         script: None,
         screenshot: None,
         state: false,
@@ -106,6 +115,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--state" => options.state = true,
+            "--debug" => options.debug = true,
             "--deck" => options.deck = number(&value()?)?,
             "--pos" => {
                 let [x, y] = pair(&value()?, ',')?;
@@ -121,6 +131,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                     return Err("--camera must be from 30 to 90".into());
                 }
                 options.camera = Some(angle);
+            }
+            "--light" => {
+                let light = number(&value()?)?;
+                if !(0.0..=100.0).contains(&light) {
+                    return Err("--light must be from 0 to 100".into());
+                }
+                options.light = Some(light);
             }
             "--run" => options.script = Some(parse_script(&value()?)?),
             "--screenshot" => options.screenshot = Some(value()?.into()),
@@ -192,14 +209,13 @@ fn key(name: &str) -> Result<KeyCode, String> {
 
 fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Result<(), String> {
     let screen = vec2(options.size[0] as f32, options.size[1] as f32);
-    let elevation = settings.camera_angle.to_radians();
     // Start out facing the bow, as there is no mouse.
     let mut input = Input::scripted(90_f32.to_radians());
 
     let mut advance = |input: &mut Input, seconds: f32| {
         // Everything lasts at least one tick, or presses would have no effect.
         for _ in 0..((seconds / DT).round() as u32).max(1) {
-            game.frame(input, screen, elevation, DT);
+            game.frame(input, screen, &settings, DT);
         }
     };
     for step in options.script.iter().flatten() {
@@ -256,7 +272,7 @@ async fn draw(
     let mut renderer = Renderer::new(device, queue, texture.format(), size);
 
     let ctx = egui::Context::default();
-    let frame = game.frame(input, renderer.size(), settings.camera_angle.to_radians(), 0.0);
+    let frame = game.frame(input, renderer.size(), settings, 0.0);
     // egui needs a few frames to lay out and finish fading in.
     for time in 0..4 {
         let raw_input = egui::RawInput {
@@ -355,7 +371,7 @@ mod tests {
             input.key(key, true);
         }
         for _ in 0..90 {
-            game.frame(&mut input, vec2(1280.0, 800.0), 0.9, DT);
+            game.frame(&mut input, vec2(1280.0, 800.0), &Settings::default(), DT);
         }
         assert_eq!(game.world().entities[&game.me()].deck, 1);
     }

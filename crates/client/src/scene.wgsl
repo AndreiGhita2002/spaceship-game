@@ -1,81 +1,8 @@
-// Draws every box and cylinder, and decides what the player is allowed to see.
+// Draws every box and cylinder, and decides what the player is allowed to see. Follows common.wgsl.
 
-struct Globals {
-    view_proj: mat4x4<f32>,
-    camera: vec4<f32>,
-    // xy: the player's position, zw: the direction they look in
-    viewer: vec4<f32>,
-    // x: cos of half the view cone, y: unused, z: eye height, w: fog distance
-    params: vec4<f32>,
-    // The ship's outline. xy: min, zw: max
-    hull: vec4<f32>,
-    // x: 1 if we must encode to sRGB ourselves
-    output: vec4<f32>,
-}
-
-@group(0) @binding(0) var<uniform> globals: Globals;
-// Distance to the nearest sight blocker for each angle from -PI to PI. See vision.rs.
-@group(0) @binding(1) var visibility: texture_2d<f32>;
-
-const PI: f32 = 3.14159265;
-
-// These match scene.rs `Layer`.
-const SHIP: i32 = 0;
-const CREATURE: i32 = 1;
-const OUTSIDE: i32 = 2;
-const ALWAYS: i32 = 3;
-const OTHER_DECK: i32 = 4;
-
-// Light reaches this far into walls, so they show up. Matches the wall thickness.
-const WALL_DEPTH: f32 = 0.3;
-// The player notices everything this close, even behind them.
-const NEAR_RADIUS: f32 = 1.3;
-
-const FOG_COLOR: vec3<f32> = vec3<f32>(0.018, 0.03, 0.05);
-
-fn encode(color: vec3<f32>) -> vec3<f32> {
-    if globals.output.x < 0.5 {
-        return color;
-    }
-    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
-    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
-}
-
-// 0..1 noise with an even, fine pattern, for dissolving without blending.
-fn dither(pixel: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
-}
-
-// Colours are written in Rust as they should look on screen; lighting needs linear light.
-fn decode(color: vec3<f32>) -> vec3<f32> {
-    return pow(color, vec3<f32>(2.2));
-}
-
-// Rotates by a unit quaternion.
-fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
-    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
-}
-
-// 0..1: can the player see this point on the deck?
-fn seen(p: vec2<f32>) -> f32 {
-    let offset = p - globals.viewer.xy;
-    let dist = length(offset);
-    if dist < 0.01 {
-        return 1.0;
-    }
-    let rays = i32(textureDimensions(visibility).x);
-    let ray = (atan2(offset.y, offset.x) + PI) / (2.0 * PI) * f32(rays) - 0.5;
-    let first = i32(floor(ray));
-    let a = textureLoad(visibility, vec2<i32>((first + rays) % rays, 0), 0).r;
-    let b = textureLoad(visibility, vec2<i32>((first + 1) % rays, 0), 0).r;
-    let reach = max(a, b) + WALL_DEPTH;
-    let clear = 1.0 - smoothstep(reach, reach + 0.06, dist);
-
-    let cos_half = globals.params.x;
-    let cone = smoothstep(cos_half - 0.025, cos_half + 0.025, dot(offset / dist, globals.viewer.zw));
-    let near = 1.0 - smoothstep(NEAR_RADIUS - 0.4, NEAR_RADIUS, dist);
-    return clear * max(cone, near);
-}
+// Made by `fs_distance` and dust.wgsl, at a lower resolution than the screen.
+@group(1) @binding(0) var distances: texture_2d<f32>;
+@group(1) @binding(1) var dust: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -103,6 +30,116 @@ fn vs_scene(
     return out;
 }
 
+// Light from the ship's ceilings.
+fn ceiling_light(p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < MAX_LIGHTS; i++) {
+        let light = globals.ceiling_lights[i];
+        let offset = light.pos_range.xyz - p;
+        let dist = length(offset);
+        // The floors between decks stop light.
+        if dist >= light.pos_range.w || offset.z < -0.1 || offset.z > 2.3 {
+            continue;
+        }
+        let edge = 1.0 - pow(dist / light.pos_range.w, 2.0);
+        let facing = max(dot(normal, offset / dist) * 0.85 + 0.15, 0.0);
+        let strength = facing * edge * edge / (1.0 + dist * dist * 0.12);
+        if strength > 0.002 {
+            sum += light.color.rgb * strength * unblocked(-offset.xy, i + 1, 0.25);
+        }
+    }
+    return sum * 4.0;
+}
+
+// Light from lamps on the megastructure.
+fn lamp_light(p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < MAX_LIGHTS; i++) {
+        let lamp = globals.lamps[i];
+        let offset = lamp.pos_range.xyz - p;
+        let dist = length(offset);
+        if dist < lamp.pos_range.w {
+            let facing = max(dot(normal, offset / dist), 0.0);
+            sum += lamp.color.rgb * facing * lamp_strength(dist, lamp.pos_range.w);
+        }
+    }
+    return sum * 5.0;
+}
+
+// 0..1: can the player see this point outside the ship? Negative if it should not be drawn.
+fn outside_visibility(p: vec3<f32>) -> f32 {
+    let camera = globals.camera.xyz;
+    // Where this pixel's line of sight crosses the deck decides whether it is seen,
+    // so windows cut wedges out of the dark.
+    let t = (globals.params.z - camera.z) / (p.z - camera.z);
+    let on_deck = mix(camera.xy, p.xy, t);
+    if p.z <= globals.params.z {
+        return seen(on_deck);
+    }
+    // Tall things must not cover the ship when they are between it and the camera.
+    let margin = 0.2;
+    if all(on_deck > globals.hull.xy - margin) && all(on_deck < globals.hull.zw + margin) {
+        return -1.0;
+    }
+    // The player sees the thing itself, not what the camera sees behind it.
+    return seen(p.xy);
+}
+
+// Puts dust in front of something `far` away from the camera.
+fn behind_dust(color: vec3<f32>, pixel: vec2<f32>, far: f32) -> vec3<f32> {
+    let size = textureDimensions(dust);
+    let at = pixel / globals.output.yz * vec2<f32>(size) - 0.5;
+    let corner = floor(at);
+    let part = at - corner;
+    var total = vec4<f32>(0.0);
+    var weights = 0.0;
+    // Smooth scaling, but mostly from pixels that are as far away, so that edges stay sharp.
+    for (var i = 0; i < 4; i++) {
+        let step = vec2<f32>(f32(i & 1), f32(i >> 1u));
+        let texel = clamp(vec2<i32>(corner + step), vec2<i32>(0), vec2<i32>(size) - 1);
+        let texel_far = unpack_distance(textureLoad(distances, texel, 0));
+        let near = mix(1.0 - part, part, step);
+        var weight = near.x * near.y / (1.0 + abs(texel_far - far)) + 1e-6;
+        if texel_far <= 0.0 {
+            weight = 1e-8;
+        }
+        total += textureLoad(dust, texel, 0) * weight;
+        weights += weight;
+    }
+    total /= weights;
+    return color * (1.0 - total.a) + total.rgb * total.rgb;
+}
+
+// Distance to the outside for dust.wgsl, drawn before everything else.
+@fragment
+fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
+    if in.color.a < 0.5 {
+        discard;
+    }
+    if in.layer != OUTSIDE && in.layer != OUTSIDE_GLOW {
+        return vec4<f32>(0.0);
+    }
+    let visible = outside_visibility(in.world);
+    if visible < 0.0 {
+        discard;
+    }
+    return pack_distance(distance(in.world, globals.camera.xyz));
+}
+
+@vertex
+fn vs_background(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return fullscreen(index);
+}
+
+// The gaps between everything outside.
+@fragment
+fn fs_background(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
+    let camera = globals.camera.xyz;
+    let dir = pixel_ray(clip.xy / globals.output.yz);
+    let visible = seen(camera.xy + dir.xy * ((globals.params.z - camera.z) / dir.z));
+    return vec4<f32>(encode(behind_dust(fog_color(), clip.xy, FAR) * visible), 1.0);
+}
+
 @fragment
 fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     if in.color.a <= dither(floor(in.clip.xy)) {
@@ -110,44 +147,41 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     }
     let camera = globals.camera.xyz;
     // Lights the port and stern sides differently, as those are the ones the camera sees.
-    let sun = normalize(vec3<f32>(-0.45, -0.15, 0.85));
-    let light = 0.35 + 0.65 * max(dot(normalize(in.normal), sun), 0.0);
-    var color = in.color.rgb * light;
+    let normal = normalize(in.normal);
+    let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
+    var color = in.color.rgb;
+    let is_outside = in.layer == OUTSIDE || in.layer == OUTSIDE_GLOW;
+    if in.layer == OUTSIDE {
+        color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);
+    } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW {
+        color *= sunlight * 0.3 + ceiling_light(in.world, normal);
+    }
     var alpha = 1.0;
 
-    if in.layer == OUTSIDE {
-        // Where this pixel's line of sight crosses the deck decides whether it is seen,
-        // so windows cut wedges out of the dark.
-        let t = (globals.params.z - camera.z) / (in.world.z - camera.z);
-        var on_deck = mix(camera.xy, in.world.xy, t);
-        let is_above = in.world.z > globals.params.z;
-        if is_above {
-            // Tall things must not cover the ship when they are between it and the camera.
-            let margin = 0.2;
-            if all(on_deck > globals.hull.xy - margin) && all(on_deck < globals.hull.zw + margin) {
-                discard;
-            }
-            // The player sees the thing itself, not what the camera sees behind it.
-            on_deck = in.world.xy;
+    if is_outside {
+        let visible = outside_visibility(in.world);
+        if visible < 0.0 {
+            discard;
         }
-        let visible = seen(on_deck);
-        // Fog by depth and distance, but not by zoom.
-        let offset = in.world - vec3<f32>(globals.viewer.xy, 0.0);
-        let fog = 1.0 - exp(-pow(length(offset) / globals.params.w, 2.0) * 3.0);
-        color = mix(color, FOG_COLOR, fog) * visible;
-    } else if in.layer == CREATURE {
+        color = mix(color, fog_color(), fog_amount(in.world));
+        if in.world.z < DUST_TOP {
+            color = behind_dust(color, in.clip.xy, distance(in.world, camera));
+        }
+        color *= visible;
+    } else if in.layer == CREATURE || in.layer == GLOW {
         alpha = seen(in.world.xy);
         if alpha < 0.02 {
             discard;
         }
     } else if in.layer == SHIP || in.layer == OTHER_DECK {
-        let grey = dot(color, vec3<f32>(0.3, 0.6, 0.1));
+        // Remembered without its lighting, which may have changed.
+        let grey = dot(in.color.rgb, vec3<f32>(0.3, 0.6, 0.1)) * sunlight;
         let remembered = grey * vec3<f32>(0.22, 0.26, 0.36);
         var visible = seen(in.world.xy);
         // The camera can look at the far side of a wall that the player can't.
         let hidden_side = in.normal.z < 0.5
             && dot(in.normal.xy, globals.viewer.xy - in.world.xy) < 0.0;
-        if hidden_side || in.layer == OTHER_DECK {
+        if (hidden_side || in.layer == OTHER_DECK) && globals.output.w < 0.5 {
             visible = 0.0;
         }
         color = mix(remembered, color, visible);

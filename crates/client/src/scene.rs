@@ -24,7 +24,23 @@ pub enum Layer {
     Always = 3,
     /// A deck the player isn't on, so it is always dimmed.
     OtherDeck = 4,
+    /// Hidden like `Creature`, but gives off its own light.
+    Glow = 5,
+    /// Black like `Outside`, but gives off its own light.
+    OutsideGlow = 6,
 }
+
+/// Something that lights up what is around it.
+#[derive(Clone, Copy)]
+pub struct Light {
+    pub pos: Vec3,
+    /// Nothing further away than this is lit.
+    pub range: f32,
+    pub color: Vec3,
+}
+
+/// Must match `common.wgsl`.
+pub const MAX_LIGHTS: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -47,10 +63,16 @@ pub struct Scene {
     /// Drawn after everything solid, because creatures fade at the edge of vision.
     pub cubes: Vec<Instance>,
     pub cylinders: Vec<Instance>,
+    /// On the megastructure.
+    pub lamps: Vec<Light>,
+    /// On the ship's ceilings, in the same order as `vision::light_maps`.
+    pub ceiling_lights: Vec<Light>,
 }
 
 /// Eyes, guns and the mouse cursor all work at this height above the floor.
 pub const EYE_HEIGHT: f32 = 0.7;
+/// Just under the deck above.
+const CEILING_LIGHT_HEIGHT: f32 = 2.15;
 const FLOOR_DEPTH: f32 = 0.25;
 const WALL_HEIGHT: f32 = 1.3;
 /// Columns end far above anything the camera can see.
@@ -123,6 +145,17 @@ impl Scene {
         }
         for stairs in &world.layout.stairs {
             self.add_stairs(stairs, viewer);
+        }
+        for (index, deck) in world.layout.decks.iter().enumerate() {
+            for light in &deck.lights {
+                let pos = light.extend(ShipLayout::deck_z(index) + CEILING_LIGHT_HEIGHT);
+                let color = vec3(1.0, 0.88, 0.7);
+                self.ceiling_lights.push(Light { pos, range: 8.5, color });
+                if index == viewer.deck {
+                    let size = vec3(0.7, 0.14, 0.05);
+                    self.cubes.push(instance(pos, size, 0.0, color * 1.3, Layer::Glow));
+                }
+            }
         }
     }
 
@@ -198,13 +231,29 @@ impl Scene {
         for tower in megastructure::towers_near(world.seed, ship.pos, VIEW_DISTANCE) {
             let base = ship.to_local(tower.top - Vec3::Z * tower.size.z);
             let color = vec3(0.30, 0.33, 0.40).lerp(vec3(0.50, 0.38, 0.30), tower.shade);
-            let mut add = |pos, size, color| {
-                self.solid_cubes.push(instance(pos, size, -ship.heading, color, Layer::Outside));
+            let mut add = |pos, size, color, layer| {
+                self.solid_cubes.push(instance(pos, size, -ship.heading, color, layer));
             };
-            add(base, tower.size, color);
-            // A lit block on the roof gives a sense of scale and speed.
+            add(base, tower.size, color, Layer::Outside);
+            // Something on the roof gives a sense of scale and speed.
             let roof = base + Vec3::Z * tower.size.z;
-            add(roof, tower.size * vec3(0.3, 0.3, 0.0) + Vec3::Z * 3.0, vec3(1.6, 1.1, 0.5));
+            let housing = tower.size * vec3(0.3, 0.3, 0.0);
+            add(roof, housing + Vec3::Z * 3.0, color * 0.8, Layer::Outside);
+            let Some(lamp) = tower.lamp else { continue };
+            let glow = match lamp {
+                0.0..0.6 => vec3(1.0, 0.62, 0.25),
+                0.6..0.85 => vec3(0.45, 0.75, 1.0),
+                _ => vec3(1.0, 0.2, 0.12),
+            };
+            let top = roof + Vec3::Z * 3.0;
+            add(top, housing * 0.6 + Vec3::Z, glow * 1.4, Layer::OutsideGlow);
+            // Strips of light all the way round, further apart as they go down.
+            for depth in [8.0, 26.0, 62.0] {
+                let size = tower.size.with_z(0.0) + vec3(0.5, 0.5, 0.6);
+                add(roof - Vec3::Z * depth, size, glow, Layer::OutsideGlow);
+            }
+            let pos = top + Vec3::Z * 7.0;
+            self.lamps.push(Light { pos, range: 75.0, color: glow });
         }
     }
 
@@ -214,6 +263,25 @@ impl Scene {
             let size = vec3(column.radius * 2.0, column.radius * 2.0, COLUMN_TOP - base.z);
             let color = vec3(0.55, 0.42, 0.36);
             self.cylinders.push(instance(base, size, 0.0, color, Layer::Outside));
+            // Warning lights around it.
+            let glow = vec3(1.0, 0.2, 0.12);
+            for z in [-4.0, -30.0, -70.0] {
+                let size = vec3(size.x + 0.6, size.y + 0.6, 0.6);
+                self.cylinders.push(instance(base.with_z(z), size, 0.0, glow, Layer::OutsideGlow));
+                self.lamps.push(Light { pos: base.with_z(z), range: 45.0, color: glow * 0.4 });
+            }
+        }
+    }
+
+    /// Keeps only the lamps closest to the player, as the shaders can't handle all of them.
+    pub fn pick_lamps(&mut self, eye: Vec3) {
+        self.lamps.sort_by(|a, b| a.pos.distance(eye).total_cmp(&b.pos.distance(eye)));
+        let Some(first_dropped) = self.lamps.get(MAX_LIGHTS) else { return };
+        // Fade out by the distance where lamps get dropped, so they never pop.
+        let limit = first_dropped.pos.distance(eye);
+        self.lamps.truncate(MAX_LIGHTS);
+        for lamp in &mut self.lamps {
+            lamp.color *= ((1.0 - lamp.pos.distance(eye) / limit) * 5.0).min(1.0);
         }
     }
 
@@ -286,7 +354,7 @@ impl Scene {
         let mid = ((from + to) * 0.5).extend(z);
         let size = vec3(from.distance(to), 0.05 * strength, 0.05);
         let yaw = (to - from).to_angle();
-        self.cubes.push(instance(mid, size, yaw, vec3(2.0, 1.6, 0.5), Layer::Creature));
+        self.cubes.push(instance(mid, size, yaw, vec3(2.0, 1.6, 0.5), Layer::Glow));
     }
 }
 

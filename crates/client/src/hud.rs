@@ -9,11 +9,15 @@ use crate::{game::Game, renderer::UiFrame, scene::held_item};
 pub struct Settings {
     /// Degrees above the horizon: 90 looks straight down.
     pub camera_angle: f32,
+    /// Percent. Light outside the ship that doesn't come from lamps.
+    pub background_light: f32,
+    /// See everything, walk through walls and zoom out further.
+    pub debug: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { camera_angle: 50.0 }
+        Self { camera_angle: 50.0, background_light: 15.0, debug: false }
     }
 }
 
@@ -43,6 +47,13 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
             ui.add(
                 egui::Slider::new(&mut settings.camera_angle, 30.0..=90.0).integer().suffix("°"),
             );
+            ui.label("Background light");
+            ui.add(
+                egui::Slider::new(&mut settings.background_light, 0.0..=100.0)
+                    .integer()
+                    .suffix("%"),
+            );
+            ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
         },
     );
 

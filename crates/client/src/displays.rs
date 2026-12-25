@@ -34,7 +34,7 @@ impl Canvas<'_> {
     /// `level` stacks things that overlap: higher ones cover lower ones.
     fn rect(&mut self, center: Vec2, size: Vec2, yaw: f32, level: u8, color: Vec3) {
         let pos = center.extend(self.z + 0.006 * f32::from(level));
-        self.out.push(instance(pos, size.extend(0.006), yaw, color, Layer::Creature));
+        self.out.push(instance(pos, size.extend(0.006), yaw, color, Layer::Glow));
     }
 
     fn line(&mut self, from: Vec2, to: Vec2, width: f32, level: u8, color: Vec3) {
@@ -45,7 +45,7 @@ impl Canvas<'_> {
     /// A radar point floating above the surface. Higher levels float higher.
     fn blip(&mut self, center: Vec2, level: usize, color: Vec3) {
         let pos = center.extend(self.z + 0.03 + BLIP_SPACING * level as f32);
-        self.out.push(instance(pos, Vec3::splat(BLIP), 0.0, color, Layer::Creature));
+        self.out.push(instance(pos, Vec3::splat(BLIP), 0.0, color, Layer::Glow));
     }
 
     fn circle(&mut self, center: Vec2, radius: f32, color: Vec3) {

@@ -9,6 +9,7 @@ mod gpu;
 mod hud;
 mod input;
 mod mesh;
+mod noise;
 mod renderer;
 mod scene;
 mod vision;

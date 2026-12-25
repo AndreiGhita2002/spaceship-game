@@ -9,6 +9,7 @@ use crate::{
 };
 
 const WALK_SPEED: f32 = 4.0;
+const NOCLIP_SPEEDUP: f32 = 2.5;
 const NPC_SPEED: f32 = 1.5;
 const INTERACT_RANGE: f32 = 1.6;
 const GUN_DAMAGE: f32 = 20.0;
@@ -97,6 +98,8 @@ pub struct PlayerInput {
     pub interact: bool,
     /// Picks an item, or the mode of the station being used.
     pub slot: Option<SlotChange>,
+    /// Walk through walls. For debugging: a server should ignore this.
+    pub noclip: bool,
 }
 
 /// Things that happened during a step, for the client to show.
@@ -280,8 +283,17 @@ impl World {
             return; // hands are busy
         }
         let walk = input.movement.clamp_length_max(1.0) * WALK_SPEED * DT;
-        let deck = &self.layout.decks[entity.deck];
-        entity.pos = deck.collide(entity.pos + walk, entity.radius);
+        if input.noclip {
+            entity.pos += walk * NOCLIP_SPEEDUP;
+        } else {
+            let hull = self.layout.hull;
+            if !hull.contains(entity.pos) {
+                // Left outside by noclip.
+                entity.pos = entity.pos.clamp(hull.min + entity.radius, hull.max - entity.radius);
+            }
+            let deck = &self.layout.decks[entity.deck];
+            entity.pos = deck.collide(entity.pos + walk, entity.radius);
+        }
         entity.deck = self.layout.deck_after_move(entity.deck, entity.pos);
 
         let (deck, origin) = (entity.deck, entity.pos);

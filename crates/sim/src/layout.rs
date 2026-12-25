@@ -67,6 +67,8 @@ pub struct Deck {
     pub blocks: Vec<Block>,
     pub stations: Vec<Station>,
     pub displays: Vec<Display>,
+    /// Ceiling lights.
+    pub lights: Vec<Vec2>,
 }
 
 /// A sloped walkway between a deck and the one below it. It covers the same area on both, and is
@@ -180,6 +182,15 @@ impl Deck {
             display(DisplayKind::ShipMap, vec2(-5.6, 6.7), vec2(-2.1, 9.5)),
             display(DisplayKind::EnvironmentMap, vec2(2.2, 6.4), vec2(5.4, 9.6)),
         ]);
+        deck.lights.extend([
+            vec2(-3.0, 7.5), // bridge
+            vec2(3.0, 7.5),
+            vec2(-3.5, 0.5), // cabin
+            vec2(2.0, 2.6),  // hall
+            vec2(1.7, -1.8),
+            vec2(-3.0, -7.0), // engine room
+            vec2(3.0, -7.0),
+        ]);
         // Hull. Gap positions are absolute coordinates along the wall.
         deck.wall_x(10.0, -6.0, 6.0, &[Window(-4.5, 4.5)]);
         deck.wall_x(-10.0, -6.0, 6.0, &[]);
@@ -200,6 +211,14 @@ impl Deck {
     /// Cargo bay at the bow, workshop and stair landing amidships, storage at the stern.
     fn lower() -> Self {
         let mut deck = Self::default();
+        deck.lights.extend([
+            vec2(-3.0, 6.0), // cargo bay
+            vec2(3.0, 6.0),
+            vec2(-3.5, -1.75), // workshop
+            vec2(2.0, -1.5),   // landing
+            vec2(-2.8, -7.7),  // storage
+            vec2(2.8, -7.7),
+        ]);
         deck.wall_x(10.0, -6.0, 6.0, &[]);
         deck.wall_x(-10.0, -6.0, 6.0, &[Window(-2.0, 2.0)]);
         deck.wall_y(-6.0, -10.0, 10.0, &[Window(-4.0, -1.0), Window(4.0, 7.0)]);

@@ -166,8 +166,7 @@ impl App {
         let dt = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;
 
-        let elevation = self.settings.camera_angle.to_radians();
-        let frame = self.game.frame(&mut self.input, gpu.size(), elevation, dt);
+        let frame = self.game.frame(&mut self.input, gpu.size(), &self.settings, dt);
 
         let ctx = egui.egui_ctx().clone();
         let input = egui.take_egui_input(window);

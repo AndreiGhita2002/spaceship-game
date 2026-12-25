@@ -3,13 +3,19 @@
 use std::f32::consts::{PI, TAU};
 
 use glam::Vec2;
-use sim::{BlockKind, Deck};
+use sim::{BlockKind, Deck, ShipLayout};
 
 /// Half of the 120 degree view cone.
 pub const HALF_CONE: f32 = PI / 3.0;
-/// Rays in the visibility map. Must match the texture width used in `scene.wgsl`.
+/// Rays in the visibility map. Must match the texture width used in `common.wgsl`.
 pub const RAYS: usize = 2048;
 const FAR: f32 = 10_000.0;
+
+/// Visibility maps for every ceiling light, one after the other, in the order they are in the decks.
+pub fn light_maps(layout: &ShipLayout) -> Vec<f32> {
+    let lights = layout.decks.iter().flat_map(|deck| deck.lights.iter().map(move |l| (deck, l)));
+    lights.flat_map(|(deck, light)| visibility_map(deck, *light)).collect()
+}
 
 /// Distance to the nearest sight blocker in every direction, starting at -PI.
 /// Windows let sight through, so those rays run on to the outside.
