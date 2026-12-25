@@ -1,6 +1,7 @@
 // Shared by scene.wgsl and dust.wgsl: added to the start of both.
 
 const MAX_LIGHTS: i32 = 16;
+const MAX_COLUMNS: i32 = 4;
 
 struct Light {
     // w: how far it reaches, or 0 if unused
@@ -25,7 +26,10 @@ struct Globals {
     // w: 1 to see everything
     output: vec4<f32>,
     // x: 0..1, light outside that doesn't come from lamps
+    // y: 1 in the concrete biome
     outside: vec4<f32>,
+    // xy: position, z: radius, or 0 if unused
+    columns: array<vec4<f32>, MAX_COLUMNS>,
     lamps: array<Light, MAX_LIGHTS>,
     ceiling_lights: array<Light, MAX_LIGHTS>,
 }
@@ -45,6 +49,7 @@ const ALWAYS: i32 = 3;
 const OTHER_DECK: i32 = 4;
 const GLOW: i32 = 5;
 const OUTSIDE_GLOW: i32 = 6;
+const GROUND: i32 = 7;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
@@ -133,7 +138,14 @@ fn pixel_ray(at: vec2<f32>) -> vec3<f32> {
     return normalize(point.xyz / point.w - globals.camera.xyz);
 }
 
+fn in_concrete() -> bool {
+    return globals.outside.y > 0.5;
+}
+
 fn fog_color() -> vec3<f32> {
+    if in_concrete() {
+        return vec3<f32>(0.10, 0.105, 0.11);
+    }
     return FOG_COLOR * globals.outside.x;
 }
 
@@ -147,5 +159,95 @@ fn fog_amount(p: vec3<f32>) -> f32 {
 fn lamp_strength(dist: f32, range: f32) -> f32 {
     let edge = max(1.0 - pow(dist / range, 2.0), 0.0);
     return edge * edge / (1.0 + pow(dist / 14.0, 2.0));
+}
+
+// Ship-local to megastructure space.
+fn to_world(p: vec3<f32>) -> vec3<f32> {
+    let turn = globals.ship.zw;
+    return vec3<f32>(
+        p.x * turn.x - p.y * turn.y + globals.ship.x,
+        p.x * turn.y + p.y * turn.x + globals.ship.y,
+        p.z,
+    );
+}
+
+fn hash(p: vec2<f32>) -> f32 {
+    var q = fract(vec3<f32>(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+// Smooth random values, with a period of about 1.
+fn bumps(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let part = p - cell;
+    let t = part * part * (3.0 - 2.0 * part);
+    let near = mix(hash(cell), hash(cell + vec2<f32>(1.0, 0.0)), t.x);
+    let far = mix(hash(cell + vec2<f32>(0.0, 1.0)), hash(cell + vec2<f32>(1.0, 1.0)), t.x);
+    return mix(near, far, t.y);
+}
+
+// The sun of the concrete biome, in megastructure space. It lights everything that the broken
+// ceiling lets it. The ceiling is never drawn, as the camera would be looking through it.
+const CONCRETE_SUN: vec3<f32> = vec3<f32>(-0.3714, 0.2785, 0.8857);
+const CEILING_Z: f32 = 110.0;
+const PANEL: f32 = 34.0;
+const BEAM: f32 = 1.5;
+
+// 0..1: how much of the ceiling is there. `blur` is the width of the edges in metres.
+fn ceiling(p: vec2<f32>, blur: f32) -> f32 {
+    let cell = floor(p / PANEL);
+    let part = p - cell * PANEL;
+    // Beams run along the edges of the panels, and mostly survived.
+    let to_edge = min(part, PANEL - part);
+    let line = floor(p / PANEL + 0.5);
+    let has_beam = vec2<f32>(
+        step(0.2, hash(vec2<f32>(line.x, cell.y) + 71.0)),
+        step(0.2, hash(vec2<f32>(cell.x, line.y) + 137.0)),
+    );
+    let beams = (1.0 - smoothstep(vec2<f32>(BEAM - blur), vec2<f32>(BEAM + blur), to_edge)) * has_beam;
+    // Panels are missing in clusters, and some have bits broken off.
+    let missing = hash(cell) * 0.5 + bumps(cell * 0.31 + 5.0);
+    let bite = 13.0 * smoothstep(0.5, 0.85, bumps(p / 9.0) * 0.8 + bumps(p / 2.3) * 0.2);
+    let panel = step(missing, 0.9) * smoothstep(bite - blur, bite + blur, min(to_edge.x, to_edge.y) + 0.01 + blur);
+    return max(panel, max(beams.x, beams.y));
+}
+
+// 0..1: does sunlight reach this ship-local point? Only for the concrete biome.
+fn sunshine(p: vec3<f32>, blur: f32) -> f32 {
+    let world = to_world(p);
+    let slope = CONCRETE_SUN.xy / CONCRETE_SUN.z;
+    var light = 1.0 - ceiling(world.xy + slope * (CEILING_Z - world.z), blur);
+    let turn = globals.ship.zw;
+    let local_slope = vec2<f32>(slope.x * turn.x + slope.y * turn.y, slope.y * turn.x - slope.x * turn.y);
+    // The ship.
+    if p.z < -3.0 {
+        let half = (globals.hull.zw - globals.hull.xy) * 0.5;
+        let offset = abs(p.xy - local_slope * p.z - (globals.hull.xy + globals.hull.zw) * 0.5) - half;
+        light *= smoothstep(-blur, blur, max(offset.x, offset.y));
+    }
+    for (var i = 0; i < MAX_COLUMNS; i++) {
+        let column = globals.columns[i];
+        let offset = column.xy - p.xy;
+        let along = dot(offset, normalize(local_slope));
+        // Surfaces of the column itself are shaded by the way they face.
+        if column.z > 0.0 && along > 0.0 && length(offset) > column.z + 0.5 {
+            let aside = sqrt(max(dot(offset, offset) - along * along, 0.0));
+            light *= smoothstep(column.z - blur, column.z + blur, aside);
+        }
+    }
+    return light;
+}
+
+// The direction to the sun of the concrete biome, ship-local.
+fn concrete_sun() -> vec3<f32> {
+    let turn = globals.ship.zw;
+    let sun = CONCRETE_SUN;
+    return vec3<f32>(sun.x * turn.x + sun.y * turn.y, sun.y * turn.x - sun.x * turn.y, sun.z);
+}
+
+// Size in metres of a pixel at some distance from the camera.
+fn pixel_size(far: f32) -> f32 {
+    return far * 0.354 / globals.output.z;
 }
 

@@ -6,6 +6,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::Rng;
 
+/// What the megastructure looks like around the ship. Only scenery for now: obstacles stay the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Biome {
+    /// Dark, dusty towers with lamps on them.
+    #[default]
+    Towers,
+    /// A flat concrete plain, with the sun shining through a broken ceiling high above.
+    Concrete,
+}
+
+/// Height of the plain in the concrete biome.
+pub const GROUND_Z: f32 = -140.0;
+
 /// An obstacle that reaches from the abyss to far above the flight plane.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {

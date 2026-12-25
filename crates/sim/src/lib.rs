@@ -15,6 +15,7 @@ pub use layout::{
     Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, ShipLayout, Stairs, Station,
     StationKind,
 };
+pub use megastructure::Biome;
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
 pub use ship::{FlightMode, HullDamage, Ship};

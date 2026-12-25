@@ -512,3 +512,15 @@ fn ceiling_lights_are_not_inside_walls() {
         }
     }
 }
+
+#[test]
+fn switching_biome_leaves_everything_else_alone() {
+    let mut world = World::demo(7);
+    world.add_player(P1);
+    let mut switched = world.clone();
+    run(&mut world, 1, PlayerInput::default());
+    run(&mut switched, 1, PlayerInput { biome: Some(Biome::Concrete), ..Default::default() });
+    assert_eq!(switched.biome, Biome::Concrete);
+    switched.biome = world.biome;
+    assert_eq!(switched, world);
+}

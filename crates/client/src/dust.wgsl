@@ -25,12 +25,7 @@ fn sample_noise(p: vec3<f32>) -> f32 {
 
 // 0..1. Takes a ship-local position, but the clouds stay put in the megastructure.
 fn density(p: vec3<f32>, detailed: bool) -> f32 {
-    let turn = globals.ship.zw;
-    let world = vec3<f32>(
-        p.x * turn.x - p.y * turn.y + globals.ship.x,
-        p.x * turn.y + p.y * turn.x + globals.ship.y,
-        p.z,
-    );
+    let world = to_world(p);
     let time = globals.params.y;
     let shape = sample_noise((world + vec3<f32>(1.6, 0.7, 0.0) * time) / vec3<f32>(330.0, 330.0, 190.0));
     var amount = shape - 0.52;
@@ -40,6 +35,10 @@ fn density(p: vec3<f32>, detailed: bool) -> f32 {
         amount += (wisps - 0.5) * 0.3;
     }
     let top = smoothstep(DUST_TOP, DUST_TOP - 22.0, p.z);
+    if in_concrete() {
+        // A thin haze everywhere, to show the rays of the sun.
+        return (0.03 + 0.14 * smoothstep(0.0, 0.3, amount)) * top;
+    }
     return smoothstep(0.0, 0.3, amount) * top;
 }
 
@@ -63,7 +62,9 @@ fn fs_dust(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     // Shorter steps near the top, where detail is easiest to see.
-    let start_jitter = dither(clip.xy);
+    // Uneven sampling hides the steps, but too much of it shows up as a pattern in thin haze.
+    let spread = select(1.0, 0.5, in_concrete());
+    let start_jitter = 0.5 + (dither(clip.xy) - 0.5) * spread;
     var light = vec3<f32>(0.0);
     var clear = 1.0;
     var previous = enter;
@@ -74,16 +75,21 @@ fn fs_dust(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
         let p = camera + dir * mix(previous, next, start_jitter);
         let dust = density(p, true);
         if dust > 0.0 {
+            let fog = fog_amount(p);
+            var color = vec3<f32>(0.0);
+            if in_concrete() {
+                color = vec3<f32>(0.035, 0.042, 0.055) + vec3<f32>(0.62, 0.56, 0.45) * sunshine(p, 0.5);
+            } else {
             // Dust between here and the light casts a shadow.
             let shadow = density(p + SUN * 9.0, false) + density(p + SUN * 24.0, false);
-            let fog = fog_amount(p);
-            var color = mix(SHADED, LIT, exp(-shadow * 2.0)) * globals.outside.x;
+            color = mix(SHADED, LIT, exp(-shadow * 2.0)) * globals.outside.x;
             for (var j = 0; j < MAX_LIGHTS; j++) {
                 let lamp = globals.lamps[j];
                 let dist = distance(lamp.pos_range.xyz, p);
                 if dist < lamp.pos_range.w {
                     color += lamp.color.rgb * 0.7 * lamp_strength(dist, lamp.pos_range.w);
                 }
+            }
             }
             color = mix(color, fog_color(), fog);
             let passed = exp(-dust * THICKNESS * (next - previous));

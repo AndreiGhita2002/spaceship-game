@@ -3,7 +3,7 @@
 use std::{fs::File, io::BufWriter, path::PathBuf, str::FromStr};
 
 use glam::{Vec2, vec2};
-use sim::DT;
+use sim::{Biome, DT};
 use winit::keyboard::KeyCode;
 
 use crate::{
@@ -23,6 +23,7 @@ Starting point:
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --ship X,Y          put the ship here in the megastructure; the column is at 22,60
   --camera DEGREES    camera angle, 30 to 90
+  --biome NAME        towers or concrete
   --light PERCENT     background light outside the ship, 0 to 100
   --debug             see everything, walk through walls and zoom out further
 
@@ -56,6 +57,7 @@ struct Options {
     ship: Option<Vec2>,
     camera: Option<f32>,
     light: Option<f32>,
+    biome: Biome,
     debug: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
@@ -76,7 +78,8 @@ pub fn run() {
     if let Some(pos) = options.ship {
         game.place_ship(pos);
     }
-    let mut settings = Settings { debug: options.debug, ..Default::default() };
+    let mut settings =
+        Settings { debug: options.debug, biome: options.biome, ..Default::default() };
     if let Some(angle) = options.camera {
         settings.camera_angle = angle;
     }
@@ -104,6 +107,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         ship: None,
         camera: None,
         light: None,
+        biome: Biome::default(),
         debug: false,
         script: None,
         screenshot: None,
@@ -131,6 +135,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                     return Err("--camera must be from 30 to 90".into());
                 }
                 options.camera = Some(angle);
+            }
+            "--biome" => {
+                options.biome = match value()?.to_ascii_lowercase().as_str() {
+                    "towers" => Biome::Towers,
+                    "concrete" => Biome::Concrete,
+                    other => return Err(format!("unknown biome '{other}'")),
+                }
             }
             "--light" => {
                 let light = number(&value()?)?;

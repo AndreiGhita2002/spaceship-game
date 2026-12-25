@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec4};
+use sim::Biome;
 use wgpu::util::DeviceExt;
 
 use crate::{
@@ -16,6 +17,8 @@ use crate::{
 };
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// How many can cast shadows. Must match `common.wgsl`.
+const MAX_COLUMNS: usize = 4;
 const SAMPLES: u32 = 4;
 /// Distances and dust. Every browser can draw to this.
 const SMALL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -40,6 +43,7 @@ struct Globals {
     ship: Vec4,
     output: Vec4,
     outside: Vec4,
+    columns: [Vec4; MAX_COLUMNS],
     lamps: [GpuLight; MAX_LIGHTS],
     ceiling_lights: [GpuLight; MAX_LIGHTS],
 }
@@ -632,7 +636,15 @@ impl Renderer {
                 self.size[1] as f32,
                 f32::from(u8::from(frame.see_all)),
             ),
-            outside: vec4(frame.background_light, 0.0, 0.0, 0.0),
+            outside: vec4(
+                frame.background_light,
+                f32::from(u8::from(frame.biome == Biome::Concrete)),
+                0.0,
+                0.0,
+            ),
+            columns: std::array::from_fn(|i| {
+                frame.scene.columns.get(i).map_or(Vec4::ZERO, |column| column.extend(0.0))
+            }),
             lamps: gpu_lights(&frame.scene.lamps),
             ceiling_lights: gpu_lights(&frame.scene.ceiling_lights),
         };

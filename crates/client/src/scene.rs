@@ -5,7 +5,7 @@ use std::f32::consts::FRAC_PI_4;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
-    BlockKind, DECK_HEIGHT, Entity, EntityKind, Item, Rect, Rng, ShipLayout, Stairs, World,
+    Biome, BlockKind, DECK_HEIGHT, Entity, EntityKind, Item, Rect, Rng, ShipLayout, Stairs, World,
     megastructure,
 };
 
@@ -28,6 +28,8 @@ pub enum Layer {
     Glow = 5,
     /// Black like `Outside`, but gives off its own light.
     OutsideGlow = 6,
+    /// Like `Outside`, but with a concrete surface.
+    Ground = 7,
 }
 
 /// Something that lights up what is around it.
@@ -67,6 +69,8 @@ pub struct Scene {
     pub lamps: Vec<Light>,
     /// On the ship's ceilings, in the same order as `vision::light_maps`.
     pub ceiling_lights: Vec<Light>,
+    /// Where the columns are, and their radius. They cast shadows in sunlight.
+    pub columns: Vec<Vec3>,
 }
 
 /// Eyes, guns and the mouse cursor all work at this height above the floor.
@@ -228,6 +232,13 @@ impl Scene {
 
     pub fn add_outside(&mut self, world: &World) {
         let ship = &world.ship;
+        if world.biome == Biome::Concrete {
+            // The shader draws all the detail, and works out the shadows of the ceiling.
+            let size = vec3(5000.0, 5000.0, 1.0);
+            let pos = Vec3::Z * (megastructure::GROUND_Z - size.z);
+            self.solid_cubes.push(instance(pos, size, 0.0, Vec3::splat(0.66), Layer::Ground));
+            return;
+        }
         for tower in megastructure::towers_near(world.seed, ship.pos, VIEW_DISTANCE) {
             let base = ship.to_local(tower.top - Vec3::Z * tower.size.z);
             let color = vec3(0.30, 0.33, 0.40).lerp(vec3(0.50, 0.38, 0.30), tower.shade);
@@ -268,8 +279,13 @@ impl Scene {
         for column in &world.columns {
             let base = world.ship.to_local(column.pos.extend(megastructure::ABYSS_Z));
             let size = vec3(column.radius * 2.0, column.radius * 2.0, COLUMN_TOP - base.z);
-            let color = vec3(0.55, 0.42, 0.36);
+            self.columns.push(base.with_z(column.radius));
+            let is_concrete = world.biome == Biome::Concrete;
+            let color = if is_concrete { Vec3::splat(0.6) } else { vec3(0.55, 0.42, 0.36) };
             self.cylinders.push(instance(base, size, 0.0, color, Layer::Outside));
+            if is_concrete {
+                continue;
+            }
             // Warning lights around it.
             let glow = vec3(1.0, 0.2, 0.12);
             for z in [-4.0, -30.0, -70.0] {

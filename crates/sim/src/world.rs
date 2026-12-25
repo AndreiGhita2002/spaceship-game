@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DT, Debris, FlightMode, Radar, RadarMode, Ship, ShipLayout, StationKind, debris,
-    geom::ray_circle, megastructure::Column,
+    geom::ray_circle,
+    megastructure::{Biome, Column},
 };
 
 const WALK_SPEED: f32 = 4.0;
@@ -100,6 +101,8 @@ pub struct PlayerInput {
     pub slot: Option<SlotChange>,
     /// Walk through walls. For debugging: a server should ignore this.
     pub noclip: bool,
+    /// Go to another biome. For debugging, like `noclip`.
+    pub biome: Option<Biome>,
 }
 
 /// Things that happened during a step, for the client to show.
@@ -129,6 +132,7 @@ pub struct World {
     /// Who is using each station.
     pub operators: BTreeMap<StationKind, EntityId>,
     pub radar: Radar,
+    pub biome: Biome,
     pub columns: Vec<Column>,
     pub debris: Vec<Debris>,
     next_entity: u32,
@@ -146,6 +150,7 @@ impl World {
             operators: BTreeMap::new(),
             radar: Radar::default(),
             // Off the starboard bow: visible from the bridge, and in radar range.
+            biome: Biome::default(),
             columns: vec![Column { pos: vec2(22.0, 60.0), radius: 7.0 }],
             debris: debris::field(seed),
             next_entity: 0,
@@ -245,6 +250,9 @@ impl World {
         helm: &mut Vec2,
         events: &mut Vec<Event>,
     ) {
+        if let Some(biome) = input.biome {
+            self.biome = biome;
+        }
         if input.interact {
             if let Some(station) = self.station_used_by(id) {
                 self.operators.remove(&station);

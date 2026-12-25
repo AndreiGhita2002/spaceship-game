@@ -51,6 +51,53 @@ fn ceiling_light(p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return sum * 4.0;
 }
 
+// Height of the concrete slabs that make up the ground, above the lowest ones.
+const SLAB: f32 = 22.0;
+fn slab_height(p: vec2<f32>) -> f32 {
+    let height = hash(floor(p / SLAB) + 17.0);
+    return 0.25 * height + 2.2 * step(0.9, height);
+}
+
+// Colour of the concrete biome's ground, with light. `far` is the distance to the camera.
+fn concrete_ground(p: vec3<f32>, base: vec3<f32>, far: f32) -> vec3<f32> {
+    let world = to_world(p).xy;
+    let pixel = pixel_size(far);
+    let cell = floor(world / SLAB);
+    let part = world - cell * SLAB;
+    let to_edge = min(part, SLAB - part);
+    let edge = min(to_edge.x, to_edge.y);
+
+    // Stains, big to small. The finest ones would shimmer from far away.
+    let fine = bumps(world / 0.7) * clamp(1.3 - pixel * 2.0, 0.0, 1.0);
+    let stains = bumps(world / 47.0) * 0.45 + bumps(world / 11.0 + 9.0) * 0.3 + bumps(world / 2.9) * 0.15 + fine * 0.1;
+    var shade = 0.68 + 0.5 * stains;
+    shade *= 0.9 + 0.2 * hash(cell + 3.0);
+    // Streaks where water ran along the slabs.
+    shade *= 1.0 - 0.25 * smoothstep(0.6, 0.9, bumps(world * vec2<f32>(0.45, 0.03)));
+    // Gaps between the slabs, no thinner than a pixel but fainter instead.
+    let gap = max(0.14, pixel * 0.7);
+    shade *= 1.0 - 0.6 * (0.14 / gap) * (1.0 - smoothstep(gap * 0.5, gap * 1.5, edge));
+
+    // Raised slabs cast shadows on the ones behind them.
+    let height = slab_height(world);
+    let slope = CONCRETE_SUN.xy / CONCRETE_SUN.z;
+    var sun = sunshine(p, max(0.3, pixel));
+    for (var i = 1; i <= 4; i++) {
+        let up = f32(i) * 0.6;
+        if slab_height(world + slope * up) > height + up {
+            sun = 0.0;
+        }
+    }
+    return base * shade * (concrete_ambient() + CONCRETE_SUNLIGHT * CONCRETE_SUN.z * sun);
+}
+
+const CONCRETE_SUNLIGHT: vec3<f32> = vec3<f32>(1.5, 1.36, 1.12);
+
+// Light in the shadows. The background light setting makes it stronger.
+fn concrete_ambient() -> vec3<f32> {
+    return vec3<f32>(0.055, 0.07, 0.095) + vec3<f32>(0.4) * globals.outside.x;
+}
+
 // Light from lamps on the megastructure.
 fn lamp_light(p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
@@ -116,7 +163,7 @@ fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
     if in.color.a < 0.5 {
         discard;
     }
-    if in.layer != OUTSIDE && in.layer != OUTSIDE_GLOW {
+    if in.layer != OUTSIDE && in.layer != OUTSIDE_GLOW && in.layer != GROUND {
         return vec4<f32>(0.0);
     }
     let visible = outside_visibility(in.world);
@@ -150,8 +197,14 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     let normal = normalize(in.normal);
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = in.color.rgb;
-    let is_outside = in.layer == OUTSIDE || in.layer == OUTSIDE_GLOW;
-    if in.layer == OUTSIDE {
+    let is_outside = in.layer == OUTSIDE || in.layer == OUTSIDE_GLOW || in.layer == GROUND;
+    if in.layer == GROUND {
+        color = concrete_ground(in.world, color, distance(in.world, camera));
+    } else if in.layer == OUTSIDE && in_concrete() {
+        // Moved out a little, so that nothing shades itself.
+        let sun = max(dot(normal, concrete_sun()), 0.0) * sunshine(in.world + normal * 0.2, 0.3);
+        color *= concrete_ambient() * (1.0 + 0.5 * normal.z) + CONCRETE_SUNLIGHT * sun;
+    } else if in.layer == OUTSIDE {
         color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);
     } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW {
         color *= sunlight * 0.3 + ceiling_light(in.world, normal);

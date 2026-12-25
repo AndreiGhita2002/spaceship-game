@@ -1,7 +1,7 @@
 //! Placeholder HUD, drawn with egui.
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
-use sim::{Crew, EntityId, EntityKind, FlightMode, Item, StationKind, World};
+use sim::{Biome, Crew, EntityId, EntityKind, FlightMode, Item, StationKind, World};
 
 use crate::{game::Game, renderer::UiFrame, scene::held_item};
 
@@ -11,13 +11,15 @@ pub struct Settings {
     pub camera_angle: f32,
     /// Percent. Light outside the ship that doesn't come from lamps.
     pub background_light: f32,
+    /// For looking at the different biomes.
+    pub biome: Biome,
     /// See everything, walk through walls and zoom out further.
     pub debug: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { camera_angle: 50.0, background_light: 10.0, debug: false }
+        Self { camera_angle: 50.0, background_light: 10.0, biome: Biome::default(), debug: false }
     }
 }
 
@@ -53,13 +55,21 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
                     .integer()
                     .suffix("%"),
             );
+            egui::ComboBox::from_label("Biome")
+                .selected_text(format!("{:?}", settings.biome))
+                .show_ui(ui, |ui| {
+                    for biome in [Biome::Towers, Biome::Concrete] {
+                        ui.selectable_value(&mut settings.biome, biome, format!("{biome:?}"));
+                    }
+                });
             ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
         },
     );
 
     let using = world.station_used_by(me);
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
-        ui.weak(match using {
+        // Readable in front of both dark and bright places.
+        egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
             Some(StationKind::Helm) => match world.ship.mode {
                 FlightMode::Fine => "W/S: thrust\nA/D: turn\n1: fine mode\n2: cruise mode",
                 FlightMode::Cruise => "W/S: throttle\nA/D: turn\n1: fine mode\n2: cruise mode",
@@ -70,7 +80,7 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
             None => {
                 "WASD: move\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
             }
-        });
+        }));
     });
 
     let prompt = match (using, world.station_in_reach(me)) {

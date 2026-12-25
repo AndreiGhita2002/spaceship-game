@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use glam::{Vec2, Vec3, vec2};
-use sim::{DT, EntityId, Event, PlayerId, PlayerInput, Rect, StationKind, World};
+use sim::{Biome, DT, EntityId, Event, PlayerId, PlayerInput, Rect, StationKind, World};
 
 use crate::{
     hud::Settings,
@@ -30,6 +30,7 @@ pub struct Frame {
     /// See `vision::light_maps`.
     pub light_maps: Arc<[f32]>,
     pub see_all: bool,
+    pub biome: Biome,
     /// 0..1
     pub background_light: f32,
     pub hull: Rect,
@@ -137,6 +138,7 @@ impl Game {
                 interact: input.take_interact(),
                 slot: input.take_slot(),
                 noclip: settings.debug,
+                biome: (settings.biome != self.world.biome).then_some(settings.biome),
             });
         }
 
@@ -182,6 +184,7 @@ impl Game {
             visibility: vision::visibility_map(&view.layout.decks[deck], eye.truncate()),
             light_maps: self.light_maps.clone(),
             see_all: settings.debug,
+            biome: view.biome,
             background_light: settings.background_light / 100.0,
             scene,
         }
