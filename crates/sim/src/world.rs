@@ -4,8 +4,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DT, FlightMode, Radar, RadarMode, Ship, ShipLayout, StationKind, geom::ray_circle,
-    megastructure::Column,
+    DT, Debris, FlightMode, Radar, RadarMode, Ship, ShipLayout, StationKind, debris,
+    geom::ray_circle, megastructure::Column,
 };
 
 const WALK_SPEED: f32 = 4.0;
@@ -108,10 +108,10 @@ pub enum Event {
         to: Vec2,
         hit: Option<EntityId>,
     },
-    /// The ship hit something. `pos` is on the hull, ship-local.
+    /// The ship hit something. `pos` is on the hull, ship-local, and `severity` is 0..1.
     Impact {
         pos: Vec2,
-        speed: f32,
+        severity: f32,
     },
 }
 
@@ -127,6 +127,7 @@ pub struct World {
     pub operators: BTreeMap<StationKind, EntityId>,
     pub radar: Radar,
     pub columns: Vec<Column>,
+    pub debris: Vec<Debris>,
     next_entity: u32,
 }
 
@@ -143,6 +144,7 @@ impl World {
             radar: Radar::default(),
             // Off the starboard bow: visible from the bridge, and in radar range.
             columns: vec![Column { pos: vec2(22.0, 60.0), radius: 7.0 }],
+            debris: debris::field(seed),
             next_entity: 0,
         };
         let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)];
@@ -218,11 +220,17 @@ impl World {
         }
         self.ship.step(helm);
         for column in &self.columns {
-            if let Some((pos, speed)) = self.ship.collide(self.layout.hull, column) {
-                events.push(Event::Impact { pos, speed });
+            if let Some((pos, severity)) = self.ship.collide(self.layout.hull, column) {
+                events.push(Event::Impact { pos, severity });
             }
         }
-        self.radar.step(&self.ship, &self.columns);
+        for debris in &mut self.debris {
+            debris.step(self.ship.pos.truncate(), &self.columns);
+            if let Some((pos, severity)) = self.ship.hit_debris(self.layout.hull, debris) {
+                events.push(Event::Impact { pos, severity });
+            }
+        }
+        self.radar.step(self.tick, &self.ship, &self.columns, &self.debris);
         self.tick += 1;
         events
     }

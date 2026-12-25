@@ -129,6 +129,7 @@ impl Game {
         scene.add_ship(&view, viewer);
         scene.add_outside(&view);
         scene.add_columns(&view);
+        scene.add_debris(&view);
         for (id, entity) in &view.entities {
             // Other decks are out of sight, but the stairs between are not.
             let on_shared_stairs = view
@@ -193,7 +194,9 @@ impl Game {
         self.previous = self.world.clone();
         for event in self.world.step(&BTreeMap::from([(ME, input)])) {
             match event {
-                Event::Impact { speed, .. } => self.shake = (speed * 0.04).min(0.6),
+                Event::Impact { severity, .. } => {
+                    self.shake = self.shake.max(0.1 + 0.5 * severity);
+                }
                 Event::Shot { deck, from, to, hit } => {
                     let z = self.world.layout.floor_z(deck, from) + EYE_HEIGHT;
                     // Start the visible streak at the barrel rather than inside the shooter.
@@ -214,6 +217,13 @@ impl Game {
         for (id, entity) in &mut view.entities {
             if let Some(before) = self.previous.entities.get(id) {
                 entity.pos = before.pos.lerp(entity.pos, alpha);
+            }
+        }
+        for (debris, before) in view.debris.iter_mut().zip(&self.previous.debris) {
+            // A big jump is it being moved to the other side of the field.
+            if before.pos.distance(debris.pos) < 10.0 {
+                debris.pos = before.pos.lerp(debris.pos, alpha);
+                debris.rotation = before.rotation.slerp(debris.rotation, alpha);
             }
         }
         let before = &self.previous.ship;

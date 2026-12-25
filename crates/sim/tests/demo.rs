@@ -6,8 +6,10 @@ use sim::*;
 const P1: PlayerId = PlayerId(1);
 const NPC: EntityId = EntityId(0);
 
+/// Without debris, so nothing happens by chance.
 fn world() -> (World, EntityId) {
     let mut world = World::demo(7);
+    world.debris.clear();
     let me = world.add_player(P1);
     (world, me)
 }
@@ -147,7 +149,8 @@ fn only_one_pilot_at_a_time() {
 
 #[test]
 fn saved_world_resumes_identically() {
-    let (mut original, _) = world();
+    let mut original = World::demo(7);
+    original.add_player(P1);
     run(&mut original, 1, gun());
     run(&mut original, 45, walk(0.3, -1.0));
     let json = serde_json::to_string(&original).unwrap();
@@ -305,8 +308,8 @@ fn unattended_radar_finds_the_column() {
     let echoes: Vec<_> = world.radar.echoes().collect();
     assert!(!echoes.is_empty());
     for echo in echoes {
-        let error = (echo.distance(column.pos) - column.radius).abs();
-        assert!(error <= Radar::CELL, "echo at {echo} is {error} m off the surface");
+        let error = (echo.pos.distance(column.pos) - column.radius).abs();
+        assert!(error <= Radar::CELL, "echo at {echo:?} is {error} m off the surface");
     }
 }
 
@@ -366,4 +369,125 @@ fn a_dead_pilot_frees_the_seat() {
     world.entities.get_mut(&me).unwrap().health = 0.0;
     run(&mut world, 1, PlayerInput::default());
     assert!(world.operators.is_empty());
+}
+
+fn rock(pos: Vec2, vel: Vec2, radius: f32) -> Debris {
+    Debris { pos, vel, radius, spin: glam::Vec3::ZERO, ..World::demo(7).debris[0] }
+}
+
+#[test]
+fn debris_follows_the_ship_and_avoids_columns() {
+    let mut world = World::demo(7);
+    let count = world.debris.len();
+    assert!(count > 0);
+    world.ship.vel = glam::vec3(40.0, 0.0, 0.0);
+    for _ in 0..60 * TICK_RATE {
+        world.ship.vel.x = 40.0;
+        world.step(&BTreeMap::new());
+        for debris in &world.debris {
+            let offset = (debris.pos - world.ship.pos.truncate()).abs().max_element();
+            assert!(debris.pos.is_finite() && offset < 180.0, "{offset} m away");
+            for column in &world.columns {
+                let gap = debris.pos.distance(column.pos) - column.radius - debris.radius;
+                // Being hit by the ship can push it in a little until the next tick.
+                assert!(gap > -1.0, "{gap}");
+            }
+        }
+    }
+    assert_eq!(world.debris.len(), count);
+}
+
+#[test]
+fn drifting_debris_bounces_off_a_parked_ship() {
+    let (mut world, _) = world();
+    world.debris.push(rock(vec2(20.0, 0.0), vec2(-8.0, 0.0), 2.0));
+    let events = run(&mut world, 3 * TICK_RATE, PlayerInput::default());
+    assert_eq!(events.len(), 1, "one hit, not one per tick");
+    assert!(world.debris[0].vel.x > 0.0, "it came back");
+    assert!(world.ship.vel.x < 0.0, "the ship was nudged");
+    assert_eq!(world.ship.damage[0].pos.x, world.layout.hull.max.x);
+}
+
+#[test]
+fn bigger_debris_does_more_damage() {
+    let damage = |radius| {
+        let (mut world, _) = world();
+        world.debris.push(rock(vec2(0.0, 20.0), Vec2::ZERO, radius));
+        world.ship.vel.y = 20.0;
+        run(&mut world, TICK_RATE, PlayerInput::default());
+        world.ship.damage[0].severity
+    };
+    assert!(damage(3.0) > damage(1.0) * 2.0);
+}
+
+#[test]
+fn debris_never_ends_up_inside_a_turning_ship() {
+    let (mut world, _) = world();
+    world.debris.push(rock(vec2(7.5, 9.0), Vec2::ZERO, 1.0));
+    world.ship.turn_rate = -1.5;
+    for _ in 0..TICK_RATE {
+        world.step(&BTreeMap::new());
+        let local = world.ship.to_local(world.debris[0].pos.extend(0.0)).truncate();
+        assert!(!world.layout.hull.contains(local));
+    }
+    assert!(world.debris[0].vel.length() > 1.0, "it was swatted away");
+}
+
+#[test]
+fn radar_forgets_moving_things_but_not_columns() {
+    let (mut world, _) = world();
+    world.debris.push(rock(vec2(-50.0, 0.0), Vec2::ZERO, 3.0));
+    run(&mut world, 5 * TICK_RATE, PlayerInput::default());
+    let contacts: Vec<_> = world.radar.contacts(world.tick).collect();
+    for level in 0..Radar::HEIGHTS.len() {
+        assert!(contacts.iter().any(|blip| blip.level == level), "nothing at level {level}");
+    }
+    for blip in contacts {
+        let height = Radar::HEIGHTS[blip.level];
+        let point = (blip.pos - world.debris[0].pos).extend(height);
+        // Distance to the nearest box face, for a point that is not outside every box.
+        let off_surface = |part: &DebrisPart| {
+            let local = part.rotation.inverse() * (point - part.center);
+            (local.abs() - part.size * 0.5).max_element().abs()
+        };
+        let error = world.debris[0].parts().iter().map(off_surface).fold(f32::MAX, f32::min);
+        assert!(error < 0.01, "{error} m off the surface");
+    }
+    let echoes = world.radar.echoes().count();
+    assert!(echoes > 0);
+
+    world.debris.clear();
+    world.columns.clear();
+    run(&mut world, 7 * TICK_RATE, PlayerInput::default());
+    assert_eq!(world.radar.contacts(world.tick).count(), 0);
+    assert_eq!(world.radar.echoes().count(), echoes);
+}
+
+#[test]
+fn radar_tracks_moving_things_without_leaving_a_trail() {
+    let (mut world, _) = world();
+    world.columns.clear();
+    world.debris.push(rock(vec2(-40.0, -30.0), vec2(0.0, 3.0), 2.0));
+    run(&mut world, 5 * TICK_RATE, PlayerInput::default());
+    let mut last_seen = 0;
+    for tick in 0..5 * TICK_RATE {
+        run(&mut world, 1, PlayerInput::default());
+        for blip in world.radar.contacts(world.tick) {
+            last_seen = tick;
+            // At most one turn of the beam behind.
+            let lag = blip.pos.distance(world.debris[0].pos) - 2.0;
+            assert!(lag < 3.0 * 2.7, "{lag} m behind");
+        }
+        // The beam can erase the old position just before it finds the new one.
+        assert!(tick - last_seen < 10);
+    }
+}
+
+#[test]
+fn debris_parts_fit_inside_its_collision_circle() {
+    for debris in &World::demo(7).debris {
+        for part in debris.parts() {
+            assert!(part.center.length() + part.size.length() * 0.5 <= debris.radius);
+        }
+    }
 }

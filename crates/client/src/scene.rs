@@ -3,9 +3,9 @@
 use std::f32::consts::FRAC_PI_4;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec2, Vec3, Vec4, vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, vec3};
 use sim::{
-    BlockKind, DECK_HEIGHT, Entity, EntityKind, Item, Rect, ShipLayout, Stairs, World,
+    BlockKind, DECK_HEIGHT, Entity, EntityKind, Item, Rect, Rng, ShipLayout, Stairs, World,
     megastructure,
 };
 
@@ -31,11 +31,13 @@ pub enum Layer {
 pub struct Instance {
     /// Centre of the bottom face.
     pub pos: Vec3,
-    pub yaw: f32,
-    pub size: Vec3,
     pub layer: f32,
-    /// Alpha below 1 dissolves the instance.
-    pub color: Vec4,
+    pub size: Vec3,
+    /// Below 1 dissolves the instance.
+    pub opacity: f32,
+    /// Quaternion, around `pos`.
+    pub rotation: [f32; 4],
+    pub color: Vec3,
 }
 
 #[derive(Default)]
@@ -57,7 +59,20 @@ const COLUMN_TOP: f32 = 120.0;
 pub const VIEW_DISTANCE: f32 = 520.0;
 
 pub fn instance(pos: Vec3, size: Vec3, yaw: f32, color: Vec3, layer: Layer) -> Instance {
-    Instance { pos, yaw, size, layer: layer as u8 as f32, color: color.extend(1.0) }
+    Instance {
+        pos,
+        layer: layer as u8 as f32,
+        size,
+        opacity: 1.0,
+        rotation: Quat::from_rotation_z(yaw).to_array(),
+        color,
+    }
+}
+
+/// Like `instance`, but turned in any direction around its `center`.
+fn tumbling(center: Vec3, size: Vec3, rotation: Quat, color: Vec3, layer: Layer) -> Instance {
+    let bottom = center - rotation * Vec3::Z * (size.z * 0.5);
+    Instance { rotation: rotation.to_array(), ..instance(bottom, size, 0.0, color, layer) }
 }
 
 fn on_deck(rect: Rect, z: f32, height: f32, color: Vec3, layer: Layer) -> Instance {
@@ -103,7 +118,7 @@ impl Scene {
             if opacity > 0.0 {
                 let first = self.solid_cubes.len();
                 self.add_deck(world, deck, viewer);
-                self.solid_cubes[first..].iter_mut().for_each(|i| i.color.w = opacity);
+                self.solid_cubes[first..].iter_mut().for_each(|i| i.opacity = opacity);
             }
         }
         for stairs in &world.layout.stairs {
@@ -199,6 +214,25 @@ impl Scene {
             let size = vec3(column.radius * 2.0, column.radius * 2.0, COLUMN_TOP - base.z);
             let color = vec3(0.55, 0.42, 0.36);
             self.cylinders.push(instance(base, size, 0.0, color, Layer::Outside));
+        }
+    }
+
+    pub fn add_debris(&mut self, world: &World) {
+        let ship = &world.ship;
+        let to_ship = ship.rotation().inverse();
+        for debris in &world.debris {
+            let middle = ship.to_local(debris.pos.extend(0.0));
+            let tint = Rng(debris.shape.into()).unit();
+            let color = vec3(0.45, 0.47, 0.5).lerp(vec3(0.55, 0.33, 0.2), tint);
+            for (part, shade) in debris.parts().iter().zip([1.0, 0.8, 1.2, 0.6]) {
+                self.solid_cubes.push(tumbling(
+                    middle + to_ship * part.center,
+                    part.size,
+                    to_ship * part.rotation,
+                    color * shade,
+                    Layer::Outside,
+                ));
+            }
         }
     }
 

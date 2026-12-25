@@ -1,7 +1,7 @@
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{DT, Rect, megastructure::Column};
+use crate::{DT, Debris, Rect, megastructure::Column};
 
 /// Impacts slower than this (m/s) do no damage.
 const SAFE_IMPACT: f32 = 2.0;
@@ -10,6 +10,10 @@ const WORST_IMPACT: f32 = 25.0;
 /// Hits this close together (metres) make existing damage worse instead of adding more.
 const DAMAGE_MERGE_DISTANCE: f32 = 2.0;
 const BOUNCE: f32 = 0.3;
+/// Compared to `Debris::mass`.
+const MASS: f32 = 400.0;
+/// Debris this big does as much damage as a solid wall.
+const HEAVY_DEBRIS: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlightMode {
@@ -89,7 +93,7 @@ impl Ship {
     }
 
     /// Pushes the ship out of a column and dents the hull. Returns the place that was hit
-    /// (ship-local) and the speed, if it was hard enough to notice.
+    /// (ship-local) and how badly (0..1), if it was hard enough to notice.
     pub(crate) fn collide(&mut self, hull: Rect, column: &Column) -> Option<(Vec2, f32)> {
         let center = self.to_local(column.pos.extend(self.pos.z)).truncate();
         let contact = center.clamp(hull.min, hull.max);
@@ -110,8 +114,36 @@ impl Ship {
             return None;
         }
         self.throttle = 0.0; // don't keep ramming it
-        self.add_damage(contact, (speed / WORST_IMPACT).min(1.0));
-        Some((contact, speed))
+        let severity = (speed / WORST_IMPACT).min(1.0);
+        self.add_damage(contact, severity);
+        Some((contact, severity))
+    }
+
+    /// Bounces a piece of debris off the hull. Returns the same as `collide`.
+    pub(crate) fn hit_debris(&mut self, hull: Rect, debris: &mut Debris) -> Option<(Vec2, f32)> {
+        let center = self.to_local(debris.pos.extend(self.pos.z)).truncate();
+        let pushed = hull.push_out(center, debris.radius);
+        let outwards = (pushed - center).try_normalize()?;
+        let contact = center.clamp(hull.min, hull.max);
+
+        let to_world = |v: Vec2| Vec2::from_angle(self.heading).rotate(v);
+        let normal = to_world(outwards);
+        // The hull also moves when the ship turns.
+        let hull_vel = self.vel.truncate() + to_world(contact.perp()) * self.turn_rate;
+        let speed = (hull_vel - debris.vel).dot(normal);
+        debris.pos = self.pos.truncate() + to_world(pushed);
+        if speed <= 0.0 {
+            return None;
+        }
+        let impulse = normal * speed * (1.0 + BOUNCE) / (MASS + debris.mass());
+        debris.vel += impulse * MASS;
+        self.vel -= (impulse * debris.mass()).extend(0.0);
+        if speed < SAFE_IMPACT {
+            return None;
+        }
+        let severity = (speed / WORST_IMPACT).min(1.0) * (debris.radius / HEAVY_DEBRIS).min(1.0);
+        self.add_damage(contact, severity);
+        Some((contact, severity))
     }
 
     fn add_damage(&mut self, pos: Vec2, severity: f32) {

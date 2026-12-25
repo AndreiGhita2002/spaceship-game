@@ -4,6 +4,8 @@
 use glam::{Vec2, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::Rng;
+
 /// An obstacle that reaches from the abyss to far above the flight plane.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {
@@ -34,15 +36,8 @@ pub fn towers_near(seed: u64, around: Vec3, radius: f32) -> impl Iterator<Item =
 }
 
 fn tower(seed: u64, x: i32, y: i32) -> Tower {
-    let mut state = seed ^ ((x as u32 as u64) << 32 | y as u32 as u64);
-    let mut rand = || {
-        // splitmix64
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
-    };
+    let mut rng = Rng(seed ^ ((x as u32 as u64) << 32 | y as u32 as u64));
+    let mut rand = || rng.unit();
     let width = vec3(18.0 + 30.0 * rand(), 18.0 + 30.0 * rand(), 0.0);
     let top_z = -14.0 - 130.0 * rand();
     Tower {

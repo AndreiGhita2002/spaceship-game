@@ -47,8 +47,13 @@ fn dither(pixel: vec2<f32>) -> f32 {
 }
 
 // Colours are written in Rust as they should look on screen; lighting needs linear light.
-fn decode(color: vec4<f32>) -> vec4<f32> {
-    return vec4<f32>(pow(color.rgb, vec3<f32>(2.2)), color.a);
+fn decode(color: vec3<f32>) -> vec3<f32> {
+    return pow(color, vec3<f32>(2.2));
+}
+
+// Rotates by a unit quaternion.
+fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
 // 0..1: can the player see this point on the deck?
@@ -84,20 +89,17 @@ struct VsOut {
 fn vs_scene(
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) place: vec4<f32>, // xyz: position, w: yaw
-    @location(3) size_layer: vec4<f32>,
-    @location(4) color: vec4<f32>,
+    @location(2) pos_layer: vec4<f32>,
+    @location(3) size_opacity: vec4<f32>,
+    @location(4) rotation: vec4<f32>,
+    @location(5) color: vec3<f32>,
 ) -> VsOut {
-    let c = cos(place.w);
-    let s = sin(place.w);
-    let yaw = mat2x2<f32>(c, s, -s, c);
-    let scaled = pos * size_layer.xyz;
     var out: VsOut;
-    out.world = vec3<f32>(yaw * scaled.xy, scaled.z) + place.xyz;
-    out.normal = vec3<f32>(yaw * normal.xy, normal.z);
+    out.world = rotate(rotation, pos * size_opacity.xyz) + pos_layer.xyz;
+    out.normal = rotate(rotation, normal);
     out.clip = globals.view_proj * vec4<f32>(out.world, 1.0);
-    out.color = decode(color);
-    out.layer = i32(size_layer.w);
+    out.color = vec4<f32>(decode(color), size_opacity.w);
+    out.layer = i32(pos_layer.w);
     return out;
 }
 

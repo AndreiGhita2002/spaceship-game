@@ -67,12 +67,17 @@ Still check the web build too when touching rendering, input or `app.rs`.
 - Helm: fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
   never changes the camera or what the pilot can see; they rely on the telemetry display.
 - Radar (`radar.rs`): automatic, manual (narrower and further, where the user looks) or off. It works
-  unattended. It only detects things that cross the flight plane, and its remembered echoes are
-  the only source for the environment map.
+  unattended. It casts level rays at three heights against the real surfaces, so the environment
+  map shows shapes. Fixed things are remembered forever (`echoes`); moving things (`contacts`) are
+  replaced each time the beam passes and fade in between. The map shows nothing else.
 - Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
   client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
 - `World::columns` are obstacles: the ship collides with them, which adds to `Ship::damage`. Damage
   is only shown on the ship map so far. The towers from `megastructure.rs` are scenery below the ship.
+- `World::debris` (`debris.rs`) drifts around the ship. Its shape is made in the sim (`Debris::parts`),
+  so the renderer and the radar agree on it.
+- Outside gameplay objects move and collide on the flight plane only, as circles, but should look 3D:
+  give them height and let them turn in any direction.
 
 ### Vision
 - `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and

@@ -1,10 +1,10 @@
 //! Screens set into the ship's floor. Their contents are flat boxes lying on the screen, so crew
 //! standing on one cover it up, and nobody can read a screen they can't see.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3, vec2, vec3};
-use sim::{BlockKind, Display, DisplayKind, FlightMode, Radar, RadarMode, StationKind, World};
+use sim::{Blip, BlockKind, Display, DisplayKind, FlightMode, RadarMode, StationKind, World};
 
 use crate::scene::{Instance, Layer, Scene, instance};
 
@@ -12,14 +12,17 @@ const GREEN: Vec3 = vec3(0.3, 1.0, 0.5);
 const DIM_GREEN: Vec3 = vec3(0.08, 0.32, 0.18);
 const AMBER: Vec3 = vec3(1.0, 0.7, 0.2);
 const RED: Vec3 = vec3(1.0, 0.15, 0.1);
+const CONTACT: Vec3 = vec3(1.5, 0.55, 0.45);
 const WHITE: Vec3 = vec3(0.9, 1.0, 0.95);
 
 /// Height of the screen surface above the floor.
 const SURFACE: f32 = 0.03;
 /// Size of one pixel of text, in metres.
 const TEXT: f32 = 0.045;
-/// Distance from the ship to the edge of the environment map, in metres.
-const MAP_RANGE: f32 = 160.0;
+/// Size of one radar point on the environment map, in metres of floor.
+const BLIP: f32 = 0.015;
+/// Height between the levels of the radar beam. Exaggerated, as the map is tiny.
+const BLIP_SPACING: f32 = 0.05;
 
 /// Draws on a horizontal surface.
 struct Canvas<'a> {
@@ -37,6 +40,12 @@ impl Canvas<'_> {
     fn line(&mut self, from: Vec2, to: Vec2, width: f32, level: u8, color: Vec3) {
         let size = vec2(from.distance(to), width);
         self.rect((from + to) * 0.5, size, (to - from).to_angle(), level, color);
+    }
+
+    /// A radar point floating above the surface. Higher levels float higher.
+    fn blip(&mut self, center: Vec2, level: usize, color: Vec3) {
+        let pos = center.extend(self.z + 0.03 + BLIP_SPACING * level as f32);
+        self.out.push(instance(pos, Vec3::splat(BLIP), 0.0, color, Layer::Creature));
     }
 
     fn circle(&mut self, center: Vec2, radius: f32, color: Vec3) {
@@ -167,7 +176,9 @@ fn environment_map(canvas: &mut Canvas, world: &World, display: &Display) {
     let radar = &world.radar;
     let center = display.rect.center();
     let radius = display.rect.size().min_element() * 0.5 - 0.08;
-    let scale = radius / MAP_RANGE;
+    // The map zooms out in manual mode, which reaches further.
+    let range = radar.mode.range().max(RadarMode::Auto.range());
+    let scale = radius / range;
 
     canvas.circle(center, radius, DIM_GREEN);
     // The map keeps the bow at the top, so it lines up with the real surroundings.
@@ -189,14 +200,16 @@ fn environment_map(canvas: &mut Canvas, world: &World, display: &Display) {
         }
         canvas.line(center, center + Vec2::from_angle(radar.beam()) * range, 0.03, 1, GREEN * 0.6);
     }
-    for echo in radar.echoes() {
-        let offset = world.ship.to_local(echo.extend(world.ship.pos.z)).truncate() * scale;
+    let mut plot = |blip: Blip, color: Vec3| {
+        let at = blip.pos.extend(world.ship.pos.z);
+        let offset = world.ship.to_local(at).truncate() * scale;
         if offset.length() <= radius {
-            let size = Vec2::splat((Radar::CELL * scale).max(0.06));
-            // Turn with the world, so neighbouring echoes stay lined up.
-            canvas.rect(center + offset, size, -world.ship.heading % FRAC_PI_2, 2, AMBER);
+            let shade = [0.4, 0.7, 1.0][blip.level];
+            canvas.blip(center + offset, blip.level, color * shade * (0.3 + 0.7 * blip.freshness));
         }
-    }
+    };
+    radar.echoes().for_each(|blip| plot(blip, AMBER));
+    radar.contacts(world.tick).for_each(|blip| plot(blip, CONTACT));
 }
 
 /// A 3x5 pixel font. Each octal digit is one row, top first.
