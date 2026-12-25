@@ -20,6 +20,15 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 - `cargo clippy --workspace --all-targets`: lints. Also check the web target with
   `cargo clippy -p client --target wasm32-unknown-unknown`
 
+### Checking changes without playing
+The native build can run scripted input and save screenshots with no window (`crates/client/src/cli.rs`,
+`cargo run -- --help`). Prefer this to driving the browser:
+```
+cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
+cargo run -- --pos 2.6,4.2 --run 'aim:-90 2 click:1.5' --state
+```
+Still check the web build too when touching rendering, input or `app.rs`.
+
 ## Architecture
 - `crates/sim`: the whole game state and its rules. No rendering, IO, clocks or windowing.
 - `crates/client`: window, input, wgpu renderer, HUD. Reads the sim, never mutates it except
@@ -67,4 +76,5 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 - Must work on the WebGL2 fallback: no compute shaders, no storage buffers.
 - The HUD is egui (`hud.rs`). egui decides the wgpu version, so bump `wgpu`, `egui`, `egui-wgpu`
   and `egui-winit` together.
+- `renderer.rs` draws into any texture; `gpu.rs` is only the window's surface.
 - `.github/workflows/pages.yml` deploys the web build to GitHub Pages on every push to `main`.

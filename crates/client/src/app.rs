@@ -13,7 +13,7 @@ use winit::{
 
 use crate::{
     game::Game,
-    gpu::{Gpu, UiFrame},
+    gpu::Gpu,
     hud::{self, Settings},
     input::Input,
 };
@@ -29,15 +29,15 @@ struct App {
     last_frame: Instant,
 }
 
-pub fn run() {
+pub fn run(game: Game, settings: Settings) {
     let event_loop = EventLoop::with_user_event().build().expect("event loop");
     let app = App {
         proxy: event_loop.create_proxy(),
         window: None,
         gpu: None,
         egui: None,
-        settings: Settings::default(),
-        game: Game::new(),
+        settings,
+        game,
         input: Input::default(),
         last_frame: Instant::now(),
     };
@@ -170,15 +170,9 @@ impl App {
         let frame = self.game.frame(&mut self.input, gpu.size(), elevation, dt);
 
         let ctx = egui.egui_ctx().clone();
-        let output = ctx.run_ui(egui.take_egui_input(window), |ui| {
-            hud::show(ui, self.game.world(), self.game.me(), &mut self.settings);
-        });
-        egui.handle_platform_output(window, output.platform_output);
-        let mut ui = UiFrame {
-            primitives: ctx.tessellate(output.shapes, output.pixels_per_point),
-            pixels_per_point: output.pixels_per_point,
-            textures: output.textures_delta,
-        };
+        let input = egui.take_egui_input(window);
+        let (mut ui, platform_output) = hud::run(&ctx, input, &self.game, &mut self.settings);
+        egui.handle_platform_output(window, platform_output);
 
         gpu.render(&frame, &mut ui);
         window.request_redraw();

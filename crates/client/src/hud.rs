@@ -3,7 +3,7 @@
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
 use sim::{Crew, EntityId, EntityKind, Item, StationKind, World};
 
-use crate::scene::held_item;
+use crate::{game::Game, renderer::UiFrame, scene::held_item};
 
 /// Client-side preferences. These are not part of the game state.
 pub struct Settings {
@@ -17,7 +17,23 @@ impl Default for Settings {
     }
 }
 
-pub fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
+/// Runs one egui frame.
+pub fn run(
+    ctx: &egui::Context,
+    input: egui::RawInput,
+    game: &Game,
+    settings: &mut Settings,
+) -> (UiFrame, egui::PlatformOutput) {
+    let output = ctx.run_ui(input, |ui| show(ui, game.world(), game.me(), settings));
+    let ui = UiFrame {
+        primitives: ctx.tessellate(output.shapes, output.pixels_per_point),
+        textures: output.textures_delta,
+        pixels_per_point: output.pixels_per_point,
+    };
+    (ui, output.platform_output)
+}
+
+fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
     let ctx = ui.ctx().clone();
     let piloting = world.pilot == Some(me);
 

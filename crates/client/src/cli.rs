@@ -1,0 +1,352 @@
+//! Command line options, mostly for testing without having to play. Native only.
+
+use std::{fs::File, io::BufWriter, path::PathBuf, str::FromStr};
+
+use glam::{Vec2, vec2};
+use sim::DT;
+use winit::keyboard::KeyCode;
+
+use crate::{
+    app,
+    game::Game,
+    gpu::request_device,
+    hud::{self, Settings},
+    input::Input,
+    renderer::Renderer,
+};
+
+const HELP: &str = "\
+Usage: spaceship [options]
+
+Starting point:
+  --deck N            start on this deck (0 is the top one)
+  --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
+  --camera DEGREES    camera angle, 30 to 90
+
+Without opening a window (any of these):
+  --run SCRIPT        play scripted input as fast as possible
+  --screenshot FILE   save a PNG of the final frame
+  --state             print the final world as JSON, without the ship layout
+  --size WxH          screenshot size, 1280x800 by default
+
+A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
+  W, A, S, D, E, R, 0-5   press a key. W+D:0.5 holds both for half a second
+  click                   fire. click:1 holds for a second
+  aim:90                  look this way from now on: 0 is starboard, 90 is the bow
+  zoom:-3                 turn the mouse wheel; negative zooms out
+  wait:1                  do nothing for a second
+
+Example: spaceship --deck 1 --run 'aim:90 2 click wait:0.05' --screenshot out.png";
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Keys(Vec<KeyCode>, f32),
+    Click(f32),
+    Aim(f32),
+    Zoom(f32),
+    Wait(f32),
+}
+
+struct Options {
+    deck: usize,
+    pos: Option<Vec2>,
+    camera: Option<f32>,
+    script: Option<Vec<Step>>,
+    screenshot: Option<PathBuf>,
+    state: bool,
+    size: [u32; 2],
+}
+
+pub fn run() {
+    let options = match parse(std::env::args().skip(1)) {
+        Ok(Some(options)) => options,
+        Ok(None) => return println!("{HELP}"),
+        Err(error) => fail(&error),
+    };
+    let mut game = Game::new();
+    if let Err(error) = game.place_player(options.deck, options.pos) {
+        fail(&error);
+    }
+    let mut settings = Settings::default();
+    if let Some(angle) = options.camera {
+        settings.camera_angle = angle;
+    }
+    if options.script.is_none() && options.screenshot.is_none() && !options.state {
+        return app::run(game, settings);
+    }
+    if let Err(error) = run_headless(game, settings, &options) {
+        fail(&error);
+    }
+}
+
+fn fail(error: &str) -> ! {
+    eprintln!("error: {error}\nTry --help.");
+    std::process::exit(2);
+}
+
+/// Returns `None` if help was asked for.
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
+    let mut options = Options {
+        deck: 0,
+        pos: None,
+        camera: None,
+        script: None,
+        screenshot: None,
+        state: false,
+        size: [1280, 800],
+    };
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(None),
+            "--state" => options.state = true,
+            "--deck" => options.deck = number(&value()?)?,
+            "--pos" => {
+                let [x, y] = pair(&value()?, ',')?;
+                options.pos = Some(vec2(x, y));
+            }
+            "--camera" => {
+                let angle = number(&value()?)?;
+                if !(30.0..=90.0).contains(&angle) {
+                    return Err("--camera must be from 30 to 90".into());
+                }
+                options.camera = Some(angle);
+            }
+            "--run" => options.script = Some(parse_script(&value()?)?),
+            "--screenshot" => options.screenshot = Some(value()?.into()),
+            "--size" => {
+                options.size = pair(&value()?, 'x')?;
+                if options.size.iter().any(|side| !(1..=8192).contains(side)) {
+                    return Err("--size must be from 1x1 to 8192x8192".into());
+                }
+            }
+            _ => return Err(format!("unknown option {arg}")),
+        }
+    }
+    Ok(Some(options))
+}
+
+fn number<T: FromStr>(text: &str) -> Result<T, String> {
+    text.parse().map_err(|_| format!("'{text}' is not a valid number here"))
+}
+
+fn pair<T: FromStr>(text: &str, separator: char) -> Result<[T; 2], String> {
+    let (a, b) = text
+        .split_once(separator)
+        .ok_or(format!("'{text}' should be two numbers separated by '{separator}'"))?;
+    Ok([number(a)?, number(b)?])
+}
+
+fn parse_script(script: &str) -> Result<Vec<Step>, String> {
+    script.split_whitespace().map(parse_step).collect()
+}
+
+fn parse_step(step: &str) -> Result<Step, String> {
+    let (name, value) = match step.split_once(':') {
+        Some((name, value)) => (name, Some(number::<f32>(value)?)),
+        None => (step, None),
+    };
+    if value.is_some_and(|v| !v.is_finite()) {
+        return Err(format!("'{step}' has an invalid value"));
+    }
+    let required = || value.ok_or(format!("'{name}' needs a value, like {name}:1"));
+    Ok(match name {
+        "click" => Step::Click(value.unwrap_or(0.0)),
+        "aim" => Step::Aim(required()?),
+        "zoom" => Step::Zoom(required()?),
+        "wait" => Step::Wait(required()?),
+        keys => {
+            let keys = keys.split('+').map(key).collect::<Result<_, _>>()?;
+            Step::Keys(keys, value.unwrap_or(0.0))
+        }
+    })
+}
+
+fn key(name: &str) -> Result<KeyCode, String> {
+    Ok(match name.to_ascii_uppercase().as_str() {
+        "W" => KeyCode::KeyW,
+        "A" => KeyCode::KeyA,
+        "S" => KeyCode::KeyS,
+        "D" => KeyCode::KeyD,
+        "E" => KeyCode::KeyE,
+        "R" => KeyCode::KeyR,
+        "0" => KeyCode::Digit0,
+        "1" => KeyCode::Digit1,
+        "2" => KeyCode::Digit2,
+        "3" => KeyCode::Digit3,
+        "4" => KeyCode::Digit4,
+        "5" => KeyCode::Digit5,
+        _ => return Err(format!("unknown step or key '{name}'")),
+    })
+}
+
+fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Result<(), String> {
+    let screen = vec2(options.size[0] as f32, options.size[1] as f32);
+    let elevation = settings.camera_angle.to_radians();
+    // Start out facing the bow, as there is no mouse.
+    let mut input = Input::scripted(90_f32.to_radians());
+
+    let mut advance = |input: &mut Input, seconds: f32| {
+        // Everything lasts at least one tick, or presses would have no effect.
+        for _ in 0..((seconds / DT).round() as u32).max(1) {
+            game.frame(input, screen, elevation, DT);
+        }
+    };
+    for step in options.script.iter().flatten() {
+        match step {
+            Step::Aim(degrees) => input.aim = Some(degrees.to_radians()),
+            Step::Zoom(amount) => input.scroll += amount,
+            Step::Wait(seconds) => advance(&mut input, *seconds),
+            Step::Click(seconds) => {
+                input.mouse_left(true);
+                advance(&mut input, *seconds);
+                input.mouse_left(false);
+            }
+            Step::Keys(keys, seconds) => {
+                keys.iter().for_each(|k| input.key(*k, true));
+                advance(&mut input, *seconds);
+                keys.iter().for_each(|k| input.key(*k, false));
+            }
+        }
+    }
+
+    if let Some(path) = &options.screenshot {
+        let pixels = pollster::block_on(draw(&mut game, &mut input, &mut settings, options.size));
+        save_png(path, options.size, &pixels)
+            .map_err(|e| format!("could not save {}: {e}", path.display()))?;
+    }
+    if options.state {
+        let mut state = serde_json::to_value(game.world()).expect("world is serialisable");
+        state.as_object_mut().expect("world is an object").remove("layout");
+        println!("{state:#}");
+    }
+    Ok(())
+}
+
+/// Draws the current state off screen and returns RGBA pixels.
+async fn draw(
+    game: &mut Game,
+    input: &mut Input,
+    settings: &mut Settings,
+    size: [u32; 2],
+) -> Vec<u8> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let (_, device, queue) = request_device(&instance, None).await;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("screenshot"),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let mut renderer = Renderer::new(device, queue, texture.format(), size);
+
+    let ctx = egui::Context::default();
+    let frame = game.frame(input, renderer.size(), settings.camera_angle.to_radians(), 0.0);
+    // egui needs a few frames to lay out and finish fading in.
+    for time in 0..4 {
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0] as f32, size[1] as f32),
+            )),
+            time: Some(time as f64),
+            ..Default::default()
+        };
+        let (mut ui, _) = hud::run(&ctx, raw_input, game, settings);
+        renderer.render(Some(&view), &frame, &mut ui);
+    }
+    read_pixels(&renderer, &texture)
+}
+
+fn read_pixels(renderer: &Renderer, texture: &wgpu::Texture) -> Vec<u8> {
+    let (width, height) = (texture.width(), texture.height());
+    // Rows in the buffer have to be padded to a multiple of this.
+    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let (device, queue) = (renderer.device(), renderer.queue());
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("screenshot"),
+        size: u64::from(stride * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("map screenshot"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("wait for the GPU");
+
+    let mapped = buffer.slice(..).get_mapped_range().expect("screenshot is mapped");
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for row in mapped.chunks(stride as usize) {
+        pixels.extend_from_slice(&row[..width as usize * 4]);
+    }
+    pixels
+}
+
+fn save_png(path: &PathBuf, size: [u32; 2], rgba: &[u8]) -> Result<(), png::EncodingError> {
+    // Blending leaves meaningless alpha behind, so drop it.
+    let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), size[0], size[1]);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header()?.write_image_data(&rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_parse() {
+        let steps = parse_script("aim:-90 w+D:0.5  2 click wait:1").unwrap();
+        assert_eq!(
+            steps,
+            [
+                Step::Aim(-90.0),
+                Step::Keys(vec![KeyCode::KeyW, KeyCode::KeyD], 0.5),
+                Step::Keys(vec![KeyCode::Digit2], 0.0),
+                Step::Click(0.0),
+                Step::Wait(1.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn bad_scripts_are_rejected() {
+        for script in ["jump", "aim", "W:fast", "W+:1", "wait:inf"] {
+            assert!(parse_script(script).is_err(), "{script} should not parse");
+        }
+    }
+
+    #[test]
+    fn script_can_walk_downstairs() {
+        let args = ["--pos", "5.1,1.5", "--run", "S+D:1.5"].map(String::from);
+        let options = parse(args.into_iter()).unwrap().unwrap();
+        let mut game = Game::new();
+        game.place_player(options.deck, options.pos).unwrap();
+        assert!(game.place_player(9, None).is_err());
+        let mut input = Input::scripted(0.0);
+        for key in [KeyCode::KeyS, KeyCode::KeyD] {
+            input.key(key, true);
+        }
+        for _ in 0..90 {
+            game.frame(&mut input, vec2(1280.0, 800.0), 0.9, DT);
+        }
+        assert_eq!(game.world().entities[&game.me()].deck, 1);
+    }
+}

@@ -15,10 +15,18 @@ pub struct Input {
     slot: Option<SlotChange>,
     reset: bool,
     pub cursor: Vec2,
+    /// Replaces the cursor when input is scripted. An angle in ship-local space.
+    pub aim: Option<f32>,
     pub scroll: f32,
 }
 
 impl Input {
+    /// Input without a mouse, looking in a fixed direction.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn scripted(aim: f32) -> Self {
+        Self { aim: Some(aim), ..Default::default() }
+    }
+
     pub fn key(&mut self, key: KeyCode, down: bool) {
         if !down {
             self.held.remove(&key);

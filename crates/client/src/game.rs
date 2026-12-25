@@ -104,7 +104,9 @@ impl Game {
         self.zoom.update(input.take_scroll(), piloting, dt);
         self.reveal += (f32::from(u8::from(piloting)) - self.reveal) * (1.0 - (-dt * 6.0).exp());
 
-        let aim = self.aim(self.eye(&self.interpolated()), input.cursor, screen);
+        let aim = input
+            .aim
+            .unwrap_or_else(|| self.aim(self.eye(&self.interpolated()), input.cursor, screen));
 
         self.unsimulated += dt;
         while self.unsimulated >= DT {
@@ -158,6 +160,24 @@ impl Game {
             visibility: vision::visibility_map(&view.layout.decks[deck], eye.truncate()),
             scene,
         }
+    }
+
+    /// Moves the local player without walking there. Only for testing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn place_player(&mut self, deck: usize, pos: Option<Vec2>) -> Result<(), String> {
+        let layout = &self.world.layout;
+        let me = self.world.entities.get_mut(&self.me).expect("local player exists");
+        let pos = pos.unwrap_or(me.pos);
+        if deck >= layout.decks.len() {
+            return Err(format!("there are only {} decks, counted from 0", layout.decks.len()));
+        }
+        if !layout.hull.contains(pos) {
+            return Err(format!("{pos} is outside the hull"));
+        }
+        me.deck = deck;
+        me.pos = layout.decks[deck].collide(pos, me.radius);
+        self.previous = self.world.clone();
+        Ok(())
     }
 
     pub fn world(&self) -> &World {
