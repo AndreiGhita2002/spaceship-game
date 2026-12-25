@@ -82,13 +82,14 @@ Still check the web build too when touching rendering, input or `app.rs`.
 
 ### Vision
 - `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
-  `scene.wgsl` tests each pixel against it plus the 120 degree cone.
+  `scene.wgsl` tests each pixel against it.
 - Each instance has a `Layer` saying what happens when it is out of sight: the ship goes dim,
   creatures disappear, and the outside depends on the `Unseen` setting: a flat colour, or dimmed like
   the ship, with moving things (`Layer::Drifting`) hidden. The colours belong to the biome (`palette`
   in `scene.rs`).
-- Being compared, not decided: flat or dimmed (`--unseen`), and the cone or seeing all around
-  (`--all-around`). Walls block sight either way.
+- Players see in every direction, so that they can follow what the rest of the crew is doing, but not
+  through walls. The outside is dimmed where they can't see. The older versions are still settings
+  (`--cone`, `--unseen flat`).
 - Decks above the player are not drawn; they dissolve as you go down the stairs. Decks below are
   drawn dimmed and creatures on them are hidden.
 - Hiding is only visual for now. A real server should avoid sending clients things they can't see.

@@ -9,9 +9,9 @@ use crate::{game::Game, renderer::UiFrame, scene::held_item};
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Unseen {
     /// One colour, close to the average of the biome.
-    #[default]
     Flat,
     /// Dim and nearly grey, like the parts of the ship out of sight. Moving things are hidden.
+    #[default]
     Dimmed,
 }
 
@@ -37,7 +37,7 @@ impl Default for Settings {
             background_light: 10.0,
             biome: Biome::default(),
             unseen: Unseen::default(),
-            all_around: false,
+            all_around: true,
             debug: false,
         }
     }

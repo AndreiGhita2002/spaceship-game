@@ -26,7 +26,7 @@ Starting point:
   --biome NAME        towers or concrete
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
-  --all-around        see in every direction instead of in a cone
+  --cone              see only in a cone instead of in every direction
   --debug             see everything, walk through walls and zoom out further
 
 Without opening a window (any of these):
@@ -61,7 +61,7 @@ struct Options {
     light: Option<f32>,
     biome: Biome,
     unseen: Unseen,
-    all_around: bool,
+    cone: bool,
     debug: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
@@ -86,7 +86,7 @@ pub fn run() {
         debug: options.debug,
         biome: options.biome,
         unseen: options.unseen,
-        all_around: options.all_around,
+        all_around: !options.cone,
         ..Default::default()
     };
     if let Some(angle) = options.camera {
@@ -118,7 +118,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         light: None,
         biome: Biome::default(),
         unseen: Unseen::default(),
-        all_around: false,
+        cone: false,
         debug: false,
         script: None,
         screenshot: None,
@@ -130,7 +130,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--state" => options.state = true,
-            "--all-around" => options.all_around = true,
+            "--cone" => options.cone = true,
             "--debug" => options.debug = true,
             "--deck" => options.deck = number(&value()?)?,
             "--pos" => {
