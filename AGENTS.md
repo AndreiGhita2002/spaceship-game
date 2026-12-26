@@ -20,6 +20,9 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 ## Commands
 - `cargo run`: native client
 - `cd crates/client && trunk serve`: web client on http://127.0.0.1:8080
+- `cargo run -p server`: server without a window, on 127.0.0.1:7777. Join with
+  `cargo run -- --connect 127.0.0.1:7777`, or in the browser with `?server=ws://127.0.0.1:7777`
+- `cargo run -- --host 127.0.0.1:7777`: play and let others join
 - `cargo test --workspace`: tests
 - `cargo clippy --workspace --all-targets`: lints. Also check the web target with
   `cargo clippy -p client --target wasm32-unknown-unknown`
@@ -32,15 +35,19 @@ cargo run -- --debug --run 'zoom:-25 wait:1' --screenshot /tmp/outside.png
 cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
 cargo run -- --pos 2.6,4.2 --run 'aim:-90 2 click:1.5' --state
 cargo run -- --pos 0,7.2 --run 'aim:90 E 2 W:3' --screenshot /tmp/helm.png
+cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 E wait:1.5 W+D:1' --screenshot /tmp/hatch.png
 ```
 Still check the web build too when touching rendering, input or `app.rs`.
 Chrome is stricter about WGSL than native: a shader that works natively can leave the web build black
 (for example, it wants brackets when mixing `>>` and `&`).
 
 ## Architecture
+- `crates/engine`: what any game would need: the ECS (`ecs.rs`) and networking (`net`). Knows nothing
+  about spaceships.
 - `crates/sim`: the whole game state and its rules. No rendering, IO, clocks or windowing.
 - `crates/client`: window, input, wgpu renderer, HUD. Reads the sim, never mutates it except
   through `World::step`.
+- `crates/server`: a small program that only runs the server.
 
 ### Rules that keep multiplayer and saving possible
 - All gameplay state lives in `World`, and `World` must stay serde round-trippable.
@@ -51,31 +58,65 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Use `BTreeMap`, not `HashMap`, so iteration order is stable.
 - The plan is one authoritative simulation, not lockstep: float maths may differ between machines.
 
-### Coordinates
+### Entities
+- `World::entities` holds a `Store` for each kind of component. They are listed in `entities.rs`, together
+  with which ones make up a ship, a person and so on. What happens in a tick is in `systems.rs`.
+- To add a component: make the struct, add it to `components!` and to `whole_components!`. Saving and
+  sending then work by themselves. Only write a `Component` by hand if it is too big to send whole
+  every time it changes, like `Radar`.
+- Stores are sorted by entity, so the order is the same everywhere. Go over several with
+  `(&mut a, &b).join()`.
+- Floors, walls and navmeshes (`Structure`) never change and are shared. Things that change, like hatches,
+  are entities of their own.
+
+### Networking
+- There is always a server (`engine::net::Server`), also when playing alone: then it runs inside the
+  client. Clients send one `PlayerInput` per tick, and get what changed 20 times a second.
+- Clients predict: they run the same `World::step`, and redo their latest inputs whenever the real
+  state arrives. So `step` must depend on nothing but the world and the inputs. `Game` slides things
+  to where the server says they are.
+- `World::caused_by` says whose input caused an event. That player shows it at once, and the others when the
+  server tells them.
+- Never trust what comes from a client: `PlayerInput::sanitised`, and `World::restrict` for cheats.
+- Bump `World::PROTOCOL` when old clients would misunderstand a new server.
+- There is no encryption or password. Servers listen only to the same computer unless told otherwise.
+- `crates/server/tests/together.rs` plays with two clients over real sockets.
+
+### Coordinates and frames
 - Z is up, units are metres, angles are radians counter-clockwise.
-- Everything aboard is in **ship-local** space: origin mid-ship, +Y is the bow. Crew physics
-  never sees the ship move. `Ship::to_local` maps the outside world in.
-- The renderer also works in ship-local space, so the outside moves around the ship.
-- `ShipLayout::decks` runs from the top down: deck 0's floor is at z = 0, and more decks go on the
+- Everything that moves with people on it has a `Frame`: every ship, and also the surfaces outside,
+  which stand still. A `Place` is on one of them, relative to its frame, so nobody aboard notices the ship move.
+  Convert with `Frame::to_local`, `to_world` and `seen_from`. For ships, the origin is mid-ship and
+  +Y is the bow.
+- There can be any number of ships. Never assume that there is only one.
+- `World::walk` steps from one frame to another where the floors meet: over the ramp of an open `Hatch`. Then the
+  place and the facing are converted, and from then on people move with the new one.
+- Things that belong to a ship, like the screen shaking, must only affect people whose `Place::on` is
+  that ship. Events say which one.
+- The renderer works in the space of whatever the local player stands on (`Picture::base`), with the
+  heights of the world. Ships and surfaces are added in their own space with `Scene::within`, and the shader moves
+  them, so their materials stay attached.
+- `Layout::decks` runs from the top down: deck 0's floor is at z = 0, and more decks go on the
   end. Every entity and `Event` that has a position also has a `deck`. Walls, sight, shots and
-  stations only work within one deck.
-- Where crew can walk is the `NavMesh` (`nav.rs`, `World::nav`), not the walls or the visuals. It is
+  stations only work on one level: one deck, and everything outside at the same height (`World::level`).
+- Where crew can walk is the `NavMesh` (`nav.rs`, `Structure::nav`), not the walls or the visuals. It is
   made of convex polygons in 3D, of any shape and slope, which connect where their edges touch.
   Walking (`walk`), finding a way (`path`), the height of the floor and changing decks all use it.
   It is where the middle of a body can be, so it stays `AGENT_RADIUS` away from walls. Only
-  `ShipLayout::nav_mesh` knows how to make it from the rectangles of the layout. See it with `--nav`.
+  `Layout::nav_mesh` knows how to make it from the rectangles of the layout. See it with `--nav`.
+  Hatches are polygons with a `gate`, which can only be walked on while it is open.
   Sight, shots and the visuals still use the rectangles (`Block`), so curved walls need more there.
 - `Stairs` are a slope covering the same area on two decks. Height comes from the navmesh, never from
   stored state, and the deck changes at the halfway point. Add them with `add_stairs`, which places
   the railings that stop people entering from the side.
-- Space is 3D (`Ship::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
+- Space is 3D (`Frame::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 
 - The camera is turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), so the client rotates WASD to match the
   screen before sending it. The sim knows nothing about the camera.
 
 ### Stations, displays and flight
-- A `Station` is used with E, by one person at a time (`World::operators`). While using it, number
+- A `Station` is used with E, by one person at a time (`Station::user`). While using it, number
   keys pick its mode instead of an item, and the user can't walk or shoot.
 - Helm: fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
   never changes the camera or what the pilot can see; they rely on the telemetry display.
@@ -85,9 +126,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   replaced each time the beam passes and fade in between. The map shows nothing else.
 - Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
   client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
-- `World::columns` are obstacles, loaded from the biome: the ship collides with them, which adds to `Ship::damage`. Damage
+- `Column`s are obstacles, loaded from the biome: the ship collides with them, which adds to `Ship::damage`. Damage
   is only shown on the ship map so far. The towers from `megastructure.rs` are scenery below the ship.
-- `World::debris` (`debris.rs`) drifts around the ship. Its shape is made in the sim (`Debris::parts`),
+- The platform beside the ship (`Layout::landing`, `Biome::landing`) is a placeholder. Surfaces are solid for ships and
+  debris, and the lowest rays of the radar see them.
+- `Debris` (`debris.rs`) drifts around the first ship. Its shape is made in the sim (`Debris::parts`),
   so the renderer and the radar agree on it.
 - Outside gameplay objects move and collide on the flight plane only, as circles, but should look 3D:
   give them height and let them turn in any direction.

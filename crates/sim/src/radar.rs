@@ -1,9 +1,10 @@
 use std::{collections::BTreeSet, f32::consts::TAU};
 
+use engine::Component;
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{DT, Debris, Ship, TICK_RATE, geom::ray_circle, megastructure::Column};
+use crate::{DT, Debris, Frame, TICK_RATE, surroundings::Surroundings};
 
 /// Half the width of the area scanned in manual mode, in radians.
 const MANUAL_HALF_SECTOR: f32 = 0.35;
@@ -77,8 +78,8 @@ impl Radar {
     /// Size of an echo in metres. The grid only stops the same spot being stored repeatedly.
     pub const CELL: f32 = 0.5;
     /// The beam is several level rays, this far above the flight plane, so that it can tell
-    /// uneven surfaces apart.
-    pub const HEIGHTS: [f32; 3] = [-0.9, 0.0, 0.9];
+    /// uneven surfaces apart. The lowest is just under the lower deck, to find places to land.
+    pub const HEIGHTS: [f32; 3] = [-2.7, -0.9, 0.9];
 
     /// For when the surroundings are replaced.
     pub(crate) fn forget_echoes(&mut self) {
@@ -88,9 +89,8 @@ impl Radar {
     pub(crate) fn step(
         &mut self,
         tick: u64,
-        ship: &Ship,
-        columns: &[Column],
-        wall: Option<f32>,
+        frame: &Frame,
+        surroundings: &Surroundings,
         debris: &[Debris],
     ) {
         self.contacts.retain(|c| tick < c.seen_at + CONTACT_TICKS);
@@ -99,12 +99,12 @@ impl Radar {
             RadarMode::Manual => MANUAL_PERIOD,
             RadarMode::Off => return,
         };
-        let origin = ship.pos.truncate();
+        let origin = frame.pos.truncate();
         for _ in 0..RAYS_PER_TICK {
             self.phase = (self.phase + DT / period / RAYS_PER_TICK as f32).fract();
-            let dir = Vec2::from_angle(self.beam() + ship.heading);
+            let dir = Vec2::from_angle(self.beam() + frame.heading);
             for (level, height) in Self::HEIGHTS.into_iter().enumerate() {
-                self.cast(tick, origin, dir, level, height, columns, wall, debris);
+                self.cast(tick, origin, dir, level, height, surroundings, debris);
             }
         }
     }
@@ -117,16 +117,10 @@ impl Radar {
         dir: Vec2,
         level: usize,
         height: f32,
-        columns: &[Column],
-        wall: Option<f32>,
+        surroundings: &Surroundings,
         debris: &[Debris],
     ) {
-        let wall = wall.filter(|_| dir.x > 0.0).map(|wall| (wall - origin.x) / dir.x);
-        let fixed = columns
-            .iter()
-            .filter_map(|c| ray_circle(origin, dir, c.pos, c.radius))
-            .chain(wall.filter(|distance| *distance >= 0.0))
-            .fold(f32::INFINITY, f32::min);
+        let fixed = surroundings.raycast(origin, dir, height);
         let moving = debris
             .iter()
             .filter_map(|d| d.raycast(origin, dir, height))
@@ -177,5 +171,43 @@ impl Radar {
             let pos = (vec2(x as f32, y as f32) + 0.5) * Self::CELL;
             Blip { pos, level, freshness: 1.0 }
         })
+    }
+}
+
+/// The echoes only ever grow, except when all are forgotten, and there can be thousands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RadarPatch {
+    mode: RadarMode,
+    aim: f32,
+    phase: f32,
+    contacts: Vec<Contact>,
+    forget: bool,
+    new_echoes: Vec<(i32, i32, usize)>,
+}
+
+impl Component for Radar {
+    type Patch = RadarPatch;
+
+    fn diff(&self, old: &Self) -> Option<RadarPatch> {
+        if self == old {
+            return None;
+        }
+        let forget = !old.echoes.is_subset(&self.echoes);
+        let new_echoes = match forget {
+            true => self.echoes.iter().copied().collect(),
+            false => self.echoes.difference(&old.echoes).copied().collect(),
+        };
+        let contacts = self.contacts.clone();
+        let Self { mode, aim, phase, .. } = *self;
+        Some(RadarPatch { mode, aim, phase, contacts, forget, new_echoes })
+    }
+
+    fn apply(&mut self, patch: RadarPatch) {
+        if patch.forget {
+            self.echoes.clear();
+        }
+        self.echoes.extend(patch.new_echoes);
+        (self.mode, self.aim, self.phase) = (patch.mode, patch.aim, patch.phase);
+        self.contacts = patch.contacts;
     }
 }

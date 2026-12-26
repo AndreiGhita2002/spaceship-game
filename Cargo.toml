@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sim", "crates/client"]
+members = ["crates/engine", "crates/sim", "crates/client", "crates/server"]
 default-members = ["crates/client"]
 
 [workspace.package]
@@ -12,7 +12,7 @@ publish = false
 
 [workspace.dependencies]
 glam = { version = "0.34", features = ["serde", "bytemuck"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 
 # Unoptimised math makes debug builds unpleasant to play.

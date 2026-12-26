@@ -2,25 +2,38 @@
 
 const MAX_LIGHTS: i32 = 16;
 
+const MAX_FRAMES: i32 = 8;
+
 struct Light {
     // w: how far it reaches, or 0 if unused
     pos_range: vec4<f32>,
+    // w: angle that its row of `visibility` is turned by
     color: vec4<f32>,
+}
+
+// Something that moves with everything on it, like a ship.
+struct Frame {
+    pos: vec4<f32>,
+    // Quaternion
+    turn: vec4<f32>,
 }
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    // From the screen back to ship-local space
+    // From the screen back to the space of the scene
     inverse_view_proj: mat4x4<f32>,
     camera: vec4<f32>,
     // xy: the player's position, zw: the direction they look in
     viewer: vec4<f32>,
     // x: cos of half the view cone, y: time in seconds, z: eye height, w: fog distance
     params: vec4<f32>,
-    // The ship's outline. xy: min, zw: max
+    // The outline of the closest ship, in its own space. xy: min, zw: max
     hull: vec4<f32>,
-    // The ship in the megastructure. xy: position, zw: cos and sin of its heading
-    ship: vec4<f32>,
+    // Where that ship is. xy: position, zw: cos and sin of its heading
+    hull_place: vec4<f32>,
+    // What the player stands on, in the megastructure: the scene is drawn relative to it, but
+    // heights are the same. xy: position, zw: cos and sin of its heading
+    base: vec4<f32>,
     // x: 1 if we must encode to sRGB ourselves, yz: size of the screen in pixels,
     // w: 1 to see everything
     output: vec4<f32>,
@@ -32,6 +45,7 @@ struct Globals {
     unseen: vec4<f32>,
     lamps: array<Light, MAX_LIGHTS>,
     ceiling_lights: array<Light, MAX_LIGHTS>,
+    frames: array<Frame, MAX_FRAMES>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -53,6 +67,7 @@ const GROUND: i32 = 7;
 const DRIFTING: i32 = 8;
 const WALL: i32 = 9;
 const SAMPLE: i32 = 10;
+const PLATFORM: i32 = 11;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
@@ -84,11 +99,12 @@ fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
-// 0..1: is there nothing in the way between two points on a deck? `row` is the map of the first.
-fn unblocked(offset: vec2<f32>, row: i32, softness: f32) -> f32 {
+// 0..1: is there nothing in the way between two points on a deck? `row` is the map of the first,
+// which is turned by `turn`.
+fn unblocked(offset: vec2<f32>, row: i32, turn: f32, softness: f32) -> f32 {
     let rays = i32(textureDimensions(visibility).x);
-    let ray = (atan2(offset.y, offset.x) + PI) / (2.0 * PI) * f32(rays) - 0.5;
-    let first = i32(floor(ray));
+    let angle = fract((atan2(offset.y, offset.x) - turn + PI) / (2.0 * PI));
+    let first = i32(floor(angle * f32(rays) - 0.5));
     let a = textureLoad(visibility, vec2<i32>((first + rays) % rays, row), 0).r;
     let b = textureLoad(visibility, vec2<i32>((first + 1) % rays, row), 0).r;
     let reach = max(a, b) + WALL_DEPTH;
@@ -102,7 +118,7 @@ fn seen(p: vec2<f32>) -> f32 {
     if dist < 0.01 || globals.output.w > 0.5 {
         return 1.0;
     }
-    let clear = unblocked(offset, 0, 0.06);
+    let clear = unblocked(offset, 0, 0.0, 0.06);
 
     let cos_half = globals.params.x;
     let cone = smoothstep(cos_half - 0.025, cos_half + 0.025, dot(offset / dist, globals.viewer.zw));
@@ -171,20 +187,30 @@ fn lamp_strength(dist: f32, range: f32) -> f32 {
     return edge * edge / (1.0 + pow(dist / 14.0, 2.0));
 }
 
-// Ship-local to megastructure space.
+// From the space of the scene to that of the megastructure.
 fn to_world(p: vec3<f32>) -> vec3<f32> {
-    let turn = globals.ship.zw;
+    let turn = globals.base.zw;
     return vec3<f32>(
-        p.x * turn.x - p.y * turn.y + globals.ship.x,
-        p.x * turn.y + p.y * turn.x + globals.ship.y,
+        p.x * turn.x - p.y * turn.y + globals.base.x,
+        p.x * turn.y + p.y * turn.x + globals.base.y,
         p.z,
     );
 }
 
-// A direction in megastructure space to ship-local.
-fn to_ship(v: vec3<f32>) -> vec3<f32> {
-    let turn = globals.ship.zw;
+// The other way, for directions.
+fn to_scene(v: vec3<f32>) -> vec3<f32> {
+    let turn = globals.base.zw;
     return vec3<f32>(v.x * turn.x + v.y * turn.y, v.y * turn.x - v.x * turn.y, v.z);
+}
+
+// From the space of the scene to that of the closest ship.
+fn turn_to_hull(v: vec3<f32>) -> vec3<f32> {
+    let turn = globals.hull_place.zw;
+    return vec3<f32>(v.x * turn.x + v.y * turn.y, v.y * turn.x - v.x * turn.y, v.z);
+}
+
+fn to_hull(p: vec3<f32>) -> vec3<f32> {
+    return turn_to_hull(p - vec3<f32>(globals.hull_place.xy, 0.0));
 }
 
 fn hash(p: vec2<f32>) -> f32 {
@@ -229,16 +255,16 @@ fn ceiling(p: vec2<f32>, blur: f32) -> f32 {
     return max(panel, max(beams.x, beams.y));
 }
 
-// 0..1: does sunlight reach this ship-local point? Only for the concrete biome.
+// 0..1: does sunlight reach this point? Only for the concrete biome.
 fn sunshine(p: vec3<f32>, blur: f32) -> f32 {
     let world = to_world(p);
     let slope = CONCRETE_SUN.xy / CONCRETE_SUN.z;
     var light = 1.0 - ceiling(world.xy + slope * (CEILING_Z - world.z), blur);
-    let local_slope = to_ship(vec3<f32>(slope, 0.0)).xy;
+    let local_slope = turn_to_hull(to_scene(vec3<f32>(slope, 0.0))).xy;
     // The ship.
     if p.z < -3.0 {
         let half = (globals.hull.zw - globals.hull.xy) * 0.5;
-        let offset = abs(p.xy - local_slope * p.z - (globals.hull.xy + globals.hull.zw) * 0.5) - half;
+        let offset = abs(to_hull(p).xy - local_slope * p.z - (globals.hull.xy + globals.hull.zw) * 0.5) - half;
         light *= smoothstep(-blur, blur, max(offset.x, offset.y));
     }
     return light;

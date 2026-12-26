@@ -21,6 +21,11 @@ impl Rect {
         self.max - self.min
     }
 
+    /// Counter-clockwise.
+    pub fn corners(&self) -> [Vec2; 4] {
+        [self.min, Vec2::new(self.max.x, self.min.y), self.max, Vec2::new(self.min.x, self.max.y)]
+    }
+
     pub fn grow(&self, by: f32) -> Self {
         Self { min: self.min - by, max: self.max + by }
     }

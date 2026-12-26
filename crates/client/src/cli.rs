@@ -1,14 +1,22 @@
 //! Command line options, mostly for testing without having to play. Native only.
 
-use std::{fs::File, io::BufWriter, path::PathBuf, str::FromStr};
+use std::{
+    fs::File,
+    io::BufWriter,
+    path::PathBuf,
+    str::FromStr,
+    thread,
+    time::{Duration, Instant},
+};
 
+use engine::net::{Client, Listener, Server, Socket, memory_pair};
 use glam::{Vec2, vec2};
-use sim::{Biome, DT};
+use sim::{Biome, DT, Frame, Place, World};
 use winit::keyboard::KeyCode;
 
 use crate::{
     app,
-    game::Game,
+    game::{Game, SEED},
     gpu::request_device,
     hud::{self, Settings, Unseen},
     input::Input,
@@ -21,7 +29,9 @@ Usage: spaceship [options]
 Starting point:
   --deck N            start on this deck (0 is the top one)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
+  --outside           start on the platform outside; --pos is then relative to it
   --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
+  --heading DEGREES   turn the ship, counter-clockwise
   --camera DEGREES    camera angle, 30 to 90
   --look X,Y          point the camera here instead of at the player
   --biome NAME        towers, concrete or space
@@ -31,10 +41,16 @@ Starting point:
   --nav               draw the navmesh that crew walk on
   --debug             see everything, walk through walls and zoom out further
 
+Playing together:
+  --host ADDRESS      also let others join, for example at 127.0.0.1:7777. Only people who can
+                      reach the address can join, so 0.0.0.0 opens it to the whole network
+  --connect ADDRESS   join a server instead. The options for the starting point do nothing
+                      In the browser, add ?server=ws://127.0.0.1:7777 to the address of the page
+
 Without opening a window (any of these):
-  --run SCRIPT        play scripted input as fast as possible
+  --run SCRIPT        play scripted input as fast as possible, or in real time with others
   --screenshot FILE   save a PNG of the final frame
-  --state             print the final world as JSON, without the ship layout
+  --state             print the final world as JSON, without the layouts
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
@@ -58,7 +74,11 @@ enum Step {
 struct Options {
     deck: usize,
     pos: Option<Vec2>,
+    outside: bool,
     ship: Option<Vec2>,
+    heading: f32,
+    host: Option<String>,
+    connect: Option<String>,
     camera: Option<f32>,
     look: Option<Vec2>,
     light: Option<f32>,
@@ -79,13 +99,10 @@ pub fn run() {
         Ok(None) => return println!("{HELP}"),
         Err(error) => fail(&error),
     };
-    let mut game = Game::new();
-    if let Err(error) = game.place_player(options.deck, options.pos) {
-        fail(&error);
-    }
-    if let Some(pos) = options.ship {
-        game.place_ship(pos);
-    }
+    let mut game = match start(&options) {
+        Ok(game) => game,
+        Err(error) => fail(&error),
+    };
     game.focus = options.look;
     let mut settings = Settings {
         debug: options.debug,
@@ -109,6 +126,57 @@ pub fn run() {
     }
 }
 
+/// Sets up the world, or joins one.
+fn start(options: &Options) -> Result<Game, String> {
+    let world = world(options)?;
+    let client = if let Some(address) = &options.connect {
+        Client::new(Socket::connect(address)?)
+    } else if let Some(address) = &options.host {
+        let listener =
+            Listener::new(address).map_err(|e| format!("could not listen at {address}: {e}"))?;
+        log::info!("others can join at ws://{}", listener.address());
+        let mut server = Server::new(world);
+        let (ours, theirs) = memory_pair();
+        server.add_local(theirs);
+        // Not in the game loop, which stops when the window is hidden.
+        thread::spawn(move || server.run(listener));
+        Client::new(ours)
+    } else {
+        return Ok(Game::alone(world));
+    };
+    let mut game = Game::new();
+    game.join(client);
+    game.wait_until_joined()?;
+    Ok(game)
+}
+
+fn world(options: &Options) -> Result<World, String> {
+    let mut world = World::demo(SEED);
+    if options.biome != world.biome {
+        world.change_biome(options.biome);
+    }
+    let ship = world.spawn.on;
+    let pos = options.ship.unwrap_or_default().extend(0.0);
+    world.entities.frames[ship] = Frame { heading: options.heading, ..Frame::at(pos) };
+    let mut spawn = world.spawn;
+    if options.outside {
+        let platform = world.surfaces().next().ok_or("there is nothing outside")?;
+        spawn = Place { on: platform, deck: 0, pos: Vec2::ZERO };
+    } else {
+        spawn.deck = options.deck;
+    }
+    spawn.pos = options.pos.unwrap_or(spawn.pos);
+    let layout = &world.entities.structures[spawn.on].layout;
+    if spawn.deck >= layout.decks.len() {
+        return Err(format!("there are only {} decks, counted from 0", layout.decks.len()));
+    }
+    if !layout.hull.contains(spawn.pos) {
+        return Err(format!("{} is outside the hull", spawn.pos));
+    }
+    world.spawn = spawn;
+    Ok(world)
+}
+
 fn fail(error: &str) -> ! {
     eprintln!("error: {error}\nTry --help.");
     std::process::exit(2);
@@ -119,7 +187,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
     let mut options = Options {
         deck: 0,
         pos: None,
+        outside: false,
         ship: None,
+        heading: 0.0,
+        host: None,
+        connect: None,
         camera: None,
         look: None,
         light: None,
@@ -140,6 +212,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--state" => options.state = true,
             "--cone" => options.cone = true,
             "--nav" => options.nav = true,
+            "--outside" => options.outside = true,
+            "--host" => options.host = Some(value()?),
+            "--connect" => options.connect = Some(value()?),
+            "--heading" => options.heading = number::<f32>(&value()?)?.to_radians(),
             "--debug" => options.debug = true,
             "--deck" => options.deck = number(&value()?)?,
             "--pos" => {
@@ -256,10 +332,15 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
     // Start out facing the bow, as there is no mouse.
     let mut input = Input::scripted(90_f32.to_radians());
 
+    let mut next = Instant::now();
     let mut advance = |input: &mut Input, seconds: f32| {
         // Everything lasts at least one tick, or presses would have no effect.
         for _ in 0..((seconds / DT).round() as u32).max(1) {
-            game.frame(input, screen, &settings, DT);
+            game.frame(input, screen, &mut settings, DT);
+            if !game.is_alone() {
+                next += Duration::from_secs_f32(DT);
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
         }
     };
     for step in options.script.iter().flatten() {
@@ -287,9 +368,8 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
     }
     if options.state {
         let mut state = serde_json::to_value(game.world()).expect("world is serialisable");
-        let fields = state.as_object_mut().expect("world is an object");
-        fields.remove("layout");
-        fields.remove("nav");
+        let entities = state["entities"].as_object_mut().expect("entities are an object");
+        entities.remove("structures");
         println!("{state:#}");
     }
     Ok(())
@@ -409,16 +489,16 @@ mod tests {
     fn script_can_walk_downstairs() {
         let args = ["--pos", "5.1,1.5", "--run", "S+D:1.5"].map(String::from);
         let options = parse(args.into_iter()).unwrap().unwrap();
-        let mut game = Game::new();
-        game.place_player(options.deck, options.pos).unwrap();
-        assert!(game.place_player(9, None).is_err());
+        let mut game = start(&options).unwrap();
+        let no_deck = parse(["--deck", "9"].map(String::from).into_iter()).unwrap().unwrap();
+        assert!(start(&no_deck).is_err());
         let mut input = Input::scripted(0.0);
         for key in [KeyCode::KeyS, KeyCode::KeyD] {
             input.key(key, true);
         }
         for _ in 0..90 {
-            game.frame(&mut input, vec2(1280.0, 800.0), &Settings::default(), DT);
+            game.frame(&mut input, vec2(1280.0, 800.0), &mut Settings::default(), DT);
         }
-        assert_eq!(game.world().entities[&game.me()].deck, 1);
+        assert_eq!(game.world().entities.places[game.me()].deck, 1);
     }
 }

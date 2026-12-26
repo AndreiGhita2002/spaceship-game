@@ -1,0 +1,53 @@
+//! What goes into a tick, and what comes out besides the new state.
+
+use engine::Entity;
+use glam::Vec2;
+use serde::{Deserialize, Serialize};
+
+use crate::Biome;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotChange {
+    Select(usize),
+    Deselect,
+}
+
+/// Everything a player can ask for in one tick. This is what clients send. Directions are relative
+/// to the frame the player is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlayerInput {
+    /// Walking direction, or ship controls while piloting.
+    pub movement: Vec2,
+    pub aim: f32,
+    pub fire: bool,
+    /// True only on the tick the key was pressed.
+    pub interact: bool,
+    /// Picks an item, or the mode of the station being used.
+    pub slot: Option<SlotChange>,
+    /// Walk through walls. For debugging: servers ignore this from others.
+    pub noclip: bool,
+    /// Go to another biome. For debugging, like `noclip`.
+    pub biome: Option<Biome>,
+}
+
+impl PlayerInput {
+    /// Inputs come from other machines, so don't trust their ranges.
+    pub(crate) fn sanitised(mut self) -> Self {
+        if !self.movement.is_finite() {
+            self.movement = Vec2::ZERO;
+        }
+        if !self.aim.is_finite() {
+            self.aim = 0.0;
+        }
+        self
+    }
+}
+
+/// Things that happened during a step, for the client to show.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// Positions are relative to what the shooter was standing on.
+    Shot { shooter: Entity, on: Entity, deck: usize, from: Vec2, to: Vec2, hit: Option<Entity> },
+    /// A ship hit something. `pos` is on its hull, in its frame, and `severity` is 0..1.
+    Impact { ship: Entity, pos: Vec2, severity: f32 },
+}

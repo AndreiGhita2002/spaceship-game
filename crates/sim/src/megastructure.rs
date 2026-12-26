@@ -4,7 +4,7 @@
 use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::Rng;
+use crate::{Frame, Rng};
 
 /// What the megastructure looks like around the ship. The debris is the same in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,11 +30,20 @@ impl Biome {
         }
     }
 
+    /// Where the landing platform is. Its near edge is beside the ship at the start, level with the
+    /// lower deck.
+    pub fn landing(self) -> Frame {
+        Frame::at(vec3(16.5, 4.0, LANDING_Z))
+    }
+
     /// Some biomes have an endless wall along the Y axis. Everything past this X is solid.
     pub fn wall(self) -> Option<f32> {
         (self == Self::Space).then_some(WALL_X)
     }
 }
+
+/// Just under the ship's lower deck, so that its ramp rests on it.
+const LANDING_Z: f32 = -2.6;
 
 /// To starboard of where the ship starts.
 const WALL_X: f32 = 26.0;

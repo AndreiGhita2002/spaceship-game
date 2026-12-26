@@ -1,23 +1,32 @@
 //! Game state and rules. No rendering, IO or clocks: see AGENTS.md for why.
 
 mod debris;
+mod entities;
+mod frame;
 mod geom;
+mod input;
 mod layout;
 pub mod megastructure;
 mod nav;
 mod radar;
 mod rng;
 mod ship;
+mod surroundings;
+mod systems;
 mod world;
 
 pub use debris::{Debris, DebrisPart};
+pub use engine::{Entity, Join, PlayerId, Simulation, Store};
+pub use entities::*;
+pub use frame::Frame;
 pub use geom::Rect;
+pub use input::{Event, PlayerInput, SlotChange};
 pub use layout::{
-    Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, ShipLayout, Stairs, Station,
-    StationKind,
+    Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Layout, Stairs, StationKind,
+    StationSpot,
 };
-pub use megastructure::Biome;
-pub use nav::{AGENT_RADIUS, NavLink, NavMesh, NavPoint, NavPolygon};
+pub use megastructure::{Biome, Column};
+pub use nav::{AGENT_RADIUS, Gates, NavLink, NavMesh, NavPoint, NavPolygon};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
 pub use ship::{FlightMode, HullDamage, Ship};

@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{DT, Rng, geom::ray_circle, megastructure::Column};
+use crate::{DT, Rng, geom::ray_circle, surroundings::Surroundings};
 
 const COUNT: usize = 40;
 /// Debris stays in a square around the ship, this far to each side. Further than the radar reaches,
@@ -90,7 +90,8 @@ impl Debris {
         self.radius.powi(3)
     }
 
-    pub(crate) fn step(&mut self, ship: Vec2, columns: &[Column], wall: Option<f32>) {
+    /// It stays around `middle`.
+    pub(crate) fn step(&mut self, middle: Vec2, surroundings: &Surroundings) {
         if self.vel.length() > MAX_DRIFT {
             self.vel *= 1.0 - DRAG * DT;
         }
@@ -98,11 +99,11 @@ impl Debris {
         self.rotation = (Quat::from_scaled_axis(self.spin * DT) * self.rotation).normalize();
 
         // Leaving on one side of the field means coming back on the other.
-        let offset = self.pos - ship;
-        self.pos = ship + (offset + FIELD).rem_euclid(Vec2::splat(FIELD * 2.0)) - FIELD;
+        let offset = self.pos - middle;
+        self.pos = middle + (offset + FIELD).rem_euclid(Vec2::splat(FIELD * 2.0)) - FIELD;
 
         // Some of the debris is inside the wall, where nobody sees it. It has to stay there.
-        if let Some(wall) = wall
+        if let Some(wall) = surroundings.wall
             && (self.pos.x - wall).abs() < self.radius
         {
             let side = if self.pos.x < wall { -1.0 } else { 1.0 };
@@ -110,7 +111,17 @@ impl Debris {
             self.vel.x = side * self.vel.x.abs();
         }
 
-        for column in columns {
+        for slab in &surroundings.slabs {
+            let local = slab.frame.to_local(self.pos.extend(0.0)).truncate();
+            let pushed = slab.rect.push_out(local, self.radius);
+            if let Some(normal) = (pushed - local).try_normalize() {
+                let normal = slab.frame.turn_to_world(normal);
+                self.pos += normal * pushed.distance(local);
+                self.vel -= normal * (2.0 * self.vel.dot(normal).min(0.0));
+            }
+        }
+
+        for column in &surroundings.columns {
             let away = self.pos - column.pos;
             let reach = column.radius + self.radius;
             if away.length() < reach {

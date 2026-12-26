@@ -1,394 +1,429 @@
 use std::collections::BTreeMap;
 
-use glam::{Vec2, vec2};
+use engine::{Entity, Join, PlayerId, Simulation};
+use glam::{Vec2, Vec3, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DT, Debris, FlightMode, NavMesh, NavPoint, Radar, RadarMode, Ship, ShipLayout, StationKind,
-    debris,
-    geom::ray_circle,
-    megastructure::{Biome, Column},
+    Block, BlockKind, Body, Crew, Door, Entities, EntitiesPatch, Frame, Gates, Health, Item,
+    Layout, NavPoint, Npc, Place, Radar, Ship, SlotChange, Station, StationKind, Structure,
+    TICK_RATE, debris,
+    input::{Event, PlayerInput},
+    layout::raycast,
+    megastructure::Biome,
+    surroundings::{Slab, Surroundings},
+    systems,
 };
 
-const WALK_SPEED: f32 = 4.0;
-const NOCLIP_SPEEDUP: f32 = 2.5;
-const NPC_SPEED: f32 = 1.5;
 const INTERACT_RANGE: f32 = 1.6;
-const GUN_DAMAGE: f32 = 20.0;
-const GUN_RANGE: f32 = 60.0;
-const GUN_COOLDOWN_TICKS: u64 = 12;
+/// Hatches can also be worked from the other side of a gap.
+const HATCH_RANGE: f32 = 2.6;
+/// Floors closer in height than this are on the same level: people see and shoot across.
+const SAME_LEVEL: f32 = 1.0;
+/// One can step between frames when their floors are this close in height.
+const STEP_HEIGHT: f32 = 0.3;
+/// How thick surfaces are, in metres.
+const SURFACE_DEPTH: f32 = 1.0;
 
-pub const INVENTORY_SLOTS: usize = 5;
-
-/// A connected person. Stable across deaths, unlike their entity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct PlayerId(pub u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct EntityId(pub u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Item {
-    Wrench,
-    Gun,
-    Scanner,
-    Medkit,
-    Flare,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Crew {
-    pub inventory: [Option<Item>; INVENTORY_SLOTS],
-    pub selected: Option<usize>,
-    /// First tick at which the gun can fire again.
-    pub gun_ready_at: u64,
-}
-
-impl Crew {
-    pub fn held(&self) -> Option<Item> {
-        self.selected.and_then(|slot| self.inventory[slot])
-    }
-}
-
-/// Walks back and forth between two places, wherever they are on the ship.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Npc {
-    pub patrol: [NavPoint; 2],
-    pub target: usize,
-    /// Corners left on the way to the target. Empty before setting off.
-    pub path: Vec<NavPoint>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum EntityKind {
-    Crew(Crew),
-    Npc(Npc),
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Entity {
-    pub pos: Vec2,
-    /// Index into `ShipLayout::decks`.
-    pub deck: usize,
-    /// Angle from +X.
-    pub facing: f32,
-    pub radius: f32,
-    pub health: f32,
-    pub max_health: f32,
-    pub kind: EntityKind,
-}
-
-impl Entity {
-    pub fn place(&self) -> NavPoint {
-        NavPoint { deck: self.deck, pos: self.pos }
-    }
-
-    fn move_to(&mut self, place: NavPoint) {
-        (self.deck, self.pos) = (place.deck, place.pos);
-    }
-
-    /// The dead stay in the world as corpses.
-    pub fn alive(&self) -> bool {
-        self.health > 0.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SlotChange {
-    Select(usize),
-    Deselect,
-}
-
-/// Everything a player can ask for in one tick. This is what clients will send.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PlayerInput {
-    /// Walking direction, or ship controls while piloting.
-    pub movement: Vec2,
-    pub aim: f32,
-    pub fire: bool,
-    /// True only on the tick the key was pressed.
-    pub interact: bool,
-    /// Picks an item, or the mode of the station being used.
-    pub slot: Option<SlotChange>,
-    /// Walk through walls. For debugging: a server should ignore this.
-    pub noclip: bool,
-    /// Go to another biome. For debugging, like `noclip`.
-    pub biome: Option<Biome>,
-}
-
-/// Things that happened during a step, for the client to show.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Event {
-    Shot {
-        deck: usize,
-        from: Vec2,
-        to: Vec2,
-        hit: Option<EntityId>,
-    },
-    /// The ship hit something. `pos` is on the hull, ship-local, and `severity` is 0..1.
-    Impact {
-        pos: Vec2,
-        severity: f32,
-    },
-}
-
+/// The whole state of the game.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct World {
     pub tick: u64,
     pub seed: u64,
-    pub ship: Ship,
-    pub layout: ShipLayout,
-    /// Where crew can walk. Made from the layout.
-    pub nav: NavMesh,
-    pub entities: BTreeMap<EntityId, Entity>,
-    pub players: BTreeMap<PlayerId, EntityId>,
-    /// Who is using each station.
-    pub operators: BTreeMap<StationKind, EntityId>,
-    pub radar: Radar,
     pub biome: Biome,
-    /// Those of the biome.
-    pub columns: Vec<Column>,
-    pub debris: Vec<Debris>,
-    next_entity: u32,
+    /// Where players start.
+    pub spawn: Place,
+    pub players: BTreeMap<PlayerId, Entity>,
+    pub entities: Entities,
+}
+
+/// Something in reach that can be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Usable {
+    Station(StationKind),
+    Hatch,
 }
 
 impl World {
     pub fn demo(seed: u64) -> Self {
-        let layout = ShipLayout::demo();
+        let mut entities = Entities::default();
+        let ship = spawn_ship(&mut entities, Layout::demo(), Frame::default());
+        for piece in debris::field(seed) {
+            let entity = entities.spawn();
+            entities.insert(entity, piece);
+        }
         let mut world = Self {
             tick: 0,
             seed,
-            ship: Ship::default(),
-            nav: layout.nav_mesh(),
-            layout,
-            entities: BTreeMap::new(),
-            players: BTreeMap::new(),
-            operators: BTreeMap::new(),
-            radar: Radar::default(),
             biome: Biome::default(),
-            columns: Biome::default().columns(),
-            debris: debris::field(seed),
-            next_entity: 0,
+            spawn: Place { on: ship, deck: 0, pos: vec2(0.0, 6.5) },
+            players: BTreeMap::new(),
+            entities,
         };
+        world.add_scenery();
         let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)].map(|pos| NavPoint { deck: 0, pos });
-        world.spawn(Entity {
-            pos: patrol[0].pos,
-            deck: patrol[0].deck,
-            facing: 0.0,
-            radius: 0.4,
-            health: 100.0,
-            max_health: 100.0,
-            kind: EntityKind::Npc(Npc { patrol, target: 1, path: Vec::new() }),
-        });
+        let npc = world.entities.spawn();
+        world.entities.insert(npc, world.spawn.at(patrol[0]));
+        world.entities.insert(npc, Body { radius: 0.4, facing: 0.0 });
+        world.entities.insert(npc, Health::full(100.0));
+        world.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new() });
         world
     }
 
-    fn spawn(&mut self, entity: Entity) -> EntityId {
-        let id = EntityId(self.next_entity);
-        self.next_entity += 1;
-        self.entities.insert(id, entity);
-        id
+    /// Another ship, with nobody aboard.
+    pub fn add_ship(&mut self, layout: Layout, frame: Frame) -> Entity {
+        spawn_ship(&mut self.entities, layout, frame)
     }
 
-    pub fn add_player(&mut self, player: PlayerId) -> EntityId {
+    /// The obstacles and surfaces of the biome.
+    fn add_scenery(&mut self) {
+        for column in self.biome.columns() {
+            let entity = self.entities.spawn();
+            self.entities.insert(entity, column);
+        }
+        let landing = self.entities.spawn();
+        self.entities.insert(landing, self.biome.landing());
+        self.entities.insert(landing, Structure::new(Layout::landing()));
+    }
+
+    /// Replaces the surroundings of the ships.
+    pub fn change_biome(&mut self, biome: Biome) {
+        let old: Vec<Entity> = self.entities.columns.entities().chain(self.surfaces()).collect();
+        self.biome = biome;
+        self.add_scenery();
+        for entity in old {
+            self.entities.despawn(entity);
+        }
+        self.entities.radars.values_mut().for_each(Radar::forget_echoes);
+        // Whoever was standing on something that is gone.
+        let Self { entities, spawn, .. } = self;
+        for (_, place) in &mut entities.places {
+            if !entities.structures.has(place.on) {
+                *place = *spawn;
+            }
+        }
+    }
+
+    /// Everything with a structure that isn't a ship.
+    pub fn surfaces(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.entities.structures.entities().filter(|entity| !self.entities.ships.has(*entity))
+    }
+
+    pub fn player(&self, player: PlayerId) -> Option<Entity> {
+        self.players.get(&player).copied()
+    }
+
+    /// Height of the floor someone stands on, in the world.
+    pub fn floor_z(&self, place: Place) -> f32 {
+        let height = self.entities.structures[place.on].nav.height(place.point());
+        self.entities.frames[place.on].pos.z + height
+    }
+
+    /// Feet, in the world.
+    pub fn position(&self, place: Place) -> Vec3 {
+        let height = self.entities.structures[place.on].nav.height(place.point());
+        self.entities.frames[place.on].to_world(place.pos.extend(height))
+    }
+
+    /// Height of a deck, in the world.
+    fn level_z(&self, on: Entity, deck: usize) -> f32 {
+        self.entities.frames[on].pos.z + Layout::deck_z(deck)
+    }
+
+    pub fn same_level(&self, a: Place, b: Place) -> bool {
+        (self.level_z(a.on, a.deck) - self.level_z(b.on, b.deck)).abs() < SAME_LEVEL
+    }
+
+    /// The hatches of a structure that can be walked through.
+    pub fn gates(&self, on: Entity) -> Gates {
+        let mut gates = Gates::CLOSED;
+        for (_, (door, place)) in (&self.entities.doors, &self.entities.places).join() {
+            if place.on == on && door.lets_through() {
+                gates.open(door.gate);
+            }
+        }
+        gates
+    }
+
+    /// Where someone gets to by walking. Where the floor ends, they step over to another one if
+    /// there is one, for example from a ramp onto a surface. From then on they move with that one.
+    pub fn walk(&self, from: Place, step: Vec2) -> Place {
+        let structure = &self.entities.structures[from.on];
+        let to = from.at(structure.nav.walk(from.point(), step, self.gates(from.on)));
+        let goal = from.pos + step;
+        if to.pos.distance(goal) < 1e-3 {
+            return to;
+        }
+        let height = structure.nav.height(to.point());
+        let goal = self.entities.frames[from.on].to_world(goal.extend(height));
+        (&self.entities.frames, &self.entities.structures)
+            .join()
+            .filter(|(on, _)| *on != from.on)
+            .find_map(|(on, (frame, structure))| {
+                let point =
+                    structure.nav.floor_at(frame.to_local(goal), STEP_HEIGHT, self.gates(on))?;
+                Some(Place { on, deck: point.deck, pos: point.pos })
+            })
+            .unwrap_or(to)
+    }
+
+    /// The walls around a place that can stop sight or shots, on everything at the same height.
+    /// Positions are relative to `base`.
+    pub fn level(&self, place: Place, base: &Frame) -> Level {
+        let mut pieces = Vec::new();
+        for (on, (frame, structure)) in (&self.entities.frames, &self.entities.structures).join() {
+            for (index, deck) in structure.layout.decks.iter().enumerate() {
+                let here = Place { on, deck: index, pos: Vec2::ZERO };
+                if self.same_level(here, place) {
+                    let mut blocks = deck.blocks.clone();
+                    blocks.extend(self.closed_doors(on, index));
+                    pieces.push((frame.seen_from(base), blocks));
+                }
+            }
+        }
+        Level { pieces }
+    }
+
+    /// Like `level`, but only the walls of one deck, in its own frame.
+    pub fn deck_level(&self, on: Entity, deck: usize) -> Level {
+        let mut blocks = self.entities.structures[on].layout.decks[deck].blocks.clone();
+        blocks.extend(self.closed_doors(on, deck));
+        Level { pieces: vec![(Frame::default(), blocks)] }
+    }
+
+    fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Block> + '_ {
+        (&self.entities.doors, &self.entities.places)
+            .join()
+            .filter(move |(_, (door, place))| {
+                place.on == on && place.deck == deck && door.blocks_sight()
+            })
+            .map(|(_, (door, _))| Block { rect: door.hatch.rect, kind: BlockKind::Hatch })
+    }
+
+    /// Distance between two places on the same level, even if they are on different things.
+    pub(crate) fn distance(&self, a: Place, b: Place) -> Option<f32> {
+        let frames = &self.entities.frames;
+        let at = |p: Place| frames[p.on].to_world(p.pos.extend(0.0)).truncate();
+        self.same_level(a, b).then(|| at(a).distance(at(b)))
+    }
+
+    /// What this person would use if they interacted now.
+    pub fn in_reach(&self, person: Entity) -> Option<(Entity, Usable)> {
+        let here = *self.entities.places.get(person)?;
+        let stations = (&self.entities.stations, &self.entities.places)
+            .join()
+            .map(|(e, (station, place))| (e, place, Usable::Station(station.kind), INTERACT_RANGE));
+        let doors = (&self.entities.doors, &self.entities.places)
+            .join()
+            .map(|(e, (_, place))| (e, place, Usable::Hatch, HATCH_RANGE));
+        stations
+            .chain(doors)
+            .filter_map(|(e, place, usable, range)| {
+                let distance = self.distance(here, *place).filter(|d| *d <= range)?;
+                Some((distance, e, usable))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, e, usable)| (e, usable))
+    }
+
+    /// The station this person is using, if any.
+    pub fn station_used_by(&self, person: Entity) -> Option<(Entity, StationKind)> {
+        let mut stations = self.entities.stations.iter();
+        stations.find(|(_, s)| s.user == Some(person)).map(|(e, station)| (e, station.kind))
+    }
+
+    /// Is someone in the way of a hatch closing?
+    pub fn is_blocked(&self, hatch: Entity) -> bool {
+        let (Some(door), Some(at)) =
+            (self.entities.doors.get(hatch), self.entities.places.get(hatch))
+        else {
+            return false;
+        };
+        let passage = door.hatch.passage();
+        (&self.entities.bodies, &self.entities.places).join().any(|(_, (_, place))| {
+            place.on == at.on && place.deck == at.deck && passage.contains(place.pos)
+        })
+    }
+
+    pub(crate) fn surroundings(&self) -> Surroundings {
+        let mut surroundings = Surroundings {
+            columns: self.entities.columns.values().copied().collect(),
+            wall: self.biome.wall(),
+            ..Default::default()
+        };
+        for on in self.surfaces() {
+            let layout = &self.entities.structures[on].layout;
+            let frame = self.entities.frames[on];
+            let top = frame.pos.z;
+            surroundings.slabs.push(Slab {
+                frame,
+                rect: layout.hull,
+                bottom: top - SURFACE_DEPTH,
+                top,
+            });
+            for (index, deck) in layout.decks.iter().enumerate() {
+                let bottom = top + Layout::deck_z(index);
+                surroundings.details.extend(deck.blocks.iter().map(|block| Slab {
+                    frame,
+                    rect: block.rect,
+                    bottom,
+                    top: bottom + block.kind.height(),
+                }));
+            }
+        }
+        surroundings
+    }
+}
+
+fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
+    let ship = entities.spawn();
+    let mut gates = 0..;
+    for (deck, floor) in layout.decks.iter().enumerate() {
+        for spot in &floor.stations {
+            let station = entities.spawn();
+            entities.insert(station, Place { on: ship, deck, pos: spot.pos });
+            entities.insert(station, Station { kind: spot.kind, user: None });
+        }
+        for (hatch, gate) in floor.hatches.iter().zip(gates.by_ref()) {
+            let door = entities.spawn();
+            entities.insert(door, Place { on: ship, deck, pos: hatch.rect.center() });
+            entities.insert(door, Door { hatch: *hatch, gate, opening: false, open: 0.0 });
+        }
+    }
+    entities.insert(ship, frame);
+    entities.insert(ship, Structure::new(layout));
+    entities.insert(ship, Ship::default());
+    entities.insert(ship, Radar::default());
+    ship
+}
+
+/// Walls at one height. See `World::level`.
+pub struct Level {
+    pieces: Vec<(Frame, Vec<Block>)>,
+}
+
+impl Level {
+    /// Distance to the first block matching `stops`, or `max`.
+    pub fn raycast(
+        &self,
+        origin: Vec2,
+        dir: Vec2,
+        max: f32,
+        stops: impl Fn(BlockKind) -> bool,
+    ) -> f32 {
+        self.pieces.iter().fold(max, |max, (frame, blocks)| {
+            let origin = frame.to_local(origin.extend(0.0)).truncate();
+            raycast(blocks, origin, frame.turn_to_local(dir), max, &stops)
+        })
+    }
+}
+
+/// How the world changed between two ticks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldPatch {
+    tick: u64,
+    biome: Biome,
+    spawn: Place,
+    players: BTreeMap<PlayerId, Entity>,
+    entities: EntitiesPatch,
+}
+
+impl Simulation for World {
+    type Input = PlayerInput;
+    type Event = Event;
+    type Patch = WorldPatch;
+
+    const PROTOCOL: u32 = 1;
+    const TICK_RATE: u32 = TICK_RATE;
+
+    fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
+        systems::run(self, inputs)
+    }
+
+    fn join(&mut self, player: PlayerId) {
         use Item::*;
-        let id = self.spawn(Entity {
-            pos: vec2(0.0, 6.5),
-            deck: 0,
-            facing: std::f32::consts::FRAC_PI_2,
-            radius: 0.35,
-            health: 100.0,
-            max_health: 100.0,
-            kind: EntityKind::Crew(Crew {
+        // Beside each other, so that everyone can be seen.
+        let side = [0.0, -1.0, 1.0, -2.0, 2.0][self.players.len() % 5];
+        let mut place = self.spawn;
+        place.pos.x += side;
+        let place = place.at(self.entities.structures[place.on].nav.nearest(place.point()));
+        let person = self.entities.spawn();
+        self.entities.insert(person, place);
+        self.entities.insert(person, Body { radius: 0.35, facing: std::f32::consts::FRAC_PI_2 });
+        self.entities.insert(person, Health::full(100.0));
+        self.entities.insert(
+            person,
+            Crew {
+                player,
                 inventory: [Wrench, Gun, Scanner, Medkit, Flare].map(Some),
                 selected: None,
                 gun_ready_at: 0,
-            }),
-        });
-        self.players.insert(player, id);
-        id
+            },
+        );
+        self.players.insert(player, person);
     }
 
-    /// The station this entity would use if it interacted now.
-    pub fn station_in_reach(&self, id: EntityId) -> Option<StationKind> {
-        let Entity { pos, deck, .. } = *self.entities.get(&id)?;
-        self.layout.decks[deck]
-            .stations
-            .iter()
-            .filter(|s| s.pos.distance(pos) <= INTERACT_RANGE)
-            .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)))
-            .map(|s| s.kind)
-    }
-
-    /// The station this entity is using, if any.
-    pub fn station_used_by(&self, id: EntityId) -> Option<StationKind> {
-        self.operators.iter().find(|(_, user)| **user == id).map(|(kind, _)| *kind)
-    }
-
-    /// Advances the world by one tick. Players without an input stand still.
-    pub fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
-        let mut events = Vec::new();
-        let mut helm = Vec2::ZERO;
-        self.operators.retain(|_, id| self.entities[id].alive());
-
-        for (player, id) in self.players.clone() {
-            if let Some(input) = inputs.get(&player)
-                && self.entities[&id].alive()
-            {
-                self.step_player(id, &sanitise(*input), &mut helm, &mut events);
-            }
-        }
-        for entity in self.entities.values_mut().filter(|e| e.alive()) {
-            step_npc(entity, &self.nav);
-        }
-        self.ship.step(helm);
-        for column in &self.columns {
-            if let Some((pos, severity)) = self.ship.collide(self.layout.hull, column) {
-                events.push(Event::Impact { pos, severity });
-            }
-        }
-        if let Some(wall) = self.biome.wall()
-            && let Some((pos, severity)) = self.ship.collide_wall(self.layout.hull, wall)
-        {
-            events.push(Event::Impact { pos, severity });
-        }
-        for debris in &mut self.debris {
-            debris.step(self.ship.pos.truncate(), &self.columns, self.biome.wall());
-            if let Some((pos, severity)) = self.ship.hit_debris(self.layout.hull, debris) {
-                events.push(Event::Impact { pos, severity });
-            }
-        }
-        self.radar.step(self.tick, &self.ship, &self.columns, self.biome.wall(), &self.debris);
-        self.tick += 1;
-        events
-    }
-
-    fn step_player(
-        &mut self,
-        id: EntityId,
-        input: &PlayerInput,
-        helm: &mut Vec2,
-        events: &mut Vec<Event>,
-    ) {
-        if let Some(biome) = input.biome {
-            self.biome = biome;
-            self.columns = biome.columns();
-            self.radar.forget_echoes();
-        }
-        if input.interact {
-            if let Some(station) = self.station_used_by(id) {
-                self.operators.remove(&station);
-            } else if let Some(station) = self.station_in_reach(id) {
-                self.operators.entry(station).or_insert(id);
-            }
-        }
-        let station = self.station_used_by(id);
-
-        let entity = self.entities.get_mut(&id).expect("player has an entity");
-        entity.facing = input.aim;
-        if let Some(station) = station {
-            let mode = match input.slot {
-                Some(SlotChange::Select(slot)) => Some(slot),
-                _ => None,
-            };
-            match station {
-                StationKind::Helm => {
-                    *helm = input.movement.clamp(Vec2::NEG_ONE, Vec2::ONE);
-                    match mode {
-                        Some(0) => self.ship.mode = FlightMode::Fine,
-                        Some(1) => self.ship.mode = FlightMode::Cruise,
-                        _ => {}
-                    }
-                }
-                StationKind::Radar => {
-                    self.radar.aim = input.aim;
-                    match mode {
-                        Some(0) => self.radar.mode = RadarMode::Auto,
-                        Some(1) => self.radar.mode = RadarMode::Manual,
-                        Some(2) => self.radar.mode = RadarMode::Off,
-                        _ => {}
-                    }
-                }
-            }
-            return; // hands are busy
-        }
-        let walk = input.movement.clamp_length_max(1.0) * WALK_SPEED * DT;
-        if input.noclip {
-            let walk = walk * NOCLIP_SPEEDUP;
-            let target = entity.pos + walk;
-            // Stairs still work.
-            let walked = self.nav.walk(entity.place(), walk);
-            if walked.pos.distance(target) < 1e-3 {
-                entity.deck = walked.deck;
-            }
-            entity.pos = target;
-        } else {
-            entity.move_to(self.nav.walk(entity.place(), walk));
-        }
-
-        let (deck, origin) = (entity.deck, entity.pos);
-        let EntityKind::Crew(crew) = &mut entity.kind else { return };
-        match input.slot {
-            Some(SlotChange::Select(slot)) if slot < INVENTORY_SLOTS => crew.selected = Some(slot),
-            Some(SlotChange::Deselect) => crew.selected = None,
-            _ => {}
-        }
-        let can_fire = crew.held() == Some(Item::Gun) && self.tick >= crew.gun_ready_at;
-        if input.fire && can_fire {
-            crew.gun_ready_at = self.tick + GUN_COOLDOWN_TICKS;
-            events.push(self.shoot(id, deck, origin, Vec2::from_angle(input.aim)));
+    fn leave(&mut self, player: PlayerId) {
+        let Some(person) = self.players.remove(&player) else { return };
+        self.entities.despawn(person);
+        for station in self.entities.stations.values_mut() {
+            station.user.take_if(|user| *user == person);
         }
     }
 
-    fn shoot(&mut self, shooter: EntityId, deck: usize, from: Vec2, dir: Vec2) -> Event {
-        let wall =
-            self.layout.decks[deck].raycast(from, dir, GUN_RANGE, |kind| kind.blocks_shots());
-        let target = self
-            .entities
-            .iter_mut()
-            .filter(|(id, e)| **id != shooter && e.deck == deck && e.alive())
-            .filter_map(|(id, e)| Some((ray_circle(from, dir, e.pos, e.radius)?, *id, e)))
-            .filter(|(dist, ..)| *dist < wall)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        let (dist, hit) = match target {
-            Some((dist, id, entity)) => {
-                entity.health = (entity.health - GUN_DAMAGE).max(0.0);
-                (dist, Some(id))
+    fn diff(&self, old: &Self) -> WorldPatch {
+        WorldPatch {
+            tick: self.tick,
+            biome: self.biome,
+            spawn: self.spawn,
+            players: self.players.clone(),
+            entities: self.entities.diff(&old.entities),
+        }
+    }
+
+    fn apply(&mut self, patch: WorldPatch) {
+        self.tick = patch.tick;
+        self.biome = patch.biome;
+        self.spawn = patch.spawn;
+        self.players = patch.players;
+        self.entities.apply(patch.entities);
+    }
+
+    fn caused_by(&self, event: &Event) -> Option<PlayerId> {
+        match event {
+            Event::Shot { shooter, .. } => {
+                self.entities.crews.get(*shooter).map(|crew| crew.player)
             }
-            None => (wall, None),
-        };
-        Event::Shot { deck, from, to: from + dir * dist, hit }
+            Event::Impact { .. } => None,
+        }
+    }
+
+    fn held(input: &PlayerInput) -> PlayerInput {
+        PlayerInput { interact: false, slot: None, biome: None, ..*input }
+    }
+
+    fn merge(older: &PlayerInput, newer: &PlayerInput) -> PlayerInput {
+        PlayerInput {
+            fire: older.fire || newer.fire,
+            // Pressing it twice cancels out.
+            interact: older.interact != newer.interact,
+            slot: newer.slot.or(older.slot),
+            biome: newer.biome.or(older.biome),
+            ..*newer
+        }
+    }
+
+    fn restrict(input: &mut PlayerInput) {
+        input.noclip = false;
+        input.biome = None;
     }
 }
 
-/// Inputs will come from other machines, so don't trust their ranges.
-fn sanitise(mut input: PlayerInput) -> PlayerInput {
-    if !input.movement.is_finite() {
-        input.movement = Vec2::ZERO;
+impl SlotChange {
+    pub(crate) fn number(self) -> Option<usize> {
+        match self {
+            Self::Select(slot) => Some(slot),
+            Self::Deselect => None,
+        }
     }
-    if !input.aim.is_finite() {
-        input.aim = 0.0;
-    }
-    input
-}
-
-fn step_npc(entity: &mut Entity, nav: &NavMesh) {
-    let here = entity.place();
-    let EntityKind::Npc(npc) = &mut entity.kind else { return };
-    if npc.path.is_empty() {
-        npc.path = nav.path(here, npc.patrol[npc.target]).unwrap_or_default();
-    }
-    let Some(corner) = npc.path.first().copied() else { return };
-    let to_corner = corner.pos - here.pos;
-    let stride = NPC_SPEED * DT;
-    if to_corner.length() > stride {
-        entity.facing = to_corner.to_angle();
-        entity.move_to(nav.walk(here, to_corner.normalize() * stride));
-        return;
-    }
-    npc.path.remove(0);
-    if npc.path.is_empty() {
-        npc.target = 1 - npc.target;
-    }
-    entity.move_to(corner);
 }

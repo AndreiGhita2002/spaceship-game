@@ -1,0 +1,144 @@
+//! Plays over real sockets on this computer.
+
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+
+use engine::net::{Client, Connection, Listener, Server, Socket, Status, memory_pair};
+use glam::vec2;
+use sim::{Biome, DT, Entity, PlayerInput, SlotChange, World};
+
+/// Starts a server that ends with the test program, and returns its address.
+fn serve() -> String {
+    let listener = Listener::new("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}", listener.address());
+    thread::spawn(move || Server::new(World::demo(7)).run(listener));
+    address
+}
+
+fn join(address: &str) -> Client<World> {
+    let mut client = Client::new(Socket::connect(address).unwrap());
+    let start = Instant::now();
+    while *client.status() == Status::Joining && start.elapsed() < Duration::from_secs(5) {
+        client.receive();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*client.status(), Status::Playing);
+    client
+}
+
+/// Everyone plays in real time.
+fn play(clients: &mut [(&mut Client<World>, PlayerInput)], seconds: f32) {
+    let mut next = Instant::now();
+    for _ in 0..(seconds / DT) as u32 {
+        for (client, input) in clients.iter_mut() {
+            client.receive();
+            client.send(*input);
+        }
+        next += Duration::from_secs_f32(DT);
+        thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+}
+
+fn entity(client: &Client<World>) -> Entity {
+    client.now().unwrap().player(client.me().unwrap()).unwrap()
+}
+
+#[test]
+fn two_players_on_one_ship_see_each_other_move() {
+    let address = serve();
+    let (mut a, mut b) = (join(&address), join(&address));
+    let still = PlayerInput::default();
+    play(&mut [(&mut a, still), (&mut b, still)], 0.3);
+    let (me_a, me_b) = (entity(&a), entity(&b));
+    assert_ne!(me_a, me_b);
+
+    let place = |client: &Client<World>, who| client.now().unwrap().entities.places[who];
+    let start = place(&b, me_a);
+    assert_eq!(start.on, place(&b, me_b).on, "both are on the same ship");
+    let walking = PlayerInput { movement: vec2(-1.0, 0.0), aim: 1.0, ..still };
+    play(&mut [(&mut a, walking), (&mut b, still)], 0.5);
+    let walked = place(&a, me_a).pos.distance(start.pos);
+    assert!((1.0..2.5).contains(&walked), "{walked}");
+    play(&mut [(&mut a, still), (&mut b, still)], 0.5);
+    let apart = place(&b, me_a).pos.distance(place(&a, me_a).pos);
+    assert!(apart < 0.01, "both agree on where: {apart}");
+
+    // Items, too.
+    let gun = PlayerInput { slot: Some(SlotChange::Select(1)), ..still };
+    a.send(gun);
+    play(&mut [(&mut a, still), (&mut b, still)], 0.3);
+    assert_eq!(b.now().unwrap().entities.crews[me_a].selected, Some(1));
+
+    drop(a);
+    play(&mut [(&mut b, still)], 0.3);
+    assert!(!b.now().unwrap().entities.places.has(me_a), "they left");
+}
+
+#[test]
+fn strangers_cannot_cheat() {
+    let address = serve();
+    let mut client = join(&address);
+    let cheat = PlayerInput {
+        movement: vec2(0.0, 1.0),
+        noclip: true,
+        biome: Some(Biome::Space),
+        ..Default::default()
+    };
+    play(&mut [(&mut client, cheat)], 1.5);
+    let world = client.now().unwrap();
+    assert_eq!(world.biome, Biome::Towers);
+    let place = world.entities.places[entity(&client)];
+    assert!(world.entities.structures[place.on].layout.hull.contains(place.pos));
+}
+
+#[test]
+fn garbage_gets_you_thrown_out_without_hurting_others() {
+    let address = serve();
+    let mut fine = join(&address);
+    let mut rude = Socket::connect(&address).unwrap();
+    rude.send(vec![0xff; 300]);
+    let mut huge = Socket::connect(&address).unwrap();
+    huge.send(vec![0; 1 << 20]);
+    play(&mut [(&mut fine, PlayerInput::default())], 0.5);
+    for socket in [&mut rude, &mut huge] {
+        while socket.receive().is_some() {}
+        assert!(!socket.is_open());
+    }
+    assert_eq!(*fine.status(), Status::Playing);
+}
+
+#[test]
+fn someone_who_goes_silent_stops_walking() {
+    let address = serve();
+    let (mut a, mut b) = (join(&address), join(&address));
+    let walking = PlayerInput { movement: vec2(-0.3, 0.0), ..Default::default() };
+    let still = PlayerInput::default();
+    play(&mut [(&mut a, walking), (&mut b, still)], 0.2);
+    // Still connected, but silent.
+    play(&mut [(&mut b, still)], 0.8);
+    let who = entity(&a);
+    let before = b.now().unwrap().entities.places[who];
+    play(&mut [(&mut b, still)], 0.3);
+    assert_eq!(b.now().unwrap().entities.places[who], before);
+}
+
+#[test]
+fn prediction_is_exact_when_nobody_interferes() {
+    let mut server = Server::new(World::demo(7));
+    let (ours, theirs) = memory_pair();
+    server.add_local(theirs);
+    let mut client = Client::<World>::new(ours);
+    server.tick();
+    client.receive();
+    for tick in 0..300 {
+        let movement = vec2((tick as f32 * 0.1).sin(), -0.6);
+        client.send(PlayerInput { movement, ..Default::default() });
+        server.tick();
+        let predicted = client.now().unwrap().clone();
+        client.receive();
+        assert!(predicted == *client.now().unwrap(), "mispredicted tick {tick}");
+        assert!(predicted == server.state);
+    }
+}

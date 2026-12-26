@@ -6,7 +6,7 @@ use glam::Vec2;
 use winit::window::Window;
 
 use crate::{
-    game::Frame,
+    game::Picture,
     renderer::{Renderer, UiFrame},
 };
 
@@ -66,7 +66,7 @@ impl Gpu {
         self.renderer.resize([self.config.width, self.config.height]);
     }
 
-    pub fn render(&mut self, frame: &Frame, ui: &mut UiFrame) {
+    pub fn render(&mut self, frame: &Picture, ui: &mut UiFrame) {
         let output = self.acquire();
         let view = output.as_ref().map(|o| o.texture.create_view(&Default::default()));
         self.renderer.render(view.as_ref(), frame, ui);

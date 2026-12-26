@@ -9,11 +9,11 @@ use sim::Biome;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    game::Frame,
+    game::Picture,
     hud::Unseen,
     mesh::{self, Vertex},
     noise,
-    scene::{self, Instance, Light, MAX_LIGHTS, VIEW_DISTANCE},
+    scene::{self, Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
     vision,
 };
 
@@ -26,7 +26,7 @@ const DUST_HEIGHT: u32 = 400;
 
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3, 6 => Float32x2];
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3, 6 => Float32x3];
 
 /// Matches `Globals` in `common.wgsl`.
 #[repr(C)]
@@ -38,12 +38,26 @@ struct Globals {
     viewer: Vec4,
     params: Vec4,
     hull: Vec4,
-    ship: Vec4,
+    hull_place: Vec4,
+    base: Vec4,
     output: Vec4,
     outside: Vec4,
     unseen: Vec4,
     lamps: [GpuLight; MAX_LIGHTS],
     ceiling_lights: [GpuLight; MAX_LIGHTS],
+    frames: [GpuFrame; MAX_FRAMES],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct GpuFrame {
+    pos: Vec4,
+    turn: Vec4,
+}
+
+/// Position, and cosine and sine of the heading.
+fn gpu_place(frame: &sim::Frame) -> Vec4 {
+    vec4(frame.pos.x, frame.pos.y, frame.heading.cos(), frame.heading.sin())
 }
 
 /// Lights with no range are unused.
@@ -59,7 +73,7 @@ fn gpu_lights(lights: &[Light]) -> [GpuLight; MAX_LIGHTS] {
     for (slot, light) in all.iter_mut().zip(lights) {
         slot.pos_range = light.pos.extend(light.range);
         // Like all colours, these are written as they look on screen.
-        slot.color = light.color.max(Vec3::ZERO).powf(2.2).extend(0.0);
+        slot.color = light.color.max(Vec3::ZERO).powf(2.2).extend(light.turn);
     }
     all
 }
@@ -549,7 +563,7 @@ impl Renderer {
     }
 
     /// `view` is `None` when there is nothing to draw on this frame.
-    pub fn render(&mut self, view: Option<&wgpu::TextureView>, frame: &Frame, ui: &mut UiFrame) {
+    pub fn render(&mut self, view: Option<&wgpu::TextureView>, frame: &Picture, ui: &mut UiFrame) {
         // Texture changes only arrive once, so apply them even if this frame can't be drawn.
         for (id, images) in ui.textures.set.drain() {
             for image in &images {
@@ -564,7 +578,7 @@ impl Renderer {
         }
     }
 
-    fn draw(&mut self, view: &wgpu::TextureView, frame: &Frame, ui: &UiFrame) {
+    fn draw(&mut self, view: &wgpu::TextureView, frame: &Picture, ui: &UiFrame) {
         self.upload(frame);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let targets = &self.targets;
@@ -627,7 +641,7 @@ impl Renderer {
         self.egui.render(&mut pass.forget_lifetime(), &ui.primitives, &screen);
     }
 
-    fn upload(&mut self, frame: &Frame) {
+    fn upload(&mut self, frame: &Picture) {
         let encode_srgb = if self.format.is_srgb() { 0.0 } else { 1.0 };
         let globals = Globals {
             view_proj: frame.camera.view_proj,
@@ -642,12 +656,8 @@ impl Renderer {
                 VIEW_DISTANCE,
             ),
             hull: vec4(frame.hull.min.x, frame.hull.min.y, frame.hull.max.x, frame.hull.max.y),
-            ship: vec4(
-                frame.ship_pos.x,
-                frame.ship_pos.y,
-                frame.heading.cos(),
-                frame.heading.sin(),
-            ),
+            hull_place: gpu_place(&frame.hull_place),
+            base: gpu_place(&frame.base),
             output: vec4(
                 encode_srgb,
                 self.size[0] as f32,
@@ -674,6 +684,14 @@ impl Renderer {
             },
             lamps: gpu_lights(&frame.scene.lamps),
             ceiling_lights: gpu_lights(&frame.scene.ceiling_lights),
+            frames: {
+                let mut frames = [GpuFrame::default(); MAX_FRAMES];
+                for (slot, frame) in frames.iter_mut().zip(&frame.frames) {
+                    slot.pos = frame.pos.extend(0.0);
+                    slot.turn = Vec4::from_array(frame.rotation().to_array());
+                }
+                frames
+            },
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.queue.write_texture(

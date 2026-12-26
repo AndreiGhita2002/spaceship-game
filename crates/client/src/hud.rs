@@ -1,7 +1,7 @@
 //! Placeholder HUD, drawn with egui.
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
-use sim::{Biome, Crew, EntityId, EntityKind, FlightMode, Item, StationKind, World};
+use sim::{Biome, Crew, FlightMode, Item, StationKind, Usable};
 
 use crate::{game::Game, renderer::UiFrame, scene::held_item};
 
@@ -53,7 +53,7 @@ pub fn run(
     game: &Game,
     settings: &mut Settings,
 ) -> (UiFrame, egui::PlatformOutput) {
-    let output = ctx.run_ui(input, |ui| show(ui, game.world(), game.me(), settings));
+    let output = ctx.run_ui(input, |ui| show(ui, game, settings));
     let ui = UiFrame {
         primitives: ctx.tessellate(output.shapes, output.pixels_per_point),
         textures: output.textures_delta,
@@ -62,7 +62,8 @@ pub fn run(
     (ui, output.platform_output)
 }
 
-fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
+fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
+    let (world, me) = (game.world(), game.me());
     let ctx = ui.ctx().clone();
 
     egui::Window::new("Settings").anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0)).resizable(false).show(
@@ -78,13 +79,17 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
                     .integer()
                     .suffix("%"),
             );
-            egui::ComboBox::from_label("Biome")
-                .selected_text(format!("{:?}", settings.biome))
-                .show_ui(ui, |ui| {
-                    for biome in Biome::ALL {
-                        ui.selectable_value(&mut settings.biome, biome, format!("{biome:?}"));
-                    }
-                });
+            // Only whoever runs the server can change the world or cheat.
+            ui.add_enabled_ui(game.is_trusted(), |ui| {
+                egui::ComboBox::from_label("Biome")
+                    .selected_text(format!("{:?}", settings.biome))
+                    .show_ui(ui, |ui| {
+                        for biome in Biome::ALL {
+                            ui.selectable_value(&mut settings.biome, biome, format!("{biome:?}"));
+                        }
+                    });
+                ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
+            });
             egui::ComboBox::from_label("Unseen outside")
                 .selected_text(format!("{:?}", settings.unseen))
                 .show_ui(ui, |ui| {
@@ -93,20 +98,30 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
                     }
                 });
             ui.checkbox(&mut settings.all_around, "See all around");
-            ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
             ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
+            if world.players.len() > 1 {
+                ui.label(format!("{} players", world.players.len()));
+            }
         },
     );
 
     let using = world.station_used_by(me);
+    if let Some(message) = game.message() {
+        label(&ctx, "message", Align2::CENTER_TOP, vec2(0.0, 40.0), |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_black_alpha(200))
+                .inner_margin(10)
+                .show(ui, |ui| ui.label(RichText::new(message).size(20.0).strong()));
+        });
+    }
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
         // Readable in front of both dark and bright places.
         egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
-            Some(StationKind::Helm) => match world.ship.mode {
+            Some((station, StationKind::Helm)) => match world.entities.ships[world.entities.places[station].on].mode {
                 FlightMode::Fine => "W/S: thrust\nA/D: turn\n1: fine mode\n2: cruise mode",
                 FlightMode::Cruise => "W/S: throttle\nA/D: turn\n1: fine mode\n2: cruise mode",
             },
-            Some(StationKind::Radar) => {
+            Some((_, StationKind::Radar)) => {
                 "1: automatic\n2: manual, scans where you look\n3: off"
             }
             None => {
@@ -115,12 +130,20 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
         }));
     });
 
-    let prompt = match (using, world.station_in_reach(me)) {
-        (Some(StationKind::Helm), _) => Some("[E] Leave helm"),
-        (Some(StationKind::Radar), _) => Some("[E] Leave radar"),
-        (None, Some(kind)) if world.operators.contains_key(&kind) => Some("In use"),
-        (None, Some(StationKind::Helm)) => Some("[E] Pilot ship"),
-        (None, Some(StationKind::Radar)) => Some("[E] Control radar"),
+    let stations = &world.entities.stations;
+    let prompt = match (using, world.in_reach(me)) {
+        (Some((_, StationKind::Helm)), _) => Some("[E] Leave helm"),
+        (Some((_, StationKind::Radar)), _) => Some("[E] Leave radar"),
+        (None, Some((station, Usable::Station(kind)))) => Some(match kind {
+            _ if stations[station].user.is_some() => "In use",
+            StationKind::Helm => "[E] Pilot ship",
+            StationKind::Radar => "[E] Control radar",
+        }),
+        (None, Some((hatch, Usable::Hatch))) => Some(match world.entities.doors[hatch].opening {
+            true if world.is_blocked(hatch) => "Someone is in the way of the hatch",
+            true => "[E] Close hatch",
+            false => "[E] Open hatch",
+        }),
         (None, None) => None,
     };
     if let Some(prompt) = prompt {
@@ -129,7 +152,7 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
         });
     }
 
-    if let EntityKind::Crew(crew) = &world.entities[&me].kind {
+    if let Some(crew) = world.entities.crews.get(me) {
         label(&ctx, "inventory", Align2::CENTER_BOTTOM, vec2(0.0, -12.0), |ui| {
             inventory(ui, crew);
         });

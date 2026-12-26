@@ -12,15 +12,26 @@ pub enum BlockKind {
     Furniture,
     /// Around stairwells: blocks bodies only.
     Railing,
+    /// A closed hatch. Only `World::level` makes these, as hatches can open.
+    Hatch,
 }
 
 impl BlockKind {
     pub fn blocks_sight(self) -> bool {
-        self == Self::Wall
+        matches!(self, Self::Wall | Self::Hatch)
+    }
+
+    /// In metres, for things that look at it from the side, like the radar.
+    pub fn height(self) -> f32 {
+        match self {
+            Self::Wall | Self::Window | Self::Hatch => DECK_HEIGHT,
+            Self::Furniture => 0.6,
+            Self::Railing => 0.55,
+        }
     }
 
     pub fn blocks_shots(self) -> bool {
-        matches!(self, Self::Wall | Self::Window)
+        matches!(self, Self::Wall | Self::Window | Self::Hatch)
     }
 }
 
@@ -37,11 +48,40 @@ pub enum StationKind {
     Radar,
 }
 
-/// Something crew can use with the interact key.
+/// Where a station is. Who is using it is in the `Station` component.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Station {
+pub struct StationSpot {
     pub kind: StationKind,
     pub pos: Vec2,
+}
+
+/// A way out through the hull. It folds down to become a ramp. Whether it is open is in the `Door`
+/// component.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hatch {
+    /// The gap in the wall.
+    pub rect: Rect,
+    /// Unit vector along X or Y.
+    pub outwards: Vec2,
+}
+
+impl Hatch {
+    /// The part outside of the hull when it is open.
+    pub fn ramp(&self) -> Rect {
+        let half = self.rect.size() * 0.5;
+        let edge = self.rect.center() + self.outwards * half;
+        let side = self.outwards.perp().abs() * half;
+        Rect::new(edge - side, edge + side + self.outwards * RAMP_LENGTH)
+    }
+
+    /// Where the middle of a body can be while going through.
+    pub fn passage(&self) -> Rect {
+        let half = self.rect.size() * 0.5;
+        let side = self.outwards.perp().abs() * (half - AGENT_RADIUS);
+        let start = self.rect.center() - self.outwards * (half + AGENT_RADIUS);
+        let end = self.rect.center() + self.outwards * (half + RAMP_LENGTH);
+        Rect::new(start - side, end + side)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,13 +101,14 @@ pub struct Display {
     pub rect: Rect,
 }
 
-/// One floor of the ship.
+/// One floor.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
     pub blocks: Vec<Block>,
-    pub stations: Vec<Station>,
+    pub stations: Vec<StationSpot>,
+    pub hatches: Vec<Hatch>,
     pub displays: Vec<Display>,
-    /// Ceiling lights.
+    /// Ceiling lights, or lamp posts where there is no ceiling.
     pub lights: Vec<Vec2>,
 }
 
@@ -89,9 +130,11 @@ impl Stairs {
     }
 }
 
-/// The inside of the ship, in ship-local space (+Y is the bow).
+/// Something with floors to walk on: a ship (+Y is the bow), or a surface outside. In the space of
+/// its own `Frame`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ShipLayout {
+pub struct Layout {
+    /// The outline.
     pub hull: Rect,
     /// From the top down: deck 0 has its floor at z = 0.
     pub decks: Vec<Deck>,
@@ -103,6 +146,8 @@ pub const DECK_HEIGHT: f32 = 2.5;
 
 const WALL_THICKNESS: f32 = 0.3;
 const RAILING_THICKNESS: f32 = 0.1;
+/// How far an open hatch reaches out of the hull.
+const RAMP_LENGTH: f32 = 2.0;
 
 enum Gap {
     Door(f32, f32),
@@ -110,7 +155,7 @@ enum Gap {
 }
 use Gap::{Door, Window};
 
-impl ShipLayout {
+impl Layout {
     pub fn demo() -> Self {
         let mut ship = Self {
             hull: Rect::new(vec2(-6.0, -10.0), vec2(6.0, 10.0)),
@@ -120,6 +165,25 @@ impl ShipLayout {
         // Along the starboard side of the hall, going down towards the stern.
         ship.add_stairs(0, Rect::new(vec2(4.4, -3.2), vec2(5.85, 0.8)), Vec2::NEG_Y);
         ship
+    }
+
+    /// An open platform next to where the ship starts. Placeholder: a hut and some crates.
+    pub fn landing() -> Self {
+        let mut deck = Deck::default();
+        deck.wall_x(4.0, 3.0, 8.0, &[]);
+        deck.wall_x(10.0, 3.0, 8.0, &[Window(4.5, 6.5)]);
+        deck.wall_y(3.0, 4.0, 10.0, &[Door(6.0, 7.8)]);
+        deck.wall_y(8.0, 4.0, 10.0, &[]);
+        deck.furniture(vec2(-7.0, 5.0), vec2(-5.4, 6.6));
+        deck.furniture(vec2(-6.4, -9.0), vec2(-4.0, -7.0));
+        deck.furniture(vec2(1.0, -13.0), vec2(4.0, -11.6));
+        deck.furniture(vec2(5.6, 8.0), vec2(7.6, 9.4));
+        deck.lights.extend([vec2(-3.0, 9.0), vec2(0.0, -4.0)]);
+        Self {
+            hull: Rect::new(vec2(-9.5, -17.0), vec2(9.5, 17.0)),
+            decks: vec![deck],
+            stairs: Vec::new(),
+        }
     }
 
     /// Adds stairs down from `upper_deck`, with railings so they can only be entered at the ends.
@@ -154,14 +218,16 @@ impl ShipLayout {
     /// ship would make its polygons in another way.
     pub fn nav_mesh(&self) -> NavMesh {
         let mut polygons = Vec::new();
+        let mut gates = 0_u8..;
         for (index, deck) in self.decks.iter().enumerate() {
             let solid: Vec<Rect> = deck.blocks.iter().map(|b| b.rect.grow(AGENT_RADIUS)).collect();
-            let mut add = |area: Rect, solid: &[Rect], height: &dyn Fn(Vec2) -> f32| {
+            let mut add = |area: Rect, solid: &[Rect], gate, height: &dyn Fn(Vec2) -> f32| {
                 polygons.extend(free_space(area, solid).into_iter().map(|rect| {
                     let Rect { min, max } = rect;
                     let corners = [min, vec2(max.x, min.y), max, vec2(min.x, max.y)];
                     NavPolygon {
                         deck: index,
+                        gate,
                         corners: corners.map(|c| c.extend(height(c))).to_vec(),
                     }
                 }));
@@ -176,11 +242,16 @@ impl ShipLayout {
                 let half = stairs.rect.size() * 0.5;
                 let side = end.perp().abs() * half;
                 let area = Rect::new(middle - side, middle + side + end * half);
-                add(area, &solid, &|pos| {
+                add(area, &solid, None, &|pos| {
                     Self::deck_z(stairs.upper_deck) - stairs.progress(pos) * DECK_HEIGHT
                 });
             }
-            add(self.hull, &not_flat, &|_| Self::deck_z(index));
+            for hatch in &deck.hatches {
+                let gate = gates.next();
+                add(hatch.passage(), &solid, gate, &|_| Self::deck_z(index));
+                not_flat.push(hatch.passage());
+            }
+            add(self.hull.grow(-AGENT_RADIUS), &not_flat, None, &|_| Self::deck_z(index));
         }
         NavMesh::new(polygons)
     }
@@ -230,8 +301,8 @@ impl Deck {
     fn main() -> Self {
         let mut deck = Self::default();
         deck.stations.extend([
-            Station { kind: StationKind::Helm, pos: vec2(0.0, 7.2) },
-            Station { kind: StationKind::Radar, pos: vec2(3.8, 5.8) },
+            StationSpot { kind: StationKind::Helm, pos: vec2(0.0, 7.2) },
+            StationSpot { kind: StationKind::Radar, pos: vec2(3.8, 5.8) },
         ]);
         let display = |kind, a, b| Display { kind, rect: Rect::new(a, b) };
         deck.displays.extend([
@@ -279,7 +350,9 @@ impl Deck {
         deck.wall_x(10.0, -6.0, 6.0, &[]);
         deck.wall_x(-10.0, -6.0, 6.0, &[Window(-2.0, 2.0)]);
         deck.wall_y(-6.0, -10.0, 10.0, &[Window(-4.0, -1.0), Window(4.0, 7.0)]);
-        deck.wall_y(6.0, -10.0, 10.0, &[Window(4.0, 7.0)]);
+        deck.wall_y(6.0, -10.0, 10.0, &[Door(3.0, 5.6), Window(6.6, 8.6)]);
+        let hatch = Rect::new(vec2(5.85, 3.0), vec2(6.15, 5.6));
+        deck.hatches.push(Hatch { rect: hatch, outwards: Vec2::X });
         deck.wall_x(2.0, -6.0, 6.0, &[Door(1.0, 2.8)]);
         deck.wall_x(-5.5, -6.0, 6.0, &[Door(1.0, 2.8)]);
         deck.wall_y(-1.0, -5.5, 2.0, &[Door(-2.6, -0.8)]);
@@ -337,10 +410,21 @@ impl Deck {
         max: f32,
         stops: impl Fn(BlockKind) -> bool,
     ) -> f32 {
-        self.blocks
-            .iter()
-            .filter(|b| stops(b.kind))
-            .filter_map(|b| b.rect.raycast(origin, dir))
-            .fold(max, f32::min)
+        raycast(&self.blocks, origin, dir, max, stops)
     }
+}
+
+/// Distance to the first block matching `stops`, or `max`.
+pub(crate) fn raycast(
+    blocks: &[Block],
+    origin: Vec2,
+    dir: Vec2,
+    max: f32,
+    stops: impl Fn(BlockKind) -> bool,
+) -> f32 {
+    blocks
+        .iter()
+        .filter(|b| stops(b.kind))
+        .filter_map(|b| b.rect.raycast(origin, dir))
+        .fold(max, f32::min)
 }

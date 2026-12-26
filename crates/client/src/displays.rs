@@ -4,7 +4,9 @@
 use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3, vec2, vec3};
-use sim::{Blip, BlockKind, Display, DisplayKind, FlightMode, RadarMode, StationKind, World};
+use sim::{
+    Blip, BlockKind, Display, DisplayKind, Entity, FlightMode, Join, RadarMode, StationKind, World,
+};
 
 use crate::scene::{CAMERA_YAW, Instance, Layer, Scene, instance};
 
@@ -93,12 +95,18 @@ impl Scene {
         }
     }
 
-    pub fn add_display_contents(&mut self, world: &World, display: &Display, floor_z: f32) {
+    pub fn add_display_contents(
+        &mut self,
+        world: &World,
+        ship: Entity,
+        display: &Display,
+        floor_z: f32,
+    ) {
         let mut canvas = Canvas { out: &mut self.cubes, z: floor_z + SURFACE };
         match display.kind {
-            DisplayKind::Telemetry => telemetry(&mut canvas, world, display),
-            DisplayKind::ShipMap => ship_map(&mut canvas, world, display),
-            DisplayKind::EnvironmentMap => environment_map(&mut canvas, world, display),
+            DisplayKind::Telemetry => telemetry(&mut canvas, world, ship, display),
+            DisplayKind::ShipMap => ship_map(&mut canvas, world, ship, display),
+            DisplayKind::EnvironmentMap => environment_map(&mut canvas, world, ship, display),
         }
     }
 
@@ -124,13 +132,13 @@ fn top_left(display: &Display) -> Vec2 {
     vec2(display.rect.min.x + 0.15, display.rect.max.y - 0.15)
 }
 
-fn telemetry(canvas: &mut Canvas, world: &World, display: &Display) {
-    let ship = &world.ship;
+fn telemetry(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display) {
+    let (ship, frame) = (&world.entities.ships[ship], &world.entities.frames[ship]);
     let start = top_left(display);
     let line = vec2(0.0, -0.36);
-    let speed = ship.vel.length();
+    let speed = frame.vel.length();
     // Compass style: clockwise from the starting direction.
-    let heading = (-ship.heading.to_degrees()).rem_euclid(360.0) as u32;
+    let heading = (-frame.heading.to_degrees()).rem_euclid(360.0) as u32;
     canvas.text(&format!("SPD {speed:03.0} M/S"), start, GREEN);
     canvas.text(&format!("HDG {heading:03}"), start + line, GREEN);
     match ship.mode {
@@ -154,15 +162,16 @@ fn telemetry(canvas: &mut Canvas, world: &World, display: &Display) {
     let dial = vec2(display.rect.max.x - 0.55, display.rect.center().y);
     canvas.circle(dial, radius, DIM_GREEN);
     canvas.rect(dial, vec2(0.08, 0.2), 0.0, 1, GREEN);
-    let drift = ship.to_local(ship.pos + ship.vel).truncate();
+    let drift = frame.to_local(frame.pos + frame.vel).truncate();
     if drift.length() > 0.2 {
         let reach = (drift / ship.mode.top_speed()).clamp_length_max(1.0) * radius;
         canvas.line(dial, dial + reach, 0.05, 2, AMBER);
     }
 }
 
-fn ship_map(canvas: &mut Canvas, world: &World, display: &Display) {
-    let layout = &world.layout;
+fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display) {
+    let entities = &world.entities;
+    let layout = &entities.structures[ship].layout;
     let hull = layout.hull;
     let count = layout.decks.len() as f32;
     let slot = display.rect.size() / vec2(count, 1.0);
@@ -179,15 +188,22 @@ fn ship_map(canvas: &mut Canvas, world: &World, display: &Display) {
         canvas.rect(center, hull.size() * scale, 0.0, 0, DIM_GREEN * 0.6);
         for block in &deck.blocks {
             let color = match block.kind {
-                BlockKind::Wall => GREEN * 0.75,
+                BlockKind::Wall | BlockKind::Hatch => GREEN * 0.75,
                 BlockKind::Window => vec3(0.2, 0.6, 0.8),
                 BlockKind::Furniture | BlockKind::Railing => DIM_GREEN,
             };
             let size = (block.rect.size() * scale).max(Vec2::splat(0.03));
             canvas.rect(on_map(block.rect.center()), size, 0.0, 1, color);
         }
+        for (_, (door, place)) in (&entities.doors, &entities.places).join() {
+            if place.on == ship && place.deck == i {
+                let size = (door.hatch.rect.size() * scale).max(Vec2::splat(0.05));
+                let color = if door.open > 0.0 { RED } else { AMBER };
+                canvas.rect(on_map(place.pos), size, 0.0, 1, color);
+            }
+        }
         // Damage goes through every deck for now.
-        for damage in &world.ship.damage {
+        for damage in &entities.ships[ship].damage {
             let blink = 0.7 + 0.3 * (world.tick as f32 * 0.12).sin();
             let size = Vec2::splat(0.1 + 0.2 * damage.severity);
             canvas.rect(on_map(damage.pos), size, 0.0, 2, RED * blink);
@@ -195,8 +211,8 @@ fn ship_map(canvas: &mut Canvas, world: &World, display: &Display) {
     }
 }
 
-fn environment_map(canvas: &mut Canvas, world: &World, display: &Display) {
-    let radar = &world.radar;
+fn environment_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display) {
+    let (radar, frame) = (&world.entities.radars[ship], &world.entities.frames[ship]);
     let center = display.rect.center();
     let radius = display.rect.size().min_element() * 0.5 - 0.08;
     // The map zooms out in manual mode, which reaches further.
@@ -205,7 +221,7 @@ fn environment_map(canvas: &mut Canvas, world: &World, display: &Display) {
 
     canvas.circle(center, radius, DIM_GREEN);
     // The map keeps the bow at the top, so it lines up with the real surroundings.
-    let hull = world.layout.hull.size() * scale;
+    let hull = world.entities.structures[ship].layout.hull.size() * scale;
     canvas.rect(center, hull.max(vec2(0.07, 0.12)), 0.0, 2, WHITE);
 
     let status = match radar.mode {
@@ -224,8 +240,8 @@ fn environment_map(canvas: &mut Canvas, world: &World, display: &Display) {
         canvas.line(center, center + Vec2::from_angle(radar.beam()) * range, 0.03, 1, GREEN * 0.6);
     }
     let mut plot = |blip: Blip, color: Vec3| {
-        let at = blip.pos.extend(world.ship.pos.z);
-        let offset = world.ship.to_local(at).truncate() * scale;
+        let at = blip.pos.extend(frame.pos.z);
+        let offset = frame.to_local(at).truncate() * scale;
         if offset.length() <= radius {
             let shade = [0.4, 0.7, 1.0][blip.level];
             canvas.blip(center + offset, blip.level, color * shade * (0.3 + 0.7 * blip.freshness));

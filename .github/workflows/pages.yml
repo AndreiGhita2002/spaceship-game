@@ -40,8 +40,8 @@ jobs:
             target
           key: web-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: web-${{ runner.os }}-
-      - name: Test the simulation
-        run: cargo test -p sim --locked
+      - name: Test the simulation and networking
+        run: cargo test -p engine -p sim -p server --locked
       - name: Build
         working-directory: crates/client
         run: trunk build --release --locked

@@ -15,7 +15,8 @@ pub struct Input {
     slot: Option<SlotChange>,
     reset: bool,
     pub cursor: Vec2,
-    /// Replaces the cursor when input is scripted. An angle in ship-local space.
+    /// Replaces the cursor when input is scripted. An angle relative to what the player
+    /// stands on.
     pub aim: Option<f32>,
     pub scroll: f32,
 }

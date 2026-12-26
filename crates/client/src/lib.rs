@@ -19,7 +19,14 @@ pub fn run() {
     {
         console_error_panic_hook::set_once();
         console_log::init_with_level(log::Level::Info).expect("logger set twice");
-        app::run(game::Game::new(), hud::Settings::default());
+        let mut game = game::Game::new();
+        if let Some(address) = server_in_url() {
+            match engine::net::Socket::connect(&address) {
+                Ok(socket) => game.join(engine::net::Client::new(socket)),
+                Err(error) => log::error!("{error}"),
+            }
+        }
+        app::run(game, hud::Settings::default());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -30,4 +37,11 @@ pub fn run() {
         .init();
         cli::run();
     }
+}
+
+/// Adding `?server=ws://127.0.0.1:7777` to the address of the page joins that server.
+#[cfg(target_arch = "wasm32")]
+fn server_in_url() -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("server")
 }

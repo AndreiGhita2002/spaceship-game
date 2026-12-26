@@ -18,7 +18,7 @@ struct VsOut {
     @location(4) @interpolate(flat) material: vec2<f32>,
     // Metres along the surface, sideways and up
     @location(5) surface: vec2<f32>,
-    // Where the material is attached: position and rotation. The whole ship shares one space.
+    // Where the material is attached: position and rotation. Each ship shares one space.
     @location(6) attached: vec3<f32>,
     @location(7) @interpolate(flat) turn: vec4<f32>,
 }
@@ -31,21 +31,25 @@ fn vs_scene(
     @location(3) size_opacity: vec4<f32>,
     @location(4) rotation: vec4<f32>,
     @location(5) color: vec3<f32>,
-    @location(6) material: vec2<f32>,
+    // z: which of the frames it is in
+    @location(6) material: vec3<f32>,
     @location(7) arc: f32,
 ) -> VsOut {
     var out: VsOut;
-    out.world = rotate(rotation, pos * size_opacity.xyz) + pos_layer.xyz;
-    out.normal = rotate(rotation, normal);
+    let frame = globals.frames[i32(material.z)];
+    let local = rotate(rotation, pos * size_opacity.xyz) + pos_layer.xyz;
+    let local_normal = rotate(rotation, normal);
+    out.world = rotate(frame.turn, local) + frame.pos.xyz;
+    out.normal = rotate(frame.turn, local_normal);
     out.clip = globals.view_proj * vec4<f32>(out.world, 1.0);
     out.color = vec4<f32>(decode(color), size_opacity.w);
     out.layer = i32(pos_layer.w);
-    out.material = material;
-    out.attached = out.world;
-    out.turn = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.material = material.xy;
+    out.attached = local;
+    out.turn = frame.turn;
     // Flat surfaces that line up share their plates, even if they are different boxes.
-    let along = normalize(select(cross(vec3<f32>(0.0, 0.0, 1.0), out.normal), vec3<f32>(1.0, 0.0, 0.0), abs(out.normal.z) > 0.99));
-    out.surface = vec2<f32>(dot(out.world, along), dot(out.world, cross(out.normal, along)));
+    let along = normalize(select(cross(vec3<f32>(0.0, 0.0, 1.0), local_normal), vec3<f32>(1.0, 0.0, 0.0), abs(local_normal.z) > 0.99));
+    out.surface = vec2<f32>(dot(local, along), dot(local, cross(local_normal, along)));
     if arc >= 0.0 {
         out.surface = vec2<f32>(arc * size_opacity.x, pos.z * size_opacity.z + pos_layer.z);
     }
@@ -82,7 +86,7 @@ fn ceiling_light(p: vec3<f32>, normal: vec3<f32>, gloss: f32) -> CeilingLight {
         let facing = max(dot(normal, dir) * 0.85 + 0.15, 0.0);
         let strength = edge * edge / (1.0 + dist * dist * 0.12);
         if strength * facing > 0.002 {
-            let color = light.color.rgb * strength * unblocked(-offset.xy, i + 1, 0.25);
+            let color = light.color.rgb * strength * unblocked(-offset.xy, i + 1, light.color.w, 0.25);
             sum.diffuse += color * facing;
             sum.reflected += color * pow(max(dot(normal, normalize(dir + to_camera)), 0.0), gloss);
         }
@@ -163,9 +167,10 @@ fn space_ambient() -> vec3<f32> {
     return vec3<f32>(0.010, 0.012, 0.018) + vec3<f32>(0.25) * globals.outside.x;
 }
 
-// 0..1: does the sun outside the megastructure reach this ship-local point?
-fn space_sunshine(p: vec3<f32>, blur: f32) -> f32 {
-    let sun = to_ship(SPACE_SUN);
+// 0..1: does the sun outside the megastructure reach this point?
+fn space_sunshine(point: vec3<f32>, blur: f32) -> f32 {
+    let p = to_hull(point);
+    let sun = turn_to_hull(to_scene(SPACE_SUN));
     // How much of the ship a ray towards the sun goes through.
     let a = (vec3<f32>(globals.hull.xy, SHIP_BOTTOM) - p) / sun;
     let b = (vec3<f32>(globals.hull.zw, SHIP_TOP) - p) / sun;
@@ -190,9 +195,9 @@ fn outer_wall(p: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, far: f32) -> vec
     if normal.z > 0.5 {
         return vec3<f32>(0.012, 0.013, 0.017);
     }
-    let light = max(dot(normal, to_ship(SPACE_SUN)), 0.0);
+    let light = max(dot(normal, to_scene(SPACE_SUN)), 0.0);
     // Only the front has any detail.
-    if dot(normal, to_ship(vec3<f32>(-1.0, 0.0, 0.0))) < 0.5 {
+    if dot(normal, to_scene(vec3<f32>(-1.0, 0.0, 0.0))) < 0.5 {
         return base * 0.7 * (space_ambient() + SPACE_SUNLIGHT * light * space_sunshine(p, 0.1));
     }
     let at = to_world(p).yz;
@@ -274,16 +279,33 @@ fn outside_visibility(p: vec3<f32>) -> f32 {
     }
     // Tall things must not cover the ship when they are between it and the camera.
     let margin = 0.2;
-    if all(on_deck > globals.hull.xy - margin) && all(on_deck < globals.hull.zw + margin) {
+    let on_ship = to_hull(vec3<f32>(on_deck, 0.0)).xy;
+    if all(on_ship > globals.hull.xy - margin) && all(on_ship < globals.hull.zw + margin) {
         return -1.0;
     }
     // The player sees the thing itself, not what the camera sees behind it.
     return seen(p.xy);
 }
 
+// Like the above for platforms: people on the same level see them like they see a ship.
+fn platform_visibility(p: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if p.z < globals.params.z - 1.5 {
+        return outside_visibility(p);
+    }
+    if is_hidden_side(p, normal) {
+        return 0.0;
+    }
+    return seen(p.xy);
+}
+
+// The camera can look at the far side of a wall that the player can't.
+fn is_hidden_side(p: vec3<f32>, normal: vec3<f32>) -> bool {
+    return normal.z < 0.5 && dot(normal.xy, globals.viewer.xy - p.xy) < 0.0 && globals.output.w < 0.5;
+}
+
 fn is_outside(layer: i32) -> bool {
     return layer == OUTSIDE || layer == OUTSIDE_GLOW || layer == GROUND || layer == DRIFTING
-        || layer == WALL;
+        || layer == WALL || layer == PLATFORM;
 }
 
 // Moving things would give away what is going on out of sight.
@@ -334,7 +356,10 @@ fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
     if !is_outside(in.layer) {
         return vec4<f32>(0.0);
     }
-    let visible = outside_visibility(in.world);
+    var visible = 1.0;
+    if in.layer != PLATFORM {
+        visible = outside_visibility(in.world);
+    }
     if is_hidden(in.layer, visible) {
         discard;
     }
@@ -389,27 +414,38 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     }
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = surface.color;
+    let outdoors = in.layer == OUTSIDE || in.layer == DRIFTING || in.layer == PLATFORM;
     if in.layer == GROUND {
         color = concrete_ground(in.world, color, distance(in.world, camera));
     } else if in.layer == WALL {
         color = outer_wall(in.world, normal, color, distance(in.world, camera));
-    } else if (in.layer == OUTSIDE || in.layer == DRIFTING) && in_space() {
-        let sun = max(dot(normal, to_ship(SPACE_SUN)), 0.0) * space_sunshine(in.world + normal * 0.2, 0.1);
+    } else if outdoors && in_space() {
+        let sun = max(dot(normal, to_scene(SPACE_SUN)), 0.0) * space_sunshine(in.world + normal * 0.2, 0.1);
         color *= space_ambient() + SPACE_SUNLIGHT * sun + lamp_light(in.world, normal);
-    } else if (in.layer == OUTSIDE || in.layer == DRIFTING) && in_concrete() {
+    } else if outdoors && in_concrete() {
         // Moved out a little, so that nothing shades itself.
-        let sun = max(dot(normal, to_ship(CONCRETE_SUN)), 0.0) * sunshine(in.world + normal * 0.2, 0.3);
+        let sun = max(dot(normal, to_scene(CONCRETE_SUN)), 0.0) * sunshine(in.world + normal * 0.2, 0.3);
         color *= concrete_ambient() * (1.0 + 0.5 * normal.z) + CONCRETE_SUNLIGHT * sun;
-    } else if in.layer == OUTSIDE || in.layer == DRIFTING {
+    } else if outdoors {
         color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);
     } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW {
         let light = ceiling_light(in.world, normal, surface.gloss);
         color = color * (sunlight * 0.3 + light.diffuse) + surface.reflection * light.reflected + surface.glow;
     }
+    if in.layer == PLATFORM {
+        // Lamp posts, and light coming out of ships.
+        let light = ceiling_light(in.world, normal, surface.gloss);
+        color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;
+    }
     var alpha = 1.0;
 
     if is_outside(in.layer) {
-        let visible = outside_visibility(in.world);
+        var visible = 0.0;
+        if in.layer == PLATFORM {
+            visible = platform_visibility(in.world, in.normal);
+        } else {
+            visible = outside_visibility(in.world);
+        }
         if is_hidden(in.layer, visible) {
             discard;
         }
@@ -430,10 +466,7 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
         let grey = dot(plain, vec3<f32>(0.3, 0.6, 0.1)) * sunlight;
         let remembered = grey * vec3<f32>(0.22, 0.26, 0.36);
         var visible = seen(in.world.xy);
-        // The camera can look at the far side of a wall that the player can't.
-        let hidden_side = in.normal.z < 0.5
-            && dot(in.normal.xy, globals.viewer.xy - in.world.xy) < 0.0;
-        if (hidden_side || in.layer == OTHER_DECK) && globals.output.w < 0.5 {
+        if is_hidden_side(in.world, in.normal) || (in.layer == OTHER_DECK && globals.output.w < 0.5) {
             visible = 0.0;
         }
         color = mix(remembered, color, visible);

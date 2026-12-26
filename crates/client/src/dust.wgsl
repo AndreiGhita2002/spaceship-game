@@ -23,7 +23,7 @@ fn sample_noise(p: vec3<f32>) -> f32 {
     return textureSampleLevel(noise, noise_sampler, p, 0.0).r;
 }
 
-// 0..1. Takes a ship-local position, but the clouds stay put in the megastructure.
+// 0..1. The scene moves with the player, but the clouds stay put in the megastructure.
 fn density(p: vec3<f32>, detailed: bool) -> f32 {
     let world = to_world(p);
     let time = globals.params.y;
