@@ -109,6 +109,9 @@ pub struct Stance {
     pub hop: f32,
     /// Leaning towards where it goes, in radians for each metre per second.
     pub lean: f32,
+    /// How much steps push the body, 0..1: it goes faster right after pushing off, and can't change its
+    /// speed as well while no limb is on the floor.
+    pub push: f32,
     /// How far limbs may be from where they belong when standing still.
     pub slack: f32,
 }

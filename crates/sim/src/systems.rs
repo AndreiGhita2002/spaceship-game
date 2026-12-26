@@ -189,8 +189,9 @@ fn operate(
 fn walk(world: &mut World, person: Entity, input: &PlayerInput, vel: Vec2) {
     let from = world.entities.places[person];
     let quicker = if input.noclip { NOCLIP_SPEEDUP } else { 1.0 };
-    let wanted = input.movement.clamp_length_max(1.0) * world.speed(person) * quicker;
-    let change = world.entities.anatomies[person].accel * quicker * DT;
+    let (surge, grip) = if input.noclip { (1.0, 1.0) } else { world.footing(person) };
+    let wanted = input.movement.clamp_length_max(1.0) * world.speed(person) * quicker * surge;
+    let change = world.entities.anatomies[person].accel * quicker * grip * DT;
     let step = (vel + (wanted - vel).clamp_length_max(change)) * DT;
     if input.noclip {
         let mut to = Place { pos: from.pos + step, ..from };
@@ -294,7 +295,7 @@ fn npcs(world: &mut World) {
         }
         let Some(corner) = npc.path.first().copied() else { continue };
         let to_corner = corner.pos - here.pos;
-        let stride = world.speed(entity) * npc.pace * DT;
+        let stride = world.speed(entity) * npc.pace * world.footing(entity).0 * DT;
         if to_corner.length() > stride {
             let facing = &mut world.entities.bodies[entity].facing;
             let turn = Vec2::from_angle(*facing).angle_to(to_corner);

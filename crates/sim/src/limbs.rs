@@ -23,6 +23,8 @@ const STANDING: f32 = 0.2;
 const HIPS: f32 = 12.0;
 /// The middle of where crawling arms reach, ahead of the shoulders.
 const ARM_REACH: f32 = 0.03;
+/// How much faster pushing off makes someone at most.
+const SURGE: f32 = 0.25;
 /// Of the health of a part, after putting it back on.
 const REATTACHED: f32 = 0.5;
 /// The oldest ones disappear.
@@ -141,10 +143,9 @@ fn step(world: &World, person: Entity) -> (Feet, Option<f32>) {
         }
     }
 
-    let stands = |foot: &Foot| world.tick.saturating_sub(foot.since) >= u64::from(foot.ticks);
     // How far those on the floor are from where they belong.
     let off = |i: usize| {
-        let foot = feet.0[i].filter(stands)?;
+        let foot = feet.0[i].filter(|foot| foot.stands(world.tick))?;
         Some(foot.to - place.pos - home(i))
     };
     let groups: BTreeSet<u8> = walking.iter().map(|i| plan.parts[*i].group).collect();
@@ -234,6 +235,21 @@ impl World {
         if alive && !body.in_air() && speed > 0.0 {
             body.rise = speed;
         }
+    }
+
+    /// What steps do to someone's speed, and to how quickly they can change it. 1 is nothing.
+    pub(crate) fn footing(&self, person: Entity) -> (f32, f32) {
+        let entities = &self.entities;
+        let (plan, parts) = (&entities.anatomies[person], &entities.parts[person]);
+        let (body, stance) = (&entities.bodies[person], plan.stance(parts));
+        let Some(cycle) = body.cycle.filter(|_| !body.in_air()) else { return (1.0, 1.0) };
+        let feet = || plan.parts.iter().zip(&entities.feet[person].0);
+        let groups: BTreeSet<u8> =
+            feet().filter(|(_, foot)| foot.is_some()).map(|(part, _)| part.group).collect();
+        // Every group pushes off once in each cycle. On average it doesn't change the speed.
+        let speed = 1.0 + SURGE * stance.push * (cycle * groups.len() as f32 * TAU).cos();
+        let on_floor = feet().filter_map(|(_, foot)| *foot).any(|foot| foot.stands(self.tick));
+        (speed, if on_floor { 1.0 } else { 1.0 - stance.push })
     }
 
     pub fn alive(&self, person: Entity) -> bool {

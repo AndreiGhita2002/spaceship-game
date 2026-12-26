@@ -109,6 +109,10 @@ fn step_from(from: Vec3, towards: Vec3, length: f32) -> Vec3 {
 }
 
 impl Foot {
+    pub(crate) fn stands(&self, tick: u64) -> bool {
+        tick.saturating_sub(self.since) >= u64::from(self.ticks)
+    }
+
     /// 0..1, or 1 when it stands. `now` is in ticks since `tick`.
     pub(crate) fn progress(&self, tick: u64, now: f32) -> f32 {
         let ticks = tick.saturating_sub(self.since) as f32 + now;

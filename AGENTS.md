@@ -138,7 +138,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - While moving, groups of limbs step in turns (`Body::cycle`). A limb stands while the body moves by `Stance::stride`, and then is
   in the air for `step_time`; at speed both feet leave the floor for a moment. Limbs in the air keep aiming for where they will be
   needed. The hips (`Body::hips`) turn towards where someone walks, apart from where they look, and people take a moment to
-  reach their speed (`BodyPlan::accel`).
+  reach their speed (`BodyPlan::accel`). The legs follow the body, but steps push it a little (`Stance::push`, `World::footing`):
+  faster after pushing off, and less control while no foot is on the floor.
 - Pictures can't show whether movement looks right. Record it: `--no-hud --run '...' --video out.mp4` (needs ffmpeg), and try numbers without
   building with `--tune stances/0/stride=0.4`. The tests `legs_stay_close_to_the_body_and_never_jump` and
   `limbs_take_turns_at_any_speed_and_frame_rate` measure the steps.

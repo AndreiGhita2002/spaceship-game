@@ -88,11 +88,12 @@ pub fn human() -> BodyPlan {
         posture: Posture { height: 0.8, pitch: 0.06 },
         speed: 1.0,
         jump: 1.0,
-        step_time: 0.16,
-        stride: 0.36,
+        step_time: 0.23,
+        stride: 0.42,
         lift: 0.16,
-        hop: 0.03,
-        lean: 0.03,
+        hop: 0.04,
+        lean: 0.05,
+        push: 0.3,
         slack: 0.14,
     };
     BodyPlan {
@@ -189,6 +190,7 @@ pub fn spider() -> BodyPlan {
         lift: 0.14,
         hop: 0.0,
         lean: 0.0,
+        push: 0.0,
         slack: 0.16,
     };
     BodyPlan {
