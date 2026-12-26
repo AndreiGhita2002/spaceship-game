@@ -33,6 +33,8 @@ pub struct World {
     pub biome: Biome,
     /// Where players start.
     pub spawn: Place,
+    /// The kind of body that players start with.
+    pub crew: Anatomy,
     pub players: BTreeMap<PlayerId, Entity>,
     pub entities: Entities,
 }
@@ -59,6 +61,7 @@ impl World {
             seed,
             biome: Biome::default(),
             spawn: Place { on: ship, deck: 0, pos: vec2(0.0, 6.5) },
+            crew: Anatomy::new(creatures::human()),
             players: BTreeMap::new(),
             entities,
         };
@@ -71,13 +74,14 @@ impl World {
     }
 
     /// A living body.
-    pub fn add_body(&mut self, plan: BodyPlan, place: Place, facing: f32) -> Entity {
+    pub fn add_body(&mut self, plan: impl Into<Anatomy>, place: Place, facing: f32) -> Entity {
+        let plan = plan.into();
         let entity = self.entities.spawn();
         self.entities.insert(entity, place);
         self.entities.insert(entity, Parts::whole(&plan));
         self.entities.insert(entity, Feet(vec![None; plan.parts.len()]));
         self.entities.insert(entity, Body::facing(facing));
-        self.entities.insert(entity, Anatomy::new(plan));
+        self.entities.insert(entity, plan);
         entity
     }
 
@@ -391,7 +395,7 @@ impl Simulation for World {
         let mut place = self.spawn;
         place.pos.x += side;
         let place = place.at(self.entities.structures[place.on].nav.nearest(place.point()));
-        let person = self.add_body(creatures::human(), place, std::f32::consts::FRAC_PI_2);
+        let person = self.add_body(self.crew.clone(), place, std::f32::consts::FRAC_PI_2);
         self.entities.insert(
             person,
             Crew {

@@ -633,6 +633,8 @@ fn viewer(layout: &Layout, on: Entity, frame: &Frame, place: Place, floor_z: f32
 
 #[cfg(test)]
 mod tests {
+    use winit::keyboard::KeyCode;
+
     use super::*;
 
     fn impact(ship: Entity) -> Vec<Event> {
@@ -694,6 +696,59 @@ mod tests {
             let dir = Vec2::from_angle(aim).extend(slope).normalize();
             let hit = view.raycast_bodies(ship, hold, dir, 0.0, |person| person == other);
             assert_eq!(hit.map(|(_, _, part)| part), Some(part), "{name}");
+        }
+    }
+
+    /// How far the limbs of that kind are from their joints, in the direction of walking, over a
+    /// while.
+    fn strides(fps: f32, debug: bool, lost: &[&str], kind: &str, aim: f32) -> Vec<Vec<f32>> {
+        let mut world = World::demo(1);
+        world.spawn.pos = vec2(-3.0, 6.0);
+        let mut game = Game::alone(world);
+        let screen = vec2(1280.0, 800.0);
+        let mut settings = Settings::default();
+        let mut input = Input::scripted(aim);
+        let plan = game.world().entities.anatomies[game.me()].clone();
+        for name in lost {
+            settings.debug = true;
+            settings.toggle_part = plan.part(name);
+            game.frame(&mut input, screen, &mut settings, DT);
+        }
+        settings.debug = debug;
+        // Towards starboard.
+        for key in [KeyCode::KeyW, KeyCode::KeyD] {
+            input.key(key, true);
+        }
+        let mut strides = Vec::new();
+        for frame in 0..(0.85 * fps) as u32 {
+            game.frame(&mut input, screen, &mut settings, 1.0 / fps);
+            if frame as f32 > 0.35 * fps {
+                let pose = game.interpolated().pose(game.me(), game.now());
+                let limbs = plan.parts.iter().zip(&pose.ends).filter(|(part, _)| part.kind == kind);
+                strides.push(limbs.map(|(p, end)| end.x - pose.at(&plan, p.joint).x).collect());
+            }
+        }
+        strides
+    }
+
+    #[test]
+    fn limbs_take_turns_at_any_speed_and_frame_rate() {
+        for (lost, kind) in [(&[][..], "leg"), (&["left leg", "right leg"], "arm")] {
+            for (debug, aim) in [(false, 0.0), (false, PI), (true, 0.0)] {
+                for fps in [37.0, 60.0, 144.0] {
+                    let strides = strides(fps, debug, lost, kind, aim);
+                    let what =
+                        format!("{kind}, {fps} fps, debug {debug}, aim {aim}: {strides:.2?}");
+                    let one_side = |side: f32| {
+                        let all = strides.iter().filter(|s| s.iter().all(|x| x * side > 0.05));
+                        all.count() as f32 / strides.len() as f32
+                    };
+                    assert!(one_side(1.0) < 0.25 && one_side(-1.0) < 0.25, "{what}");
+                    let all = || strides.iter().flatten().copied();
+                    assert!(all().any(|x| x > 0.15) && all().any(|x| x < -0.15), "{what}");
+                    assert!(all().all(|x| x.abs() < 0.65), "{what}");
+                }
+            }
         }
     }
 }

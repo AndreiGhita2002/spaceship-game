@@ -98,9 +98,9 @@ fn step_from(from: Vec3, towards: Vec3, length: f32) -> Vec3 {
 
 impl Foot {
     /// 0..1, or 1 when it stands. `now` is in ticks since `tick`.
-    pub(crate) fn progress(&self, tick: u64, now: f32, step_time: f32) -> f32 {
+    pub(crate) fn progress(&self, tick: u64, now: f32) -> f32 {
         let ticks = tick.saturating_sub(self.since) as f32 + now;
-        (ticks * DT / step_time).clamp(0.0, 1.0)
+        (ticks / f32::from(self.ticks.max(1))).clamp(0.0, 1.0)
     }
 
     /// How far it is between the two places. It starts and stops gently.
@@ -169,7 +169,7 @@ impl World {
             .zip(&entities.feet[person].0)
             .map(|(part, foot)| {
                 let foot = foot.filter(|_| alive)?;
-                let t = foot.progress(self.tick, now, stance.step_time);
+                let t = foot.progress(self.tick, now);
                 let pos = foot.from.lerp(foot.to, Foot::ease(t));
                 let mut height = nav.height(NavPoint { deck: place.deck, pos });
                 if (height - floor).abs() > 0.6 {
@@ -252,12 +252,20 @@ impl World {
         let time = (self.tick.saturating_sub(piece.since) as f32 + now).max(0.0) * DT;
         let height = (piece.drop + 1.5 * time - GRAVITY * 0.5 * time * time).max(0.0);
         let floor = entities.structures[place.on].nav.height(place.point());
-        // Turns until it lands.
+        // Turns until it lies down.
         let landing = (1.5 + (1.5_f32.powi(2) + 2.0 * GRAVITY * piece.drop).sqrt()) / GRAVITY;
-        let spin = (time - landing).min(0.0) * 7.0;
-        let turn = Quat::from_rotation_z(piece.facing) * Quat::from_rotation_y(spin);
+        let turn = piece.turn.slerp(Quat::from_rotation_z(piece.facing), (time / landing).min(1.0));
         let (plan, parts) = (&entities.anatomies[entity], &entities.parts[entity]);
-        Some(piece.limbs(plan, parts, place.pos.extend(floor + height), turn))
+        let mut limbs = piece.limbs(plan, parts, place.pos.extend(floor + height), turn);
+        // Long ones touch the floor before their middle does.
+        let thickness = plan.parts[piece.root].bones[0].width.max_element() * 0.5;
+        let points = || limbs.iter().flat_map(|limb| &limb.points);
+        let lowest = points().map(|point| point.z).fold(f32::MAX, f32::min);
+        let lift = Vec3::Z * (floor + thickness - lowest).max(0.0);
+        for point in limbs.iter_mut().flat_map(|limb| &mut limb.points) {
+            *point += lift;
+        }
+        Some(limbs)
     }
 
     /// The closest part that a ray hits, and how far away. Everything is relative to `on`.
@@ -293,16 +301,20 @@ impl World {
 }
 
 impl Piece {
-    /// With its middle just above `at`, and lying down if `turn` is level.
+    /// Turns a part from how it is on a resting body to lying along X.
+    pub(crate) fn level(plan: &BodyPlan, part: usize) -> Quat {
+        let part = &plan.parts[part];
+        Quat::from_rotation_arc((part.tip - part.joint).normalize_or(Vec3::X), Vec3::X)
+    }
+
+    /// With its middle at `at`, and lying down if `turn` is level.
     pub fn limbs(&self, plan: &BodyPlan, parts: &Parts, at: Vec3, turn: Quat) -> Vec<Limb> {
         let mut limbs = Pose::rest(plan).limbs(plan, parts);
         let root = &plan.parts[self.root];
-        let along = (root.tip - root.joint).normalize_or(Vec3::X);
-        let turn = turn * Quat::from_rotation_arc(along, Vec3::X);
+        let turn = turn * Self::level(plan, self.root);
         let middle = root.joint.midpoint(root.tip);
-        let thickness = root.bones[0].width.max_element() * 0.5;
         for point in limbs.iter_mut().flat_map(|limb| &mut limb.points) {
-            *point = at + Vec3::Z * thickness + turn * (*point - middle);
+            *point = at + turn * (*point - middle);
         }
         limbs
     }

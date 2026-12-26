@@ -4,7 +4,7 @@
 use std::{ops::Deref, sync::Arc};
 
 use engine::PlayerId;
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Describes a kind of body. Positions are of the body at rest: x is forward, y is to its left, and
@@ -50,6 +50,13 @@ pub struct PartPlan {
     pub vital: bool,
 }
 
+impl PartPlan {
+    /// When stretched.
+    pub fn length(&self) -> f32 {
+        self.bones.iter().map(|bone| bone.length).sum()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     /// Moves with what it is attached to.
@@ -88,7 +95,8 @@ pub struct Stance {
     pub speed: f32,
     /// Compared to `BodyPlan::jump`.
     pub jump: f32,
-    /// Seconds that a limb is in the air, and that it then has to stay on the floor.
+    /// Seconds that a limb is in the air, and that it then has to stay on the floor. Less when it
+    /// would have to reach too far, at high speeds.
     pub step_time: f32,
     pub rest_time: f32,
     /// How high the limb is lifted, and how much the body goes up with it.
@@ -176,6 +184,12 @@ impl Anatomy {
     }
 }
 
+impl From<BodyPlan> for Anatomy {
+    fn from(plan: BodyPlan) -> Self {
+        Self::new(plan)
+    }
+}
+
 impl Deref for Anatomy {
     type Target = BodyPlan;
 
@@ -249,6 +263,8 @@ pub struct Foot {
     pub to: Vec2,
     /// The tick at which it started to move.
     pub since: u64,
+    /// How many ticks the step takes.
+    pub ticks: u8,
 }
 
 /// For each part, if it is on the floor. Positions are relative to the frame.
@@ -282,7 +298,10 @@ impl engine::Component for Feet {
 pub struct Piece {
     /// The part that everything else here is attached to.
     pub root: usize,
+    /// Which way it lies once it landed.
     pub facing: f32,
+    /// How it was turned when it came off, as in `Piece::limbs`.
+    pub turn: Quat,
     /// Slides until it lies still.
     pub vel: Vec2,
     /// The tick at which it was dropped, and from how high.

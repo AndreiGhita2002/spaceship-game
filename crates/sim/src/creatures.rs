@@ -8,6 +8,9 @@ use glam::{Vec2, Vec3, vec2, vec3};
 
 use crate::body::{BodyPlan, Bone, Crouch, PartPlan, Posture, Role, Stance};
 
+/// Every kind there is.
+pub const ALL: [fn() -> BodyPlan; 2] = [human, spider];
+
 fn bones<const N: usize>(bones: [(f32, f32, f32); N]) -> Vec<Bone> {
     bones.map(|(length, x, y)| Bone { length, width: vec2(x, y) }).to_vec()
 }
@@ -112,8 +115,8 @@ pub fn human() -> BodyPlan {
                 posture: Posture { height: 0.13, pitch: 1.35 },
                 speed: 0.25,
                 jump: 0.0,
-                step_time: 0.3,
-                rest_time: 0.12,
+                step_time: 0.45,
+                rest_time: 0.05,
                 lift: 0.12,
                 hop: 0.0,
                 ..walk
@@ -152,7 +155,7 @@ pub fn spider() -> BodyPlan {
         ),
     ];
     for (side, y) in [("left", 1.0), ("right", -1.0)] {
-        for (i, degrees) in [32.0_f32, 68.0, 106.0, 146.0].into_iter().enumerate() {
+        for (i, degrees) in [30.0_f32, 62.0, 94.0, 124.0].into_iter().enumerate() {
             let out = Vec2::from_angle(degrees.to_radians()) * vec2(1.0, y);
             parts.push(PartPlan {
                 name: format!("{side} leg {}", i + 1),

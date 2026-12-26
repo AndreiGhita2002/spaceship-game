@@ -845,10 +845,41 @@ fn distance_without(parts: &[&str]) -> f32 {
 
 #[test]
 fn bodies_are_described_correctly() {
-    for plan in [creatures::human(), creatures::spider()] {
+    for plan in creatures::ALL.map(|plan| plan()) {
         assert_eq!(plan.problem(), None, "{}", plan.name);
         let names: std::collections::BTreeSet<_> = plan.parts.iter().map(|p| &p.name).collect();
         assert_eq!(names.len(), plan.parts.len());
+    }
+}
+
+#[test]
+fn limbs_fall_from_where_they_were_and_can_go_back_on() {
+    for plan in creatures::ALL.map(|plan| plan()) {
+        for part in (0..plan.parts.len()).filter(|i| plan.parts[*i].role == Role::Leg) {
+            for ticks in [0, 23, 31] {
+                let mut world = World::demo(7);
+                let patrol = [vec2(2.0, 6.0), vec2(-4.6, 6.0)].map(|pos| NavPoint { deck: 0, pos });
+                let npc = world.add_npc(plan.clone(), world.spawn.on, patrol, 1.0);
+                (0..=ticks).for_each(|_| drop(world.step(&BTreeMap::new())));
+
+                let what = format!("{} of {} after {ticks}", plan.parts[part].name, plan.name);
+                let limbs = world.pose(npc, 0.0).limbs(&plan, &world.entities.parts[npc]);
+                let before = limbs.iter().find(|limb| limb.part == part).unwrap().points.clone();
+                let piece = world.sever(npc, part, Vec2::ZERO).unwrap();
+                let points =
+                    |world: &World| world.piece_limbs(piece, 0.0).unwrap()[0].points.clone();
+                let after = points(&world);
+                for i in [0, before.len() - 1] {
+                    let jump = before[i].distance(after[i]);
+                    assert!(jump < 0.25, "{what}: {jump}");
+                }
+
+                (0..60).for_each(|_| drop(world.step(&BTreeMap::new())));
+                assert!(points(&world).iter().all(|p| (0.0..0.6).contains(&p.z)), "{what}");
+                assert!(world.attach(piece, npc), "{what}");
+                assert!(world.entities.parts[npc].has(part) && !world.entities.pieces.has(piece));
+            }
+        }
     }
 }
 
@@ -898,7 +929,7 @@ fn feet_stay_put_between_steps_and_never_fall_far_behind() {
             }
         }
         assert!(steps > 40, "{steps}");
-        assert!(stretched < 60, "{stretched}");
+        assert!(stretched < 30, "{stretched}");
     }
 }
 

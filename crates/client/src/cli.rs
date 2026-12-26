@@ -11,7 +11,7 @@ use std::{
 
 use engine::net::{Client, Listener, Server, Socket, memory_pair};
 use glam::{Vec2, vec2};
-use sim::{Biome, DT, Frame, Place, World};
+use sim::{Biome, BodyPlan, DT, Frame, Place, World, creatures};
 use winit::keyboard::KeyCode;
 
 use crate::{
@@ -39,6 +39,7 @@ Starting point:
   --light PERCENT     background light outside the ship, 0 to 100
   --cone              see only in a cone instead of in every direction
   --nav               draw the navmesh that crew walk on
+  --body NAME         play as another creature: human or spider
   --debug             see everything, walk through walls and zoom out further
 
 Playing together:
@@ -91,6 +92,7 @@ struct Options {
     unseen: Unseen,
     cone: bool,
     nav: bool,
+    body: Option<BodyPlan>,
     debug: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
@@ -157,6 +159,9 @@ fn start(options: &Options) -> Result<Game, String> {
 
 fn world(options: &Options) -> Result<World, String> {
     let mut world = World::demo(SEED);
+    if let Some(plan) = &options.body {
+        world.crew = plan.clone().into();
+    }
     if options.biome != world.biome {
         world.change_biome(options.biome);
     }
@@ -204,6 +209,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         unseen: Unseen::default(),
         cone: false,
         nav: false,
+        body: None,
         debug: false,
         script: None,
         screenshot: None,
@@ -218,6 +224,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--cone" => options.cone = true,
             "--nav" => options.nav = true,
             "--outside" => options.outside = true,
+            "--body" => {
+                let name = value()?;
+                let plan = creatures::ALL.iter().map(|plan| plan()).find(|plan| plan.name == name);
+                options.body = Some(plan.ok_or(format!("there is no creature called {name}"))?);
+            }
             "--host" => options.host = Some(value()?),
             "--connect" => options.connect = Some(value()?),
             "--heading" => options.heading = number::<f32>(&value()?)?.to_radians(),

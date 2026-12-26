@@ -135,7 +135,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   again to attach it to someone who misses such a part, or put it down. It has no `Place` while carried (`Crew::carrying`).
 - Aiming has a height (`PlayerInput::slope`): the client aims at the part under the cursor. Walls still stop shots
   at any height, and jumping doesn't get anyone over anything yet.
-- Test with `part:left-leg` in a script, or in the settings in debug mode.
+- Steps get quicker with speed (`LONGEST_STRIDE`), so that limbs swing from ahead of their joint to behind it. The client's test
+  `limbs_take_turns_at_any_speed_and_frame_rate` measures that. One picture can't show whether movement looks right:
+  take several, a few hundredths of a second apart.
+- Test with `part:left-leg` in a script, or in the settings in debug mode. The same again puts it back. `--body spider` plays as
+  another creature. New ones must be in `creatures::ALL`.
 
 ### Stations, displays and flight
 - A `Station` is used with E, by one person at a time (`Station::user`). While using it, number

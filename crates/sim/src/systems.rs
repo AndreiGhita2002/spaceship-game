@@ -137,9 +137,16 @@ fn interact(world: &mut World, person: Entity) {
 fn toggle_part(world: &mut World, person: Entity, part: usize) {
     if world.entities.parts[person].has(part) {
         world.sever(person, part, Vec2::ZERO);
-    } else if let Some(plan) = world.entities.anatomies.get(person)
+    } else if let Some(plan) = world.entities.anatomies.get(person).cloned()
         && part < plan.parts.len()
     {
+        // The same one again, if it is still around.
+        let player = world.entities.crews.get(person).map(|crew| crew.player);
+        let mut pieces = world.entities.pieces.iter();
+        let lost = pieces.find(|(_, piece)| piece.root == part && piece.player == player);
+        if let Some(lost) = lost.map(|(entity, _)| entity) {
+            world.attach(lost, person);
+        }
         for i in plan.branch(part) {
             world.entities.parts[person].0[i] = Some(plan.parts[i].health);
         }
