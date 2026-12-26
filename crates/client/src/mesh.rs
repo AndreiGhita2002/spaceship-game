@@ -1,6 +1,6 @@
 //! Placeholder meshes. Both fill a 1x1x1 box standing on z = 0, centred in x and y.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec3, vec3};
@@ -10,7 +10,12 @@ use glam::{Vec3, vec3};
 pub struct Vertex {
     pub pos: Vec3,
     pub normal: Vec3,
+    /// Distance along a curved surface, so that patterns on it aren't stretched, as a multiple of
+    /// the width of the mesh. Below 0 on flat surfaces, where the shader works it out.
+    pub arc: f32,
 }
+
+const FLAT: f32 = -1.0;
 
 type Mesh = (Vec<Vertex>, Vec<u16>);
 
@@ -21,9 +26,11 @@ pub fn cube() -> Mesh {
         let v = normal.cross(u);
         let corners = [-u - v, u - v, u + v, -u + v];
         let base = mesh.0.len() as u16;
-        mesh.0.extend(
-            corners.map(|c| Vertex { pos: (normal + c) * 0.5 + vec3(0.0, 0.0, 0.5), normal }),
-        );
+        mesh.0.extend(corners.map(|c| Vertex {
+            pos: (normal + c) * 0.5 + vec3(0.0, 0.0, 0.5),
+            normal,
+            arc: FLAT,
+        }));
         mesh.1.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
     }
     mesh
@@ -40,10 +47,11 @@ pub fn cylinder() -> Mesh {
         let (a, b) = (rim(i), rim(i + 1));
         let base = mesh.0.len() as u16;
         let (pa, pb, up) = (a * 0.5, b * 0.5, Vec3::Z);
-        let vertices = [(pa, a), (pb, b), (pb + up, b), (pa + up, a)];
-        mesh.0.extend(vertices.map(|(pos, normal)| Vertex { pos, normal }));
+        let [start, end] = [i, i + 1].map(|i| i as f32 / SIDES as f32 * PI);
+        let vertices = [(pa, a, start), (pb, b, end), (pb + up, b, end), (pa + up, a, start)];
+        mesh.0.extend(vertices.map(|(pos, normal, arc)| Vertex { pos, normal, arc }));
         // Caps are fans around the centre. The bottom one is never visible from above.
-        mesh.0.extend([up, pa + up, pb + up].map(|pos| Vertex { pos, normal: up }));
+        mesh.0.extend([up, pa + up, pb + up].map(|pos| Vertex { pos, normal: up, arc: FLAT }));
         mesh.1.extend([0, 1, 2, 0, 2, 3, 4, 5, 6].map(|i| base + i));
     }
     mesh

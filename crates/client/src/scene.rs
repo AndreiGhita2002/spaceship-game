@@ -82,6 +82,8 @@ pub struct Instance {
     /// Quaternion, around `pos`.
     pub rotation: [f32; 4],
     pub color: Vec3,
+    /// 0 for a plain surface, up to 1 for very worn metal. The shader draws it, on any shape.
+    pub wear: f32,
 }
 
 #[derive(Default)]
@@ -104,6 +106,7 @@ const CEILING_LIGHT_HEIGHT: f32 = 2.15;
 const FLOOR_DEPTH: f32 = 0.25;
 const WALL_HEIGHT: f32 = 1.3;
 const WALL_COLOR: Vec3 = vec3(0.42, 0.45, 0.5);
+const WALL_WEAR: f32 = 0.65;
 /// Columns end far above anything the camera can see.
 const COLUMN_TOP: f32 = 120.0;
 /// How far away towers are drawn. Fog hides the edge.
@@ -117,6 +120,7 @@ pub fn instance(pos: Vec3, size: Vec3, yaw: f32, color: Vec3, layer: Layer) -> I
         opacity: 1.0,
         rotation: Quat::from_rotation_z(yaw).to_array(),
         color,
+        wear: 0.0,
     }
 }
 
@@ -128,6 +132,10 @@ fn tumbling(center: Vec3, size: Vec3, rotation: Quat, color: Vec3, layer: Layer)
 
 fn on_deck(rect: Rect, z: f32, height: f32, color: Vec3, layer: Layer) -> Instance {
     instance(rect.center().extend(z), rect.size().extend(height), 0.0, color, layer)
+}
+
+fn worn(wear: f32, instance: Instance) -> Instance {
+    Instance { wear, ..instance }
 }
 
 /// Where the local player is looking from.
@@ -197,26 +205,28 @@ impl Scene {
         }
         for rect in floor {
             let color = vec3(0.23, 0.24, 0.27);
-            self.solid_cubes.push(on_deck(rect, z - FLOOR_DEPTH, FLOOR_DEPTH, color, layer));
+            let floor = on_deck(rect, z - FLOOR_DEPTH, FLOOR_DEPTH, color, layer);
+            self.solid_cubes.push(worn(0.6, floor));
         }
 
         for block in &deck.blocks {
-            let (mut height, color) = match block.kind {
-                BlockKind::Wall => (WALL_HEIGHT, WALL_COLOR),
-                BlockKind::Window => (0.35, vec3(0.2, 0.75, 0.9)),
-                BlockKind::Furniture => (0.6, vec3(0.45, 0.33, 0.2)),
-                BlockKind::Railing => (0.55, vec3(0.75, 0.6, 0.15)),
+            let (mut height, color, wear) = match block.kind {
+                BlockKind::Wall => (WALL_HEIGHT, WALL_COLOR, WALL_WEAR),
+                BlockKind::Window => (0.35, vec3(0.2, 0.75, 0.9), 0.0),
+                BlockKind::Furniture => (0.6, vec3(0.45, 0.33, 0.2), 0.36),
+                BlockKind::Railing => (0.55, vec3(0.75, 0.6, 0.15), 0.38),
             };
             // Seen from above, a deck is closed off by the ceiling its walls reach up to.
             if index > viewer.deck && matches!(block.kind, BlockKind::Wall | BlockKind::Window) {
                 height = DECK_HEIGHT - FLOOR_DEPTH;
             }
-            self.solid_cubes.push(on_deck(block.rect, z, height, color, layer));
+            self.solid_cubes.push(worn(wear, on_deck(block.rect, z, height, color, layer)));
             // The hull sticks out past the floor, so it needs something to join it to the deck below.
             let from_middle = (block.rect.center() - layout.hull.center()).abs();
             if (from_middle - layout.hull.size() * 0.5).abs().min_element() < 0.01 {
                 let below = z - FLOOR_DEPTH;
-                self.solid_cubes.push(on_deck(block.rect, below, FLOOR_DEPTH, WALL_COLOR, layer));
+                let skirt = on_deck(block.rect, below, FLOOR_DEPTH, WALL_COLOR, layer);
+                self.solid_cubes.push(worn(WALL_WEAR, skirt));
             }
         }
         for station in &deck.stations {
@@ -254,7 +264,7 @@ impl Scene {
             let top = ShipLayout::deck_z(stairs.upper_deck) - progress * DECK_HEIGHT;
             let tread = Rect::new(center - size * 0.5, center + size * 0.5);
             let color = vec3(0.5, 0.45, 0.32);
-            self.solid_cubes.push(on_deck(tread, top - 0.12, 0.12, color, layer));
+            self.solid_cubes.push(worn(0.45, on_deck(tread, top - 0.12, 0.12, color, layer)));
         }
     }
 

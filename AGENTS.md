@@ -9,6 +9,10 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 - "Most things require multiple people" is a **design guideline**, not an in-game limit.
   Never hard-block a lone player from doing something.
 - Any crew member can do any job; there are no fixed roles.
+- Keep the web download small: generate as many assets as possible (textures, models, later sounds)
+  from code at startup or in shaders, instead of shipping files.
+- Parts of the ship will be curved later, both seen from above and towards the ceiling or floor. Do
+  not assume flat or axis-aligned surfaces in new code.
 - Intended look, for when real art starts: atmospheric, maybe pixelated and lowpoly. The ship is
   worn and ancient, mixing industrial and religious elements, or else biomechanical. Shaders are
   very welcome.
@@ -102,6 +106,9 @@ Still check the web build too when touching rendering, input or `app.rs`.
 - Passes: distance to the outside (small), dust (small), then the scene, which lays the dust over
   outside surfaces only. Dust is raymarched through noise made at startup (`noise.rs`), and
   stays below the flight plane so that it never hides gameplay objects. It is only visual.
+- The ship is worn metal, `worn_metal` in `scene.wgsl`, on every instance with `wear` above 0. The
+  detail comes from 3D noise, so it fits any shape. Only the plates need a position along the
+  surface: curved meshes provide it (`Vertex::arc`), and the shader works it out for flat ones.
 - Colours are written as they look on screen. `Layer::Glow` and `Layer::OutsideGlow` are not lit.
 - Lights: at most `MAX_LIGHTS` ceiling lights (`Deck::lights`; only their light is drawn, like
   the ceiling they are invisible), whose shadows come from the same kind of

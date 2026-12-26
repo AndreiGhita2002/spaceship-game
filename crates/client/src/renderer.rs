@@ -24,10 +24,9 @@ const SMALL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Dust is blurry and expensive, so it is drawn at about this height however big the screen is.
 const DUST_HEIGHT: u32 = 400;
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-    wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3];
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32];
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3, 6 => Float32];
 
 /// Matches `Globals` in `common.wgsl`.
 #[repr(C)]
@@ -173,7 +172,12 @@ impl Targets {
             dust_output: bind(
                 device,
                 &dust.output_layout,
-                [texture(&distances), texture(&dust_view)],
+                [
+                    texture(&distances),
+                    texture(&dust_view),
+                    texture(&dust.noise),
+                    wgpu::BindingResource::Sampler(&dust.sampler),
+                ],
             ),
             distances,
             dust: dust_view,
@@ -218,16 +222,15 @@ impl DustResources {
             ..Default::default()
         });
         let flat = texture_binding(wgpu::TextureViewDimension::D2, false);
-        let input = [
-            flat,
-            texture_binding(wgpu::TextureViewDimension::D3, true),
-            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-        ];
+        let solid = texture_binding(wgpu::TextureViewDimension::D3, true);
+        let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let input = [flat, solid, filtering];
+        let output = [flat, flat, solid, filtering];
         Self {
             noise: noise.create_view(&Default::default()),
             sampler,
             input_layout: bind_layout(device, wgpu::ShaderStages::FRAGMENT, &input),
-            output_layout: bind_layout(device, wgpu::ShaderStages::FRAGMENT, &[flat, flat]),
+            output_layout: bind_layout(device, wgpu::ShaderStages::FRAGMENT, &output),
         }
     }
 }
