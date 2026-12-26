@@ -1,0 +1,82 @@
+name: Release the client
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# There is only one release, which always has the newest version.
+concurrency:
+  group: client
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { name: windows-x86, runner: windows-latest, target: x86_64-pc-windows-msvc }
+          # Compiled on ARM too, as GitHub is retiring its Intel Macs.
+          - { name: mac-x86, runner: macos-latest, target: x86_64-apple-darwin }
+          - { name: mac-arm, runner: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: client-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: client-${{ matrix.name }}-
+      - name: Build
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+          cargo build --release --locked -p client --target ${{ matrix.target }}
+      - name: Pack for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item target/${{ matrix.target }}/release/spaceship.exe .
+          Compress-Archive spaceship.exe, LICENSE.md spaceship-${{ matrix.name }}.zip
+      - name: Pack for Mac
+        if: runner.os == 'macOS'
+        run: |
+          deploy/mac-app.sh target/${{ matrix.target }}/release/spaceship out/Spaceship.app
+          cp LICENSE.md out/
+          ditto -c -k --norsrc out spaceship-${{ matrix.name }}.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spaceship-${{ matrix.name }}
+          path: spaceship-${{ matrix.name }}.zip
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Replace the release
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release delete latest --cleanup-tag --yes
+          fi
+          gh release create latest spaceship-*.zip --target "$GITHUB_SHA" \
+            --title "Latest version" --notes "Built automatically from ${GITHUB_SHA::10}.
+
+          These are not signed, so the system warns about them. On a Mac: try to open it once, then allow it under
+          System Settings > Privacy & Security. On Windows: More info > Run anyway."

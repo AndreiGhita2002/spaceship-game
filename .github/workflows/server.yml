@@ -1,0 +1,43 @@
+name: Publish the server
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: server
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/andreighita2002/spaceship-server
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: cargo test -p engine -p sim -p server --locked
+      # Only what comes with the runner, so that nobody else's code can touch the image.
+      - name: Build and try it
+        run: |
+          docker build -f deploy/Dockerfile -t try .
+          docker run -d --name try --network none --read-only --cap-drop ALL \
+            --tmpfs /run/spaceship:uid=65532 try
+          sleep 2
+          docker exec try /spaceship-server --check unix:/run/spaceship/game.sock
+          docker logs try
+          docker rm -f try
+      - name: Publish for both kinds of processor
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build -f deploy/Dockerfile --platform linux/amd64,linux/arm64 \
+            -t "$IMAGE:latest" --push .

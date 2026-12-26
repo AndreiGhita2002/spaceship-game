@@ -80,6 +80,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Never trust what comes from a client: `PlayerInput::sanitised`, and `World::restrict` for cheats.
 - Bump `World::PROTOCOL` when old clients would misunderstand a new server.
 - There is no encryption or password. Servers listen only to the same computer unless told otherwise.
+- `deploy/` hosts the server with Docker and Tailscale; read its README. Pushing to `main` publishes the web version, the
+  server image (which hosts fetch by themselves) and one release with programs for Windows and Mac.
 - `crates/server/tests/together.rs` plays with two clients over real sockets.
 
 ### Coordinates and frames

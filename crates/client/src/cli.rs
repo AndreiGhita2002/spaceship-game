@@ -134,7 +134,7 @@ fn start(options: &Options) -> Result<Game, String> {
     } else if let Some(address) = &options.host {
         let listener =
             Listener::new(address).map_err(|e| format!("could not listen at {address}: {e}"))?;
-        log::info!("others can join at ws://{}", listener.address());
+        log::info!("others can join at {}", listener.address());
         let mut server = Server::new(world);
         let (ours, theirs) = memory_pair();
         server.add_local(theirs);

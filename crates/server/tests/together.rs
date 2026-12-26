@@ -11,8 +11,12 @@ use sim::{Biome, DT, Entity, PlayerInput, SlotChange, World};
 
 /// Starts a server that ends with the test program, and returns its address.
 fn serve() -> String {
-    let listener = Listener::new("127.0.0.1:0").unwrap();
-    let address = format!("ws://{}", listener.address());
+    serve_at("127.0.0.1:0")
+}
+
+fn serve_at(address: &str) -> String {
+    let listener = Listener::new(address).unwrap();
+    let address = listener.address().to_string();
     thread::spawn(move || Server::new(World::demo(7)).run(listener));
     address
 }
@@ -141,4 +145,21 @@ fn prediction_is_exact_when_nobody_interferes() {
         assert!(predicted == *client.now().unwrap(), "mispredicted tick {tick}");
         assert!(predicted == server.state);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn works_without_a_network_through_a_file() {
+    let file = std::env::temp_dir().join(format!("spaceship-test-{}", std::process::id()));
+    let address = format!("unix:{}", file.display());
+    // The second one takes over a file that was left behind.
+    drop(Listener::new(&address).unwrap());
+    let mut client = join(&serve_at(&address));
+    play(&mut [(&mut client, PlayerInput::default())], 0.2);
+    assert_eq!(*client.status(), Status::Playing);
+    std::fs::remove_file(&file).unwrap();
+
+    std::fs::write(&file, "not a socket").unwrap();
+    assert!(Listener::new(&address).is_err(), "other files are left alone");
+    std::fs::remove_file(&file).unwrap();
 }

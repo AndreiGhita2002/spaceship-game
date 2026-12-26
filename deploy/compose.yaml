@@ -1,0 +1,47 @@
+# Hosts the server for people on a Tailscale network. See README.md.
+name: spaceship
+
+services:
+  game:
+    image: ghcr.io/andreighita2002/spaceship-server:latest
+    # It can't reach anything, and nothing can reach it except through the file in `meeting`.
+    network_mode: none
+    volumes:
+      - meeting:/run/spaceship
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    init: true
+    restart: unless-stopped
+    logging: &logging
+      options: { max-size: 5m, max-file: "2" }
+
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: spaceship
+    depends_on: [game]
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      # Only log in once, and remember who we are in `identity`.
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      # Works without any rights over the network of the computer.
+      TS_USERSPACE: "true"
+    volumes:
+      - meeting:/run/spaceship
+      - identity:/var/lib/tailscale
+      - ./tailscale:/config:ro
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  meeting:
+  identity:
