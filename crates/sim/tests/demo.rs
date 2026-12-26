@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
-use glam::{Vec2, vec2};
+use glam::{Vec2, Vec3, vec2};
 use sim::*;
 
 const P1: PlayerId = PlayerId(1);
@@ -289,7 +289,7 @@ fn stairs_lead_down_and_back_up() {
     }
     assert_eq!((world.entities.places[me].deck, z), (1, -DECK_HEIGHT));
 
-    run(&mut world, 80, walk(-stairs.down.x, -stairs.down.y));
+    run(&mut world, 90, walk(-stairs.down.x, -stairs.down.y));
     assert_eq!((world.entities.places[me].deck, floor(&world)), (0, 0.0));
 }
 
@@ -686,6 +686,7 @@ fn only_people_aboard_move_with_the_ship() {
     let aboard = world.add_player(PlayerId(2));
     open_hatch(&mut world);
     run(&mut world, 90, walk(1.0, 0.0));
+    run(&mut world, 30, PlayerInput::default()); // until they stopped
     assert_eq!(world.entities.places[outside].on, platform);
 
     let at = |w: &World, e| w.position(w.entities.places[e]);
@@ -748,6 +749,7 @@ fn the_hatch_does_not_close_on_people() {
     let (mut world, me, _) = at_hatch();
     open_hatch(&mut world);
     run(&mut world, 25, walk(1.0, 0.0));
+    run(&mut world, 30, PlayerInput::default()); // until they stopped
     let place = world.entities.places[me];
     assert!(place.pos.x > 6.0 && place.on == world.ship_id());
     run(&mut world, 1, interact());
@@ -930,6 +932,48 @@ fn feet_stay_put_between_steps_and_never_fall_far_behind() {
         }
         assert!(steps > 40, "{steps}");
         assert!(stretched < 30, "{stretched}");
+    }
+}
+
+/// Circles with the cursor on one side, circles looking ahead, and turning back suddenly.
+#[test]
+fn legs_stay_close_to_the_body_and_never_jump() {
+    let turns = [0.0, 180.0, 0.0, 90.0, -90.0, 180.0, 0.0, 180.0_f32];
+    for way in ["strafing", "circling", "turning back"] {
+        let mut world = World::demo(1);
+        let on = world.surfaces().next().unwrap();
+        world.spawn = Place { on, deck: 0, pos: Vec2::ZERO };
+        let me = world.add_player(P1);
+        let plan = world.entities.anatomies[me].clone();
+        let (mut before, mut speeds): (Vec<Vec3>, Vec<Vec3>) = Default::default();
+        for tick in 0..240 {
+            let angle = match way {
+                "turning back" => turns[tick / 30],
+                _ => (tick / 12) as f32 * -45.0,
+            };
+            let angle = angle.to_radians();
+            let movement = Vec2::from_angle(angle);
+            let aim = if way == "circling" { angle } else { 0.0 };
+            run(&mut world, 1, PlayerInput { movement, aim, ..Default::default() });
+
+            let limbs = world.pose(me, 0.0).limbs(&plan, &world.entities.parts[me]);
+            let legs = limbs.iter().filter(|limb| plan.parts[limb.part].role == Role::Leg);
+            let middle = world.entities.places[me].pos.extend(0.0);
+            let feet: Vec<Vec3> = legs
+                .map(|leg| {
+                    let (hip, foot) = (leg.points[0], leg.points[leg.points.len() - 1]);
+                    let reach = (foot - hip).truncate().length();
+                    assert!(reach < 0.45, "{way}, tick {tick}: {reach} from the hip");
+                    foot - middle
+                })
+                .collect();
+            let now: Vec<Vec3> = feet.iter().zip(&before).map(|(new, old)| *new - *old).collect();
+            for (new, old) in now.iter().zip(&speeds) {
+                let jump = new.distance(*old);
+                assert!(tick < 20 || jump < 0.12, "{way}, tick {tick}: jumped {jump}");
+            }
+            (before, speeds) = (feet, now);
+        }
     }
 }
 

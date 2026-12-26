@@ -135,9 +135,13 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   again to attach it to someone who misses such a part, or put it down. It has no `Place` while carried (`Crew::carrying`).
 - Aiming has a height (`PlayerInput::slope`): the client aims at the part under the cursor. Walls still stop shots
   at any height, and jumping doesn't get anyone over anything yet.
-- Steps get quicker with speed (`LONGEST_STRIDE`), so that limbs swing from ahead of their joint to behind it. The client's test
-  `limbs_take_turns_at_any_speed_and_frame_rate` measures that. One picture can't show whether movement looks right:
-  take several, a few hundredths of a second apart.
+- While moving, groups of limbs step in turns (`Body::cycle`). A limb stands while the body moves by `Stance::stride`, and then is
+  in the air for `step_time`; at speed both feet leave the floor for a moment. Limbs in the air keep aiming for where they will be
+  needed. The hips (`Body::hips`) turn towards where someone walks, apart from where they look, and people take a moment to
+  reach their speed (`BodyPlan::accel`).
+- Pictures can't show whether movement looks right. Record it: `--no-hud --run '...' --video out.mp4` (needs ffmpeg), and try numbers without
+  building with `--tune stances/0/stride=0.4`. The tests `legs_stay_close_to_the_body_and_never_jump` and
+  `limbs_take_turns_at_any_speed_and_frame_rate` measure the steps.
 - Test with `part:left-leg` in a script, or in the settings in debug mode. The same again puts it back. `--body spider` plays as
   another creature. New ones must be in `creatures::ALL`.
 

@@ -537,8 +537,11 @@ impl Game {
             }
         }
         for (_, (body, before)) in (&mut new.bodies, &old.bodies).join() {
-            let turn = (body.facing - before.facing + PI).rem_euclid(TAU) - PI;
-            body.facing = before.facing + turn * alpha;
+            for (now, before) in [(&mut body.facing, before.facing), (&mut body.hips, before.hips)]
+            {
+                let turn = (*now - before + PI).rem_euclid(TAU) - PI;
+                *now = before + turn * alpha;
+            }
         }
         for (_, (debris, before)) in (&mut new.debris, &old.debris).join() {
             // A big jump is it being moved to the other side of the field.
@@ -720,9 +723,11 @@ mod tests {
             input.key(key, true);
         }
         let mut strides = Vec::new();
-        for frame in 0..(0.85 * fps) as u32 {
+        // Crawling is slower, so that takes longer.
+        let (start, end) = if kind == "arm" { (0.6, 1.7) } else { (0.35, 0.85) };
+        for frame in 0..(end * fps) as u32 {
             game.frame(&mut input, screen, &mut settings, 1.0 / fps);
-            if frame as f32 > 0.35 * fps {
+            if frame as f32 > start * fps {
                 let pose = game.interpolated().pose(game.me(), game.now());
                 let limbs = plan.parts.iter().zip(&pose.ends).filter(|(part, _)| part.kind == kind);
                 strides.push(limbs.map(|(p, end)| end.x - pose.at(&plan, p.joint).x).collect());

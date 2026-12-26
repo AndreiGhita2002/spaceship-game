@@ -10,6 +10,8 @@ use crate::{
 
 /// Limits how far the knees bend to keep the feet on the floor, compared to the normal height.
 const DEEPEST: f32 = 0.6;
+/// In radians, however fast it goes.
+const MOST_LEAN: f32 = 0.25;
 const GRAVITY: f32 = 9.8;
 /// Shots that miss by less than this still hit, in metres.
 const EASY_HITS: f32 = 0.04;
@@ -20,6 +22,8 @@ pub struct Pose {
     /// The joint of the root.
     pub pivot: Vec3,
     pub turn: Quat,
+    /// The same for the legs, which can point somewhere else.
+    pub hips: Quat,
     /// Where the tip of each part should be. Only matters for limbs.
     pub ends: Vec<Vec3>,
     /// Where things are held, and shot from.
@@ -41,6 +45,7 @@ impl Pose {
         Self {
             pivot: plan.root().joint,
             turn: Quat::IDENTITY,
+            hips: Quat::IDENTITY,
             ends: plan.parts.iter().map(|part| part.tip).collect(),
             hold: Vec3::ZERO,
             floor: 0.0,
@@ -52,15 +57,22 @@ impl Pose {
         self.pivot + self.turn * (point - plan.root().joint)
     }
 
+    /// Where a part is attached.
+    pub fn joint(&self, plan: &BodyPlan, part: &PartPlan) -> Vec3 {
+        let turn = if part.role == Role::Leg { self.hips } else { self.turn };
+        self.pivot + turn * (part.joint - plan.root().joint)
+    }
+
     /// All parts that are there.
     pub fn limbs(&self, plan: &BodyPlan, parts: &Parts) -> Vec<Limb> {
         let there = plan.parts.iter().enumerate().filter(|(i, _)| parts.has(*i));
         there
             .map(|(i, part)| {
-                let joint = self.at(plan, part.joint);
+                let joint = self.joint(plan, part);
                 let points = match part.role {
                     Role::Rigid => vec![joint, self.at(plan, part.tip)],
-                    _ => bend(part, joint, self.ends[i], self.turn * part.bend),
+                    Role::Leg => bend(part, joint, self.ends[i], self.hips * part.bend),
+                    Role::Arm => bend(part, joint, self.ends[i], self.turn * part.bend),
                 };
                 Limb { part: i, points }
             })
@@ -149,14 +161,18 @@ impl World {
             }
         }
         let sag = missing.clamp_length_max(1.0) * if alive { 0.25 } else { 0.0 };
-        let turn =
-            yaw * Quat::from_rotation_x(-sag.y) * Quat::from_rotation_y(posture.pitch + sag.x);
+        let sagging = Quat::from_rotation_x(-sag.y) * Quat::from_rotation_y(sag.x);
+        let lean = (body.vel * stance.lean).clamp_length_max(MOST_LEAN);
+        let lean = Quat::from_scaled_axis(Vec3::new(-lean.y, lean.x, 0.0));
+        let turn = lean * yaw * sagging * Quat::from_rotation_y(posture.pitch);
+        let hips = Quat::from_rotation_z(body.hips) * sagging;
 
         let ground = floor + body.height;
         let root = plan.root().joint;
         let mut pose = Pose {
             pivot: place.pos.extend(ground + posture.height) + yaw * root.with_z(0.0),
             turn,
+            hips,
             ends: Vec::new(),
             hold: Vec3::ZERO,
             floor,
@@ -186,7 +202,7 @@ impl World {
         for (part, foot) in plan.parts.iter().zip(&feet) {
             let (Role::Leg, Some(foot)) = (part.role, foot) else { continue };
             let length: f32 = part.bones.iter().map(|bone| bone.length).sum();
-            let joint = pose.at(plan, part.joint);
+            let joint = pose.joint(plan, part);
             let across = (joint - *foot).truncate().length_squared();
             let highest = foot.z + ((length * 0.98).powi(2) - across).max(0.0).sqrt();
             pose.pivot.z = pose.pivot.z.min((pose.pivot.z + highest - joint.z).max(lowest));
@@ -210,7 +226,8 @@ impl World {
                 if holding.contains(&i) {
                     return pose.hold + yaw * Vec3::Y * part.tip.y.signum() * 0.05;
                 }
-                let mut tip = pose.at(plan, part.tip);
+                let turn = if part.role == Role::Leg { pose.hips } else { pose.turn };
+                let mut tip = pose.pivot + turn * (part.tip - root);
                 if alive && part.role == Role::Arm {
                     // Swings against the leg on the same side.
                     let same_side = |leg: &usize| plan.parts[*leg].tip.y * part.tip.y > 0.0;
@@ -218,7 +235,7 @@ impl World {
                     if let Some((leg, foot)) =
                         legs.find(same_side).and_then(|leg| Some((leg, feet[leg]?)))
                     {
-                        let ahead = (foot - pose.at(plan, plan.parts[leg].joint)).dot(forward);
+                        let ahead = (foot - pose.joint(plan, &plan.parts[leg])).dot(forward);
                         tip += forward * ahead * -0.7 + Vec3::Z * ahead.abs() * 0.25;
                     }
                 }

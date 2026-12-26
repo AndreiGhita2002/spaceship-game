@@ -2,8 +2,9 @@
 
 use std::{
     fs::File,
-    io::BufWriter,
+    io::{BufWriter, Write},
     path::PathBuf,
+    process::{Child, Command, Stdio},
     str::FromStr,
     thread,
     time::{Duration, Instant},
@@ -11,12 +12,12 @@ use std::{
 
 use engine::net::{Client, Listener, Server, Socket, memory_pair};
 use glam::{Vec2, vec2};
-use sim::{Biome, BodyPlan, DT, Frame, Place, World, creatures};
+use sim::{Biome, BodyPlan, DT, Frame, Place, TICK_RATE, World, creatures};
 use winit::keyboard::KeyCode;
 
 use crate::{
     app,
-    game::{Game, SEED},
+    game::{Game, Picture, SEED},
     gpu::request_device,
     hud::{self, Settings, Unseen},
     input::Input,
@@ -40,6 +41,7 @@ Starting point:
   --cone              see only in a cone instead of in every direction
   --nav               draw the navmesh that crew walk on
   --body NAME         play as another creature: human or spider
+  --tune PATH=VALUE   change a number of that body, like stances/0/stride=0.4. Can be repeated
   --debug             see everything, walk through walls and zoom out further
 
 Playing together:
@@ -51,6 +53,8 @@ Playing together:
 Without opening a window (any of these):
   --run SCRIPT        play scripted input as fast as possible, or in real time with others
   --screenshot FILE   save a PNG of the final frame
+  --video FILE        record the whole script at 60 frames per second. Needs ffmpeg
+  --no-hud            leave out everything drawn over the game
   --state             print the final world as JSON, without the layouts
   --size WxH          screenshot size, 1280x800 by default
 
@@ -93,9 +97,12 @@ struct Options {
     cone: bool,
     nav: bool,
     body: Option<BodyPlan>,
+    tune: Vec<(String, f32)>,
     debug: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
+    video: Option<PathBuf>,
+    no_hud: bool,
     state: bool,
     size: [u32; 2],
 }
@@ -113,6 +120,7 @@ pub fn run() {
     game.focus = options.look;
     let mut settings = Settings {
         debug: options.debug,
+        hidden: options.no_hud,
         biome: options.biome,
         unseen: options.unseen,
         all_around: !options.cone,
@@ -125,7 +133,11 @@ pub fn run() {
     if let Some(light) = options.light {
         settings.background_light = light;
     }
-    if options.script.is_none() && options.screenshot.is_none() && !options.state {
+    if options.script.is_none()
+        && options.screenshot.is_none()
+        && options.video.is_none()
+        && !options.state
+    {
         return app::run(game, settings);
     }
     if let Err(error) = run_headless(game, settings, &options) {
@@ -162,6 +174,9 @@ fn world(options: &Options) -> Result<World, String> {
     if let Some(plan) = &options.body {
         world.crew = plan.clone().into();
     }
+    if !options.tune.is_empty() {
+        world.crew = tuned(&world.crew, &options.tune)?.into();
+    }
     if options.biome != world.biome {
         world.change_biome(options.biome);
     }
@@ -187,6 +202,17 @@ fn world(options: &Options) -> Result<World, String> {
     Ok(world)
 }
 
+/// To try numbers without building again.
+fn tuned(plan: &BodyPlan, changes: &[(String, f32)]) -> Result<BodyPlan, String> {
+    let mut data = serde_json::to_value(plan).expect("bodies are serialisable");
+    for (path, value) in changes {
+        let old = data.pointer_mut(path).filter(|old| old.is_number());
+        *old.ok_or(format!("the body has no number at {path}"))? = (*value).into();
+    }
+    let plan: BodyPlan = serde_json::from_value(data).map_err(|e| e.to_string())?;
+    plan.problem().map_or(Ok(plan), Err)
+}
+
 fn fail(error: &str) -> ! {
     eprintln!("error: {error}\nTry --help.");
     std::process::exit(2);
@@ -210,9 +236,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         cone: false,
         nav: false,
         body: None,
+        tune: Vec::new(),
         debug: false,
         script: None,
         screenshot: None,
+        video: None,
+        no_hud: false,
         state: false,
         size: [1280, 800],
     };
@@ -221,6 +250,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--state" => options.state = true,
+            "--no-hud" => options.no_hud = true,
+            "--video" => options.video = Some(value()?.into()),
+            "--tune" => {
+                let value = value()?;
+                let (path, to) = value.split_once('=').ok_or("--tune needs PATH=VALUE")?;
+                options.tune.push((format!("/{path}"), number(to)?));
+            }
             "--cone" => options.cone = true,
             "--nav" => options.nav = true,
             "--outside" => options.outside = true,
@@ -353,17 +389,26 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
     let mut input = Input::scripted(90_f32.to_radians());
 
     let plan = game.world().entities.anatomies[game.me()].clone();
-    let mut next = Instant::now();
-    let mut advance = |input: &mut Input, settings: &mut Settings, seconds: f32| {
-        // Everything lasts at least one tick, or presses would have no effect.
-        for _ in 0..((seconds / DT).round() as u32).max(1) {
-            game.frame(input, screen, settings, DT);
-            if !game.is_alone() {
-                next += Duration::from_secs_f32(DT);
-                thread::sleep(next.saturating_duration_since(Instant::now()));
-            }
-        }
+    let mut film = match &options.video {
+        Some(path) => Some(Film::new(path, options.size)?),
+        None => None,
     };
+    let mut next = Instant::now();
+    let mut advance =
+        |input: &mut Input, settings: &mut Settings, seconds: f32| -> Result<(), String> {
+            // Everything lasts at least one tick, or presses would have no effect.
+            for _ in 0..((seconds / DT).round() as u32).max(1) {
+                let picture = game.frame(input, screen, settings, DT);
+                if let Some(film) = &mut film {
+                    film.add(&game, settings, &picture)?;
+                }
+                if !game.is_alone() {
+                    next += Duration::from_secs_f32(DT);
+                    thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+            }
+            Ok(())
+        };
     for step in options.script.iter().flatten() {
         match step {
             Step::Aim(degrees) => input.aim = Some(degrees.to_radians()),
@@ -371,25 +416,34 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
             Step::Part(name) => {
                 let part = plan.part(name).ok_or(format!("there is no part called '{name}'"))?;
                 settings.toggle_part = Some(part);
-                advance(&mut input, &mut settings, 0.0);
+                advance(&mut input, &mut settings, 0.0)?;
             }
             Step::Zoom(amount) => input.scroll += amount,
-            Step::Wait(seconds) => advance(&mut input, &mut settings, *seconds),
+            Step::Wait(seconds) => advance(&mut input, &mut settings, *seconds)?,
             Step::Click(seconds) => {
                 input.mouse_left(true);
-                advance(&mut input, &mut settings, *seconds);
+                advance(&mut input, &mut settings, *seconds)?;
                 input.mouse_left(false);
             }
             Step::Keys(keys, seconds) => {
                 keys.iter().for_each(|k| input.key(*k, true));
-                advance(&mut input, &mut settings, *seconds);
+                advance(&mut input, &mut settings, *seconds)?;
                 keys.iter().for_each(|k| input.key(*k, false));
             }
         }
     }
 
+    if let Some(film) = film {
+        film.finish()?;
+    }
     if let Some(path) = &options.screenshot {
-        let pixels = pollster::block_on(draw(&mut game, &mut input, &mut settings, options.size));
+        let picture = game.frame(&mut input, screen, &mut settings, 0.0);
+        let mut studio = Studio::new(options.size);
+        // egui needs a few frames to lay out and finish fading in.
+        for time in 0..4 {
+            studio.draw(&game, &mut settings, &picture, time.into());
+        }
+        let pixels = read_pixels(&studio.renderer, &studio.texture);
         save_png(path, options.size, &pixels)
             .map_err(|e| format!("could not save {}: {e}", path.display()))?;
     }
@@ -402,44 +456,84 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
     Ok(())
 }
 
-/// Draws the current state off screen and returns RGBA pixels.
-async fn draw(
-    game: &mut Game,
-    input: &mut Input,
-    settings: &mut Settings,
-    size: [u32; 2],
-) -> Vec<u8> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let (_, device, queue) = request_device(&instance, None).await;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("screenshot"),
-        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&Default::default());
-    let mut renderer = Renderer::new(device, queue, texture.format(), size);
+/// Draws without a window.
+struct Studio {
+    renderer: Renderer,
+    texture: wgpu::Texture,
+    ctx: egui::Context,
+}
 
-    let ctx = egui::Context::default();
-    let frame = game.frame(input, renderer.size(), settings, 0.0);
-    // egui needs a few frames to lay out and finish fading in.
-    for time in 0..4 {
+impl Studio {
+    fn new(size: [u32; 2]) -> Self {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_, device, queue) = pollster::block_on(request_device(&instance, None));
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("screenshot"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let renderer = Renderer::new(device, queue, texture.format(), size);
+        Self { renderer, texture, ctx: egui::Context::default() }
+    }
+
+    /// `time` is in seconds, for the HUD.
+    fn draw(&mut self, game: &Game, settings: &mut Settings, picture: &Picture, time: f64) {
+        let size = egui::vec2(self.texture.width() as f32, self.texture.height() as f32);
         let raw_input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(size[0] as f32, size[1] as f32),
-            )),
-            time: Some(time as f64),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(time),
             ..Default::default()
         };
-        let (mut ui, _) = hud::run(&ctx, raw_input, game, settings);
-        renderer.render(Some(&view), &frame, &mut ui);
+        let (mut ui, _) = hud::run(&self.ctx, raw_input, game, settings);
+        let view = self.texture.create_view(&Default::default());
+        self.renderer.render(Some(&view), picture, &mut ui);
     }
-    read_pixels(&renderer, &texture)
+}
+
+/// Records a video, by giving every tick to ffmpeg.
+struct Film {
+    studio: Studio,
+    ffmpeg: Child,
+    frames: u32,
+}
+
+impl Film {
+    fn new(path: &PathBuf, size: [u32; 2]) -> Result<Self, String> {
+        let [width, height] = size;
+        let ffmpeg = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba"])
+            .args(["-s", &format!("{width}x{height}"), "-r", &format!("{TICK_RATE}"), "-i", "-"])
+            .args(["-pix_fmt", "yuv420p", "-crf", "18"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not start ffmpeg: {e}"))?;
+        Ok(Self { studio: Studio::new(size), ffmpeg, frames: 0 })
+    }
+
+    fn add(
+        &mut self,
+        game: &Game,
+        settings: &mut Settings,
+        picture: &Picture,
+    ) -> Result<(), String> {
+        self.studio.draw(game, settings, picture, f64::from(self.frames) * f64::from(DT));
+        self.frames += 1;
+        let pixels = read_pixels(&self.studio.renderer, &self.studio.texture);
+        let input = self.ffmpeg.stdin.as_mut().expect("it was made with one");
+        input.write_all(&pixels).map_err(|e| format!("ffmpeg stopped: {e}"))
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        drop(self.ffmpeg.stdin.take());
+        let status = self.ffmpeg.wait().map_err(|e| e.to_string())?;
+        status.success().then_some(()).ok_or("ffmpeg could not make the video".into())
+    }
 }
 
 fn read_pixels(renderer: &Renderer, texture: &wgpu::Texture) -> Vec<u8> {

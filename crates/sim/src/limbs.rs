@@ -1,6 +1,9 @@
 //! Moving bodies: stepping, jumping, and parts coming off and being put back.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    f32::consts::{PI, TAU},
+};
 
 use engine::Entity;
 use glam::{Quat, Vec2, Vec3};
@@ -12,10 +15,12 @@ const GRAVITY: f32 = 9.8;
 const FRICTION: f32 = 9.0;
 /// How far from where it belongs a limb may be before it is put there without a step.
 const LOST: f32 = 2.0;
-/// The same, but for not waiting for its turn to step, compared to the length of the limb.
-const STRETCH: f32 = 0.75;
-/// How far the body may move while a limb stands, compared to its length.
-const LONGEST_STRIDE: f32 = 0.97;
+/// How much further behind than planned a limb may be before it steps early, in metres.
+const LATE: f32 = 0.08;
+/// Slower than this is standing, in metres per second.
+const STANDING: f32 = 0.2;
+/// How fast hips turn, in radians per second.
+const HIPS: f32 = 12.0;
 /// The middle of where crawling arms reach, ahead of the shoulders.
 const ARM_REACH: f32 = 0.03;
 /// Of the health of a part, after putting it back on.
@@ -38,14 +43,36 @@ pub(crate) fn jumps(world: &mut World) {
 pub(crate) fn steps(world: &mut World) {
     let all: Vec<Entity> = world.entities.bodies.entities().collect();
     for person in all {
-        let feet = step(world, person);
+        turn_hips(world, person);
+        let (feet, cycle) = step(world, person);
+        world.entities.bodies[person].cycle = cycle;
         if world.entities.feet[person] != feet {
             world.entities.feet[person] = feet;
         }
     }
 }
 
-fn step(world: &World, person: Entity) -> Feet {
+/// Legs point to where they walk, forwards or backwards, as far as the body can twist.
+fn turn_hips(world: &mut World, person: Entity) {
+    let plan = &world.entities.anatomies[person];
+    let twist = if plan.stance(&world.entities.parts[person]).legs > 0 { plan.twist } else { 0.0 };
+    let body = &mut world.entities.bodies[person];
+    let wrap = |angle: f32| (angle + PI).rem_euclid(TAU) - PI;
+    let now = wrap(body.hips - body.facing);
+    let mut goal = 0.0;
+    if body.vel.length() > STANDING {
+        let ahead = wrap(body.vel.to_angle() - body.facing);
+        let back = wrap(ahead + PI);
+        // Forwards is easier, and so is not turning them all the way around.
+        let effort = |way: f32| way.abs() + (way.clamp(-twist, twist) - now).abs() * 0.3;
+        goal = if effort(ahead) < effort(back) + 0.3 { ahead } else { back };
+    }
+    let turn = (goal.clamp(-twist, twist) - now).clamp(-HIPS * DT, HIPS * DT);
+    body.hips = body.facing + (now + turn).clamp(-twist, twist);
+}
+
+/// Where the limbs are, and `Body::cycle`.
+fn step(world: &World, person: Entity) -> (Feet, Option<f32>) {
     let entities = &world.entities;
     let (plan, parts) = (&entities.anatomies[person], &entities.parts[person]);
     let (body, place) = (&entities.bodies[person], entities.places[person]);
@@ -61,14 +88,13 @@ fn step(world: &World, person: Entity) -> Feet {
         feet.0[i] = None;
     }
     if walking.is_empty() {
-        return feet;
+        return (feet, None);
     }
 
-    let turn = Vec2::from_angle(body.facing);
     let home = |i: usize| {
         let part = &plan.parts[i];
         let at = match part.role {
-            Role::Leg => part.tip.truncate(),
+            Role::Leg => return Vec2::from_angle(body.hips).rotate(part.tip.truncate()),
             // Crawling: from ahead of the shoulders to behind them.
             _ => {
                 let up = part.joint.z - plan.root().joint.z;
@@ -76,76 +102,100 @@ fn step(world: &World, person: Entity) -> Feet {
                 Vec2::new(up * sin + ARM_REACH, part.joint.y * 1.4)
             }
         };
-        place.pos + turn.rotate(at)
+        Vec2::from_angle(body.facing).rotate(at)
     };
-    // How far limbs go past where they belong, so that they are there on average.
-    let groups = walking.iter().map(|i| plan.parts[*i].group).collect::<BTreeSet<_>>().len();
-    // While the others take their turn.
-    let stands = ((groups as f32 - 1.0) * stance.step_time).max(stance.rest_time);
-    // The faster, the quicker the steps, or limbs would have to reach further than they can.
-    let shortest = walking.iter().map(|i| plan.parts[*i].length()).fold(f32::MAX, f32::min);
-    let stride = body.vel.length() * stands.max(stance.step_time);
-    let hurry = (shortest * LONGEST_STRIDE / stride.max(1e-3)).min(1.0);
-    let ticks = |seconds: f32| ((seconds * hurry / DT).round() as u64).max(2);
-    let (air, rest) = (ticks(stance.step_time), ticks(stance.rest_time));
-    let rest = if stance.rest_time > 0.0 { rest } else { 0 };
-    // They swing a bit further back than ahead.
-    let lead = body.vel * (air as f32 * DT + stands * hurry * 0.4);
     let gates = world.gates(place.on);
     let nav = &entities.structures[place.on].nav;
     // Not into walls or over edges.
-    let goal = |i: usize| {
-        let step = home(i) + lead - place.pos;
-        nav.walk(place.point(), step, gates).pos
-    };
+    let reachable = |step: Vec2| nav.walk(place.point(), step, gates).pos;
+
+    let speed = body.vel.length();
+    let moving = speed > STANDING;
+    let air = ((stance.step_time / DT).round() as u8).max(2);
+    // Smaller steps when slower.
+    let stride = stance.stride * (speed / (plan.speed * stance.speed)).min(1.0).sqrt();
+    // Half of what it moves while they stand.
+    let reach = body.vel.normalize_or_zero() * stride * 0.5;
+    let goal = |i: usize, ticks_left: f32| home(i) + body.vel * ticks_left * DT + reach;
 
     let mut in_air = false;
-    let mut errors = Vec::new();
-    let mut ready = Vec::new();
     for &i in &walking {
-        let foot = feet.0[i].filter(|foot| foot.to.distance(home(i)) < LOST + lead.length());
-        let Some(foot) = foot else {
-            let at = nav.walk(place.point(), home(i) - place.pos, gates).pos;
+        let lost = |foot: &Foot| foot.to.distance(place.pos) > LOST + speed * stance.step_time;
+        let Some(foot) = feet.0[i].filter(|foot| !lost(foot)) else {
+            let at = reachable(home(i));
             feet.0[i] = Some(Foot { from: at, to: at, since: 0, ticks: 0 });
             continue;
         };
         let since = world.tick.saturating_sub(foot.since);
-        let length = plan.parts[i].length();
-        if since < u64::from(foot.ticks) {
-            in_air = true;
-            // Aim for somewhere else if the body went another way. It stays where it is now.
-            let done = Foot::ease(foot.progress(world.tick, 0.0));
-            if done < 0.75 && foot.to.distance(home(i) + lead) > length * 1.3 {
-                let to = goal(i);
-                let now = foot.from.lerp(foot.to, done);
-                feet.0[i] = Some(Foot { from: (now - to * done) / (1.0 - done), to, ..foot });
-            }
+        if since >= u64::from(foot.ticks) {
+            continue;
         }
-        // The goal takes longer to find, so only if it matters.
-        if since >= u64::from(foot.ticks) && foot.to.distance(home(i) + lead) > stance.slack {
-            let error = foot.to.distance(goal(i));
-            // For example by suddenly turning back.
-            let stretched = foot.to.distance(home(i)) > length * STRETCH;
-            let rested = since >= u64::from(foot.ticks) + rest;
-            if error > stance.slack && (stretched || rested) {
-                ready.push((stretched, error, i));
-            }
-            errors.push((error, i));
+        in_air = true;
+        // Keep aiming for where it should land. It stays where it is now.
+        let done = Foot::ease(foot.progress(world.tick, 0.0));
+        let goal = goal(i, (u64::from(foot.ticks) - since) as f32);
+        if done < 0.9 && foot.to.distance(place.pos + goal) > 0.02 {
+            let to = reachable(goal);
+            let now = foot.from.lerp(foot.to, done);
+            feet.0[i] = Some(Foot { from: (now - to * done) / (1.0 - done), to, ..foot });
         }
     }
-    // Only those that are stretched too far don't wait for others to land.
-    let next = ready.into_iter().filter(|(stretched, ..)| *stretched || !in_air);
-    let worst = next.max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let Some((.., worst)) = worst else { return feet };
-    let group = plan.parts[worst].group;
-    // Everyone in the group, or some would fall out of step.
-    for (error, i) in errors {
-        if plan.parts[i].group == group && error > stance.slack * 0.5 {
-            let from = feet.0[i].map_or(home(i), |foot| foot.to);
-            feet.0[i] = Some(Foot { from, to: goal(i), since: world.tick, ticks: air as u8 });
+
+    let stands = |foot: &Foot| world.tick.saturating_sub(foot.since) >= u64::from(foot.ticks);
+    // How far those on the floor are from where they belong.
+    let off = |i: usize| {
+        let foot = feet.0[i].filter(stands)?;
+        Some(foot.to - place.pos - home(i))
+    };
+    let groups: BTreeSet<u8> = walking.iter().map(|i| plan.parts[*i].group).collect();
+    let members =
+        |group: u8| walking.iter().copied().filter(move |i| plan.parts[*i].group == group);
+    let mut cycle = body.cycle;
+    let mut lifted = None;
+    if moving {
+        let ahead = body.vel / speed;
+        let behind = |group: u8| {
+            let all = members(group).filter_map(off).map(|off| -off.dot(ahead));
+            all.fold(f32::MIN, f32::max)
+        };
+        let share = 1.0 / groups.len() as f32;
+        let before = cycle;
+        let mut now = before.unwrap_or(0.0) + DT / (f32::from(air) * DT + stride / speed);
+        // Whoever is furthest behind starts, or steps before its turn.
+        let order = || groups.iter().copied().enumerate();
+        let furthest = order().max_by(|a, b| behind(a.1).total_cmp(&behind(b.1)));
+        let late =
+            |(_, group): &(usize, u8)| before.is_none() || behind(*group) > stride * 0.5 + LATE;
+        if let Some((turn, group)) = furthest.filter(late) {
+            lifted = Some(group);
+            now = turn as f32 * share;
+        } else {
+            let turns = |cycle: f32| (cycle / share).floor() as usize;
+            if turns(now) != turns(before.unwrap_or(0.0)) {
+                lifted = order().find(|(turn, _)| *turn == turns(now) % groups.len()).map(|g| g.1);
+            }
+        }
+        cycle = Some(now.rem_euclid(1.0));
+    } else {
+        cycle = None;
+        // Put them where they belong, one group after another.
+        let worst = walking.iter().filter_map(|i| Some((off(*i)?.length(), *i)));
+        let worst = worst.max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, worst)) = worst.filter(|(off, _)| !in_air && *off > stance.slack) {
+            lifted = Some(plan.parts[worst].group);
         }
     }
-    feet
+
+    let Some(group) = lifted else { return (feet, cycle) };
+    let ready: Vec<usize> = members(group)
+        .filter(|i| off(*i).is_some_and(|off| moving || off.length() > stance.slack * 0.5))
+        .collect();
+    for i in ready {
+        let from = feet.0[i].map_or(place.pos, |foot| foot.to);
+        let to = reachable(goal(i, f32::from(air)));
+        feet.0[i] = Some(Foot { from, to, since: world.tick, ticks: air });
+    }
+    (feet, cycle)
 }
 
 /// What comes off slides over the floor a little.

@@ -90,11 +90,12 @@ impl Look {
     }
 }
 
-/// Boxes for all bones. `side` is to the left of the body.
-pub fn boxes(plan: &BodyPlan, limbs: &[Limb], side: Vec3, look: Look) -> Vec<Instance> {
+/// Boxes for all bones. `sides` is what is to the left of the body, and of its legs.
+pub fn boxes(plan: &BodyPlan, limbs: &[Limb], sides: [Vec3; 2], look: Look) -> Vec<Instance> {
     let mut boxes = Vec::new();
     for limb in limbs {
         let part = &plan.parts[limb.part];
+        let side = sides[usize::from(part.role == Role::Leg)];
         let shade = match part.role {
             Role::Rigid if limb.part == 0 => 1.0,
             Role::Rigid => 0.8,
@@ -143,7 +144,9 @@ pub fn person(world: &World, person: Entity, pose: &Pose, look: Look) -> Vec<Ins
     let (plan, parts) = (&entities.anatomies[person], &entities.parts[person]);
     let facing = entities.bodies[person].facing;
     let yaw = Quat::from_rotation_z(facing);
-    let mut all = boxes(plan, &pose.limbs(plan, parts), yaw * Vec3::Y, look);
+    let hips = pose.hips * Vec3::Y;
+    let sides = [yaw * Vec3::Y, hips.with_z(0.0).normalize_or(Vec3::Y)];
+    let mut all = boxes(plan, &pose.limbs(plan, parts), sides, look);
     let Some(crew) = entities.crews.get(person).filter(|_| world.alive(person)) else {
         return all;
     };
@@ -159,7 +162,7 @@ pub fn person(world: &World, person: Entity, pose: &Pose, look: Look) -> Vec<Ins
         let turn = yaw * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
         let limbs = what.limbs(plan, parts, pose.hold, turn);
         let look = Look::new(what.player, look.layer, true, 0.0);
-        all.extend(boxes(plan, &limbs, Vec3::Z, look));
+        all.extend(boxes(plan, &limbs, [Vec3::Z; 2], look));
     }
     all
 }
@@ -169,7 +172,7 @@ pub fn piece(world: &World, piece: Entity, now: f32, layer: Layer) -> Vec<Instan
     let entities = &world.entities;
     let Some(limbs) = world.piece_limbs(piece, now) else { return Vec::new() };
     let look = Look::new(entities.pieces[piece].player, layer, true, 0.0);
-    boxes(&entities.anatomies[piece], &limbs, Vec3::Z, look)
+    boxes(&entities.anatomies[piece], &limbs, [Vec3::Z; 2], look)
 }
 
 /// The resting body from the front, for the HUD: lines from joint to tip, sideways and up in metres,

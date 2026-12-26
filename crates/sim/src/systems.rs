@@ -35,10 +35,11 @@ type Controls = BTreeMap<Entity, Vec2>;
 pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
     let mut events = Vec::new();
     free_stations(world);
-    for body in world.entities.bodies.values_mut() {
-        body.vel = Vec2::ZERO; // until they move
+    let mut speeds = BTreeMap::new();
+    for (person, body) in world.entities.bodies.iter_mut() {
+        speeds.insert(person, std::mem::take(&mut body.vel)); // until they move
     }
-    let controls = players(world, inputs, &mut events);
+    let controls = players(world, inputs, &speeds, &mut events);
     npcs(world);
     limbs::jumps(world);
     limbs::steps(world);
@@ -69,6 +70,7 @@ fn free_stations(world: &mut World) {
 fn players(
     world: &mut World,
     inputs: &BTreeMap<PlayerId, PlayerInput>,
+    speeds: &BTreeMap<Entity, Vec2>,
     events: &mut Vec<Event>,
 ) -> Controls {
     let mut controls = Controls::new();
@@ -98,7 +100,7 @@ fn players(
         if input.jump {
             world.jump(person);
         }
-        walk(world, person, &input);
+        walk(world, person, &input, speeds.get(&person).copied().unwrap_or_default());
         events.extend(handle_items(world, person, &input));
     }
     controls
@@ -184,11 +186,13 @@ fn operate(
     }
 }
 
-fn walk(world: &mut World, person: Entity, input: &PlayerInput) {
+fn walk(world: &mut World, person: Entity, input: &PlayerInput, vel: Vec2) {
     let from = world.entities.places[person];
-    let step = input.movement.clamp_length_max(1.0) * world.speed(person) * DT;
+    let quicker = if input.noclip { NOCLIP_SPEEDUP } else { 1.0 };
+    let wanted = input.movement.clamp_length_max(1.0) * world.speed(person) * quicker;
+    let change = world.entities.anatomies[person].accel * quicker * DT;
+    let step = (vel + (wanted - vel).clamp_length_max(change)) * DT;
     if input.noclip {
-        let step = step * NOCLIP_SPEEDUP;
         let mut to = Place { pos: from.pos + step, ..from };
         // Stairs and stepping onto other things still work.
         let walked = world.walk(from, step);
@@ -211,7 +215,9 @@ fn move_to(world: &mut World, person: Entity, to: Place) {
         let frames = &world.entities.frames;
         let (old, new) = (frames[from.on], frames[to.on]);
         start = new.to_local(old.to_world(start.extend(0.0))).truncate();
-        world.entities.bodies[person].facing += old.heading - new.heading;
+        let body = &mut world.entities.bodies[person];
+        body.facing += old.heading - new.heading;
+        body.hips += old.heading - new.heading;
         limbs::change_frame(&mut world.entities.feet[person], &old, &new);
     }
     world.entities.bodies[person].vel = (to.pos - start) / DT;

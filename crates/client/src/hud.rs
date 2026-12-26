@@ -17,6 +17,8 @@ pub enum Unseen {
 
 /// Client-side preferences. These are not part of the game state.
 pub struct Settings {
+    /// Show nothing over the game, for videos.
+    pub hidden: bool,
     /// Degrees above the horizon: 90 looks straight down.
     pub camera_angle: f32,
     /// Percent. Light outside the ship that doesn't come from lamps.
@@ -37,6 +39,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            hidden: false,
             camera_angle: 50.0,
             background_light: 10.0,
             biome: Biome::default(),
@@ -66,6 +69,9 @@ pub fn run(
 }
 
 fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
+    if settings.hidden {
+        return;
+    }
     let (world, me) = (game.world(), game.me());
     let ctx = ui.ctx().clone();
 

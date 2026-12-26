@@ -23,6 +23,10 @@ pub struct BodyPlan {
     /// Metres per second.
     pub speed: f32,
     /// How fast it leaves the floor when it jumps.
+    /// How quickly it reaches that speed, and stops, in metres per second squared.
+    pub accel: f32,
+    /// How far the legs can turn away from where it faces, in radians.
+    pub twist: f32,
     pub jump: f32,
 }
 
@@ -95,13 +99,16 @@ pub struct Stance {
     pub speed: f32,
     /// Compared to `BodyPlan::jump`.
     pub jump: f32,
-    /// Seconds that a limb is in the air, and that it then has to stay on the floor. Less when it
-    /// would have to reach too far, at high speeds.
+    /// Seconds that a limb is in the air.
     pub step_time: f32,
-    pub rest_time: f32,
+    /// How far the body moves while a limb stands, in metres. Half of it is how far limbs reach ahead
+    /// and behind. If that takes less time than a step, all limbs are in the air for a moment: running.
+    pub stride: f32,
     /// How high the limb is lifted, and how much the body goes up with it.
     pub lift: f32,
     pub hop: f32,
+    /// Leaning towards where it goes, in radians for each metre per second.
+    pub lean: f32,
     /// How far limbs may be from where they belong when standing still.
     pub slack: f32,
 }
@@ -240,6 +247,10 @@ pub struct Body {
     pub facing: f32,
     /// Along the floor, relative to the frame.
     pub vel: Vec2,
+    /// Which way the legs point, like `facing`. They turn towards where it walks.
+    pub hips: f32,
+    /// 0..1, how far it is in the cycle of all its steps. Only while moving.
+    pub cycle: Option<f32>,
     /// Above the floor, while jumping.
     pub height: f32,
     pub rise: f32,
@@ -248,7 +259,7 @@ pub struct Body {
 
 impl Body {
     pub fn facing(facing: f32) -> Self {
-        Self { facing, ..Default::default() }
+        Self { facing, hips: facing, ..Default::default() }
     }
 
     pub fn in_air(&self) -> bool {

@@ -85,13 +85,14 @@ pub fn human() -> BodyPlan {
     let walk = Stance {
         legs: 2,
         limbs: Role::Leg,
-        posture: Posture { height: 0.83, pitch: 0.06 },
+        posture: Posture { height: 0.8, pitch: 0.06 },
         speed: 1.0,
         jump: 1.0,
-        step_time: 0.2,
-        rest_time: 0.0,
+        step_time: 0.16,
+        stride: 0.36,
         lift: 0.16,
         hop: 0.03,
+        lean: 0.03,
         slack: 0.14,
     };
     BodyPlan {
@@ -105,7 +106,7 @@ pub fn human() -> BodyPlan {
                 speed: 0.55,
                 jump: 0.75,
                 step_time: 0.26,
-                rest_time: 0.1,
+                stride: 0.3,
                 hop: 0.17,
                 ..walk
             },
@@ -115,16 +116,19 @@ pub fn human() -> BodyPlan {
                 posture: Posture { height: 0.13, pitch: 1.35 },
                 speed: 0.25,
                 jump: 0.0,
-                step_time: 0.45,
-                rest_time: 0.05,
+                step_time: 0.35,
+                stride: 0.45,
                 lift: 0.12,
                 hop: 0.0,
+                lean: 0.0,
                 ..walk
             },
         ],
         crouch: Crouch { height: 0.6, speed: 0.5, pitch: 0.35 },
         dead: Posture { height: 0.12, pitch: -FRAC_PI_2 },
         speed: 4.0,
+        accel: 30.0,
+        twist: 1.2,
         jump: 3.3,
     }
 }
@@ -181,9 +185,10 @@ pub fn spider() -> BodyPlan {
         speed: 1.0,
         jump: 1.0,
         step_time: 0.14,
-        rest_time: 0.03,
+        stride: 0.45,
         lift: 0.14,
         hop: 0.0,
+        lean: 0.0,
         slack: 0.16,
     };
     BodyPlan {
@@ -204,13 +209,15 @@ pub fn spider() -> BodyPlan {
                 speed: 0.2,
                 jump: 0.0,
                 step_time: 0.3,
-                rest_time: 0.1,
+                stride: 0.3,
                 ..walk
             },
         ],
         crouch: Crouch { height: 0.5, speed: 0.6, pitch: 0.0 },
         dead: Posture { height: 0.14, pitch: 0.0 },
         speed: 2.4,
+        accel: 30.0,
+        twist: 0.0,
         jump: 3.0,
     }
 }
