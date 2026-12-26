@@ -1,7 +1,7 @@
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::Rect;
+use crate::{AGENT_RADIUS, NavMesh, NavPolygon, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockKind {
@@ -24,7 +24,7 @@ impl BlockKind {
     }
 }
 
-/// A solid piece of the ship. All of them block movement.
+/// A solid piece of the ship. All of them make holes in the navmesh.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     pub rect: Rect,
@@ -145,27 +145,84 @@ impl ShipLayout {
             .find(|s| (s.upper_deck == deck || s.upper_deck + 1 == deck) && s.rect.contains(pos))
     }
 
-    /// Which deck someone belongs to after moving to `pos`. It changes halfway along stairs.
-    pub fn deck_after_move(&self, deck: usize, pos: Vec2) -> usize {
-        match self.stairs_at(deck, pos) {
-            Some(stairs) if stairs.progress(pos) < 0.5 => stairs.upper_deck,
-            Some(stairs) => stairs.upper_deck + 1,
-            None => deck,
-        }
-    }
-
     /// Height of a deck's floor.
     pub fn deck_z(deck: usize) -> f32 {
         -(deck as f32) * DECK_HEIGHT
     }
 
-    /// Height of the surface under `pos`, including the slope of any stairs.
-    pub fn floor_z(&self, deck: usize, pos: Vec2) -> f32 {
-        match self.stairs_at(deck, pos) {
-            Some(stairs) => Self::deck_z(stairs.upper_deck) - stairs.progress(pos) * DECK_HEIGHT,
-            None => Self::deck_z(deck),
+    /// The floor of this layout. Nothing else should care which shapes it was made from: a curved
+    /// ship would make its polygons in another way.
+    pub fn nav_mesh(&self) -> NavMesh {
+        let mut polygons = Vec::new();
+        for (index, deck) in self.decks.iter().enumerate() {
+            let solid: Vec<Rect> = deck.blocks.iter().map(|b| b.rect.grow(AGENT_RADIUS)).collect();
+            let mut add = |area: Rect, solid: &[Rect], height: &dyn Fn(Vec2) -> f32| {
+                polygons.extend(free_space(area, solid).into_iter().map(|rect| {
+                    let Rect { min, max } = rect;
+                    let corners = [min, vec2(max.x, min.y), max, vec2(min.x, max.y)];
+                    NavPolygon {
+                        deck: index,
+                        corners: corners.map(|c| c.extend(height(c))).to_vec(),
+                    }
+                }));
+            };
+            // Stairs belong to the upper deck down to halfway, and to the lower one from there.
+            let on_deck = |s: &&Stairs| s.upper_deck == index || s.upper_deck + 1 == index;
+            let mut not_flat = solid.clone();
+            for stairs in self.stairs.iter().filter(on_deck) {
+                not_flat.push(stairs.rect);
+                let end = if stairs.upper_deck == index { -stairs.down } else { stairs.down };
+                let middle = stairs.rect.center();
+                let half = stairs.rect.size() * 0.5;
+                let side = end.perp().abs() * half;
+                let area = Rect::new(middle - side, middle + side + end * half);
+                add(area, &solid, &|pos| {
+                    Self::deck_z(stairs.upper_deck) - stairs.progress(pos) * DECK_HEIGHT
+                });
+            }
+            add(self.hull, &not_flat, &|_| Self::deck_z(index));
+        }
+        NavMesh::new(polygons)
+    }
+}
+
+/// Splits the parts of `area` outside of all `solid` rectangles into rectangles.
+fn free_space(area: Rect, solid: &[Rect]) -> Vec<Rect> {
+    // Lines along every edge make a grid, where each cell is either free or not.
+    let lines = |axis: usize| {
+        let edges = solid.iter().flat_map(|r| [r.min[axis], r.max[axis]]);
+        let mut lines: Vec<f32> = edges
+            .filter(|v| (area.min[axis]..area.max[axis]).contains(v))
+            .chain([area.min[axis], area.max[axis]])
+            .collect();
+        lines.sort_by(f32::total_cmp);
+        lines.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+        lines
+    };
+    let (xs, ys) = (lines(0), lines(1));
+    let cell = |x: usize, y: usize| Rect::new(vec2(xs[x], ys[y]), vec2(xs[x + 1], ys[y + 1]));
+    let (width, height) = (xs.len() - 1, ys.len() - 1);
+    let mut free: Vec<Vec<bool>> = (0..height)
+        .map(|y| {
+            (0..width).map(|x| !solid.iter().any(|r| r.contains(cell(x, y).center()))).collect()
+        })
+        .collect();
+    let mut found = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            if !free[y][x] {
+                continue;
+            }
+            // Grow it as far as possible, first sideways.
+            let end_x = (x..width).find(|x| !free[y][*x]).unwrap_or(width);
+            let end_y = (y..height).find(|y| free[*y][x..end_x].contains(&false)).unwrap_or(height);
+            for row in &mut free[y..end_y] {
+                row[x..end_x].fill(false);
+            }
+            found.push(Rect::new(cell(x, y).min, cell(end_x - 1, end_y - 1).max));
         }
     }
+    found
 }
 
 impl Deck {
@@ -285,16 +342,5 @@ impl Deck {
             .filter(|b| stops(b.kind))
             .filter_map(|b| b.rect.raycast(origin, dir))
             .fold(max, f32::min)
-    }
-
-    /// Resolves a circle against every block on this deck.
-    pub fn collide(&self, mut pos: Vec2, radius: f32) -> Vec2 {
-        // Repeated so that being pushed out of one block into another settles.
-        for _ in 0..3 {
-            for block in &self.blocks {
-                pos = block.rect.push_out(pos, radius);
-            }
-        }
-        pos
     }
 }

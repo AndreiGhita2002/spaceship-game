@@ -96,7 +96,11 @@ fn walls_stop_shots() {
     // From the bridge straight at the bulkhead, with the NPC moved right behind it.
     let npc = world.entities.get_mut(&NPC).unwrap();
     npc.pos = vec2(0.0, 4.0);
-    npc.kind = EntityKind::Npc(Npc { patrol: [vec2(0.0, 4.0); 2], target: 0 });
+    npc.kind = EntityKind::Npc(Npc {
+        patrol: [NavPoint { deck: 0, pos: vec2(0.0, 4.0) }; 2],
+        target: 0,
+        path: Vec::new(),
+    });
     run(&mut world, 1, gun());
     let shots =
         run(&mut world, 1, PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() });
@@ -113,6 +117,22 @@ fn npc_patrols_both_ends() {
         (lo, hi) = (lo.min(y), hi.max(y));
     }
     assert_eq!((lo, hi), (-3.0, 3.6));
+}
+
+#[test]
+fn npc_finds_its_way_to_another_deck_and_back() {
+    let (mut world, _) = world();
+    let patrol =
+        [(0, vec2(-3.0, 7.0)), (1, vec2(4.5, -9.0))].map(|(deck, pos)| NavPoint { deck, pos });
+    world.entities.get_mut(&NPC).unwrap().kind =
+        EntityKind::Npc(Npc { patrol, target: 1, path: Vec::new() });
+    let mut reached = |goal: NavPoint| {
+        (0..3000).any(|_| {
+            world.step(&BTreeMap::new());
+            world.entities[&NPC].place() == world.nav.nearest(goal)
+        })
+    };
+    assert!(reached(patrol[1]) && reached(patrol[0]));
 }
 
 #[test]
@@ -193,7 +213,7 @@ fn at_stairs() -> (World, EntityId, Stairs) {
 #[test]
 fn stairs_lead_down_and_back_up() {
     let (mut world, me, stairs) = at_stairs();
-    let floor = |w: &World| w.layout.floor_z(w.entities[&me].deck, w.entities[&me].pos);
+    let floor = |w: &World| w.nav.height(w.entities[&me].place());
     let mut z = floor(&world);
     assert_eq!(z, 0.0);
 

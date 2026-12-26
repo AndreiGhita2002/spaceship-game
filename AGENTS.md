@@ -57,7 +57,13 @@ Still check the web build too when touching rendering, input or `app.rs`.
 - `ShipLayout::decks` runs from the top down: deck 0's floor is at z = 0, and more decks go on the
   end. Every entity and `Event` that has a position also has a `deck`. Walls, sight, shots and
   stations only work within one deck.
-- `Stairs` are a slope covering the same area on two decks. Height comes from `floor_z`, never from
+- Where crew can walk is the `NavMesh` (`nav.rs`, `World::nav`), not the walls or the visuals. It is
+  made of convex polygons in 3D, of any shape and slope, which connect where their edges touch.
+  Walking (`walk`), finding a way (`path`), the height of the floor and changing decks all use it.
+  It is where the middle of a body can be, so it stays `AGENT_RADIUS` away from walls. Only
+  `ShipLayout::nav_mesh` knows how to make it from the rectangles of the layout. See it with `--nav`.
+  Sight, shots and the visuals still use the rectangles (`Block`), so curved walls need more there.
+- `Stairs` are a slope covering the same area on two decks. Height comes from the navmesh, never from
   stored state, and the deck changes at the halfway point. Add them with `add_stairs`, which places
   the railings that stop people entering from the side.
 - Space is 3D (`Ship::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is

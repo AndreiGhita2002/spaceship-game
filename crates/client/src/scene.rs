@@ -5,8 +5,8 @@ use std::f32::consts::FRAC_PI_4;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
-    Biome, BlockKind, DECK_HEIGHT, Entity, EntityKind, Item, Rect, Rng, ShipLayout, Stairs, World,
-    megastructure,
+    Biome, BlockKind, DECK_HEIGHT, Entity, EntityKind, Item, NavMesh, NavPoint, Rect, Rng,
+    ShipLayout, Stairs, World, megastructure,
 };
 
 use crate::displays;
@@ -437,6 +437,29 @@ impl Scene {
             };
             self.cubes.push(bar(1.0, 1.6, Vec3::splat(0.05)));
             self.cubes.push(bar(health, 1.63, vec3(0.2, 0.9, 0.2)));
+        }
+    }
+
+    /// Outlines of the navmesh of one deck, and brighter lines where its polygons are connected.
+    pub fn add_nav(&mut self, nav: &NavMesh, deck: usize) {
+        let mut line = |a: Vec3, b: Vec3, width: f32, lift: f32, color| {
+            let size = vec3(a.distance(b), width, 0.01);
+            let rotation = Quat::from_rotation_arc(Vec3::X, (b - a).normalize());
+            let middle = a.midpoint(b) + Vec3::Z * lift;
+            self.cubes.push(tumbling(middle, size, rotation, color, Layer::Glow));
+        };
+        for (polygon, links) in nav.polygons.iter().zip(&nav.links) {
+            if polygon.deck != deck {
+                continue;
+            }
+            let next = polygon.corners.iter().cycle().skip(1);
+            for (a, b) in polygon.corners.iter().zip(next) {
+                line(*a, *b, 0.05, 0.06, vec3(1.0, 0.35, 0.1));
+            }
+            for link in links {
+                let [a, b] = link.ends.map(|pos| pos.extend(nav.height(NavPoint { deck, pos })));
+                line(a, b, 0.06, 0.08, vec3(0.2, 0.8, 1.0));
+            }
         }
     }
 

@@ -4,7 +4,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DT, Debris, FlightMode, Radar, RadarMode, Ship, ShipLayout, StationKind, debris,
+    DT, Debris, FlightMode, NavMesh, NavPoint, Radar, RadarMode, Ship, ShipLayout, StationKind,
+    debris,
     geom::ray_circle,
     megastructure::{Biome, Column},
 };
@@ -49,11 +50,13 @@ impl Crew {
     }
 }
 
-/// Walks back and forth between two points.
+/// Walks back and forth between two places, wherever they are on the ship.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Npc {
-    pub patrol: [Vec2; 2],
+    pub patrol: [NavPoint; 2],
     pub target: usize,
+    /// Corners left on the way to the target. Empty before setting off.
+    pub path: Vec<NavPoint>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,6 +79,14 @@ pub struct Entity {
 }
 
 impl Entity {
+    pub fn place(&self) -> NavPoint {
+        NavPoint { deck: self.deck, pos: self.pos }
+    }
+
+    fn move_to(&mut self, place: NavPoint) {
+        (self.deck, self.pos) = (place.deck, place.pos);
+    }
+
     /// The dead stay in the world as corpses.
     pub fn alive(&self) -> bool {
         self.health > 0.0
@@ -127,6 +138,8 @@ pub struct World {
     pub seed: u64,
     pub ship: Ship,
     pub layout: ShipLayout,
+    /// Where crew can walk. Made from the layout.
+    pub nav: NavMesh,
     pub entities: BTreeMap<EntityId, Entity>,
     pub players: BTreeMap<PlayerId, EntityId>,
     /// Who is using each station.
@@ -141,11 +154,13 @@ pub struct World {
 
 impl World {
     pub fn demo(seed: u64) -> Self {
+        let layout = ShipLayout::demo();
         let mut world = Self {
             tick: 0,
             seed,
             ship: Ship::default(),
-            layout: ShipLayout::demo(),
+            nav: layout.nav_mesh(),
+            layout,
             entities: BTreeMap::new(),
             players: BTreeMap::new(),
             operators: BTreeMap::new(),
@@ -155,15 +170,15 @@ impl World {
             debris: debris::field(seed),
             next_entity: 0,
         };
-        let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)];
+        let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)].map(|pos| NavPoint { deck: 0, pos });
         world.spawn(Entity {
-            pos: patrol[0],
-            deck: 0,
+            pos: patrol[0].pos,
+            deck: patrol[0].deck,
             facing: 0.0,
             radius: 0.4,
             health: 100.0,
             max_health: 100.0,
-            kind: EntityKind::Npc(Npc { patrol, target: 1 }),
+            kind: EntityKind::Npc(Npc { patrol, target: 1, path: Vec::new() }),
         });
         world
     }
@@ -224,7 +239,7 @@ impl World {
             }
         }
         for entity in self.entities.values_mut().filter(|e| e.alive()) {
-            step_npc(entity);
+            step_npc(entity, &self.nav);
         }
         self.ship.step(helm);
         for column in &self.columns {
@@ -299,17 +314,17 @@ impl World {
         }
         let walk = input.movement.clamp_length_max(1.0) * WALK_SPEED * DT;
         if input.noclip {
-            entity.pos += walk * NOCLIP_SPEEDUP;
-        } else {
-            let hull = self.layout.hull;
-            if !hull.contains(entity.pos) {
-                // Left outside by noclip.
-                entity.pos = entity.pos.clamp(hull.min + entity.radius, hull.max - entity.radius);
+            let walk = walk * NOCLIP_SPEEDUP;
+            let target = entity.pos + walk;
+            // Stairs still work.
+            let walked = self.nav.walk(entity.place(), walk);
+            if walked.pos.distance(target) < 1e-3 {
+                entity.deck = walked.deck;
             }
-            let deck = &self.layout.decks[entity.deck];
-            entity.pos = deck.collide(entity.pos + walk, entity.radius);
+            entity.pos = target;
+        } else {
+            entity.move_to(self.nav.walk(entity.place(), walk));
         }
-        entity.deck = self.layout.deck_after_move(entity.deck, entity.pos);
 
         let (deck, origin) = (entity.deck, entity.pos);
         let EntityKind::Crew(crew) = &mut entity.kind else { return };
@@ -357,15 +372,23 @@ fn sanitise(mut input: PlayerInput) -> PlayerInput {
     input
 }
 
-fn step_npc(entity: &mut Entity) {
+fn step_npc(entity: &mut Entity, nav: &NavMesh) {
+    let here = entity.place();
     let EntityKind::Npc(npc) = &mut entity.kind else { return };
-    let to_target = npc.patrol[npc.target] - entity.pos;
-    let stride = NPC_SPEED * DT;
-    if to_target.length() <= stride {
-        entity.pos = npc.patrol[npc.target];
-        npc.target = 1 - npc.target;
-    } else {
-        entity.pos += to_target.normalize() * stride;
-        entity.facing = to_target.to_angle();
+    if npc.path.is_empty() {
+        npc.path = nav.path(here, npc.patrol[npc.target]).unwrap_or_default();
     }
+    let Some(corner) = npc.path.first().copied() else { return };
+    let to_corner = corner.pos - here.pos;
+    let stride = NPC_SPEED * DT;
+    if to_corner.length() > stride {
+        entity.facing = to_corner.to_angle();
+        entity.move_to(nav.walk(here, to_corner.normalize() * stride));
+        return;
+    }
+    npc.path.remove(0);
+    if npc.path.is_empty() {
+        npc.target = 1 - npc.target;
+    }
+    entity.move_to(corner);
 }

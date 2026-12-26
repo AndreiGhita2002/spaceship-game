@@ -27,6 +27,7 @@ Starting point:
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
   --cone              see only in a cone instead of in every direction
+  --nav               draw the navmesh that crew walk on
   --debug             see everything, walk through walls and zoom out further
 
 Without opening a window (any of these):
@@ -62,6 +63,7 @@ struct Options {
     biome: Biome,
     unseen: Unseen,
     cone: bool,
+    nav: bool,
     debug: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
@@ -87,6 +89,7 @@ pub fn run() {
         biome: options.biome,
         unseen: options.unseen,
         all_around: !options.cone,
+        show_nav: options.nav,
         ..Default::default()
     };
     if let Some(angle) = options.camera {
@@ -119,6 +122,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         biome: Biome::default(),
         unseen: Unseen::default(),
         cone: false,
+        nav: false,
         debug: false,
         script: None,
         screenshot: None,
@@ -131,6 +135,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--help" | "-h" => return Ok(None),
             "--state" => options.state = true,
             "--cone" => options.cone = true,
+            "--nav" => options.nav = true,
             "--debug" => options.debug = true,
             "--deck" => options.deck = number(&value()?)?,
             "--pos" => {
@@ -274,7 +279,9 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
     }
     if options.state {
         let mut state = serde_json::to_value(game.world()).expect("world is serialisable");
-        state.as_object_mut().expect("world is an object").remove("layout");
+        let fields = state.as_object_mut().expect("world is an object");
+        fields.remove("layout");
+        fields.remove("nav");
         println!("{state:#}");
     }
     Ok(())

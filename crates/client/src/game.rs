@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use glam::{Vec2, Vec3, vec2};
-use sim::{Biome, DT, EntityId, Event, PlayerId, PlayerInput, Rect, StationKind, World};
+use sim::{Biome, DT, EntityId, Event, NavPoint, PlayerId, PlayerInput, Rect, StationKind, World};
 
 use crate::{
     hud::{Settings, Unseen},
@@ -167,9 +167,12 @@ impl Game {
             if entity.deck != deck && !on_shared_stairs && !inspected {
                 continue;
             }
-            let floor_z = view.layout.floor_z(entity.deck, entity.pos);
+            let floor_z = view.nav.height(entity.place());
             let hurt = self.hurt.get(id).map_or(0.0, |t| t / HURT_TIME);
             scene.add_entity(entity, floor_z, *id == self.me, hurt);
+        }
+        if settings.show_nav {
+            scene.add_nav(&view.nav, deck);
         }
         for t in self.tracers.iter().filter(|t| t.deck == deck) {
             scene.add_tracer(t.from, t.to, t.z, t.time_left / TRACER_TIME);
@@ -207,7 +210,7 @@ impl Game {
             return Err(format!("{pos} is outside the hull"));
         }
         me.deck = deck;
-        me.pos = layout.decks[deck].collide(pos, me.radius);
+        me.pos = self.world.nav.nearest(NavPoint { deck, pos }).pos;
         self.previous = self.world.clone();
         Ok(())
     }
@@ -235,7 +238,7 @@ impl Game {
                     self.shake = self.shake.max(0.1 + 0.5 * severity);
                 }
                 Event::Shot { deck, from, to, hit } => {
-                    let z = self.world.layout.floor_z(deck, from) + EYE_HEIGHT;
+                    let z = self.world.nav.height(NavPoint { deck, pos: from }) + EYE_HEIGHT;
                     // Start the visible streak at the barrel rather than inside the shooter.
                     let from = from + (to - from).clamp_length_max(0.9);
                     self.tracers.push(Tracer { deck, from, to, z, time_left: TRACER_TIME });
@@ -277,7 +280,7 @@ impl Game {
     /// The local player's eyes, in ship-local space.
     fn eye(&self, world: &World) -> Vec3 {
         let me = &world.entities[&self.me];
-        me.pos.extend(world.layout.floor_z(me.deck, me.pos) + EYE_HEIGHT)
+        me.pos.extend(world.nav.height(me.place()) + EYE_HEIGHT)
     }
 
     fn camera(&self, focus: Vec3, screen: Vec2) -> Camera {

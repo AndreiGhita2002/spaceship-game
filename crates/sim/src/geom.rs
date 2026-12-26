@@ -21,6 +21,10 @@ impl Rect {
         self.max - self.min
     }
 
+    pub fn grow(&self, by: f32) -> Self {
+        Self { min: self.min - by, max: self.max + by }
+    }
+
     pub fn contains(&self, p: Vec2) -> bool {
         p.cmpge(self.min).all() && p.cmple(self.max).all()
     }

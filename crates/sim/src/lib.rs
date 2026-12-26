@@ -4,6 +4,7 @@ mod debris;
 mod geom;
 mod layout;
 pub mod megastructure;
+mod nav;
 mod radar;
 mod rng;
 mod ship;
@@ -16,6 +17,7 @@ pub use layout::{
     StationKind,
 };
 pub use megastructure::Biome;
+pub use nav::{AGENT_RADIUS, NavLink, NavMesh, NavPoint, NavPolygon};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
 pub use ship::{FlightMode, HullDamage, Ship};

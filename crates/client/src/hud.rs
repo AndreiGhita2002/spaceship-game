@@ -28,6 +28,8 @@ pub struct Settings {
     pub all_around: bool,
     /// See everything, walk through walls and zoom out further.
     pub debug: bool,
+    /// Draw the floor that crew walk on, which is separate from the one they see.
+    pub show_nav: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +41,7 @@ impl Default for Settings {
             unseen: Unseen::default(),
             all_around: true,
             debug: false,
+            show_nav: false,
         }
     }
 }
@@ -91,6 +94,7 @@ fn show(ui: &mut Ui, world: &World, me: EntityId, settings: &mut Settings) {
                 });
             ui.checkbox(&mut settings.all_around, "See all around");
             ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
+            ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
         },
     );
 
