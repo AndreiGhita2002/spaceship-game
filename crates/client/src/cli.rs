@@ -23,6 +23,7 @@ Starting point:
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
   --camera DEGREES    camera angle, 30 to 90
+  --look X,Y          point the camera here instead of at the player
   --biome NAME        towers, concrete or space
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
@@ -59,6 +60,7 @@ struct Options {
     pos: Option<Vec2>,
     ship: Option<Vec2>,
     camera: Option<f32>,
+    look: Option<Vec2>,
     light: Option<f32>,
     biome: Biome,
     unseen: Unseen,
@@ -84,6 +86,7 @@ pub fn run() {
     if let Some(pos) = options.ship {
         game.place_ship(pos);
     }
+    game.focus = options.look;
     let mut settings = Settings {
         debug: options.debug,
         biome: options.biome,
@@ -118,6 +121,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         pos: None,
         ship: None,
         camera: None,
+        look: None,
         light: None,
         biome: Biome::default(),
         unseen: Unseen::default(),
@@ -145,6 +149,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--ship" => {
                 let [x, y] = pair(&value()?, ',')?;
                 options.ship = Some(vec2(x, y));
+            }
+            "--look" => {
+                let [x, y] = pair(&value()?, ',')?;
+                options.look = Some(vec2(x, y));
             }
             "--camera" => {
                 let angle = number(&value()?)?;

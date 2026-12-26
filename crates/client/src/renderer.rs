@@ -26,7 +26,7 @@ const DUST_HEIGHT: u32 = 400;
 
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3, 6 => Float32];
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3, 6 => Float32x2];
 
 /// Matches `Globals` in `common.wgsl`.
 #[repr(C)]
@@ -383,9 +383,11 @@ pub struct Renderer {
 
     cube: Mesh,
     cylinder: Mesh,
+    sphere: Mesh,
     solid_cubes: DynamicBuffer,
     cubes: DynamicBuffer,
     cylinders: DynamicBuffer,
+    spheres: DynamicBuffer,
     egui: egui_wgpu::Renderer,
 }
 
@@ -441,7 +443,11 @@ impl Renderer {
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             })
         };
-        let scene_shader = shader(concat!(include_str!("common.wgsl"), include_str!("scene.wgsl")));
+        let scene_shader = shader(concat!(
+            include_str!("common.wgsl"),
+            include_str!("materials.wgsl"),
+            include_str!("scene.wgsl")
+        ));
         let dust_shader = shader(concat!(include_str!("common.wgsl"), include_str!("dust.wgsl")));
 
         let distance_pipeline = Pipeline {
@@ -502,9 +508,11 @@ impl Renderer {
             targets: Targets::new(&device, format, size, &dust),
             cube: Mesh::new(&device, mesh::cube()),
             cylinder: Mesh::new(&device, mesh::cylinder()),
+            sphere: Mesh::new(&device, mesh::sphere()),
             solid_cubes: DynamicBuffer::new(&device),
             cubes: DynamicBuffer::new(&device),
             cylinders: DynamicBuffer::new(&device),
+            spheres: DynamicBuffer::new(&device),
             egui: egui_wgpu::Renderer::new(&device, format, Default::default()),
             device,
             queue,
@@ -587,6 +595,7 @@ impl Renderer {
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
             draw_mesh(&mut pass, &self.cube, &self.cubes);
             draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
+            draw_mesh(&mut pass, &self.sphere, &self.spheres);
         }
         self.render_ui(&mut encoder, view, ui);
         self.queue.submit([encoder.finish()]);
@@ -699,6 +708,7 @@ impl Renderer {
         self.solid_cubes.write(device, queue, &frame.scene.solid_cubes);
         self.cubes.write(device, queue, &frame.scene.cubes);
         self.cylinders.write(device, queue, &frame.scene.cylinders);
+        self.spheres.write(device, queue, &frame.scene.spheres);
     }
 }
 

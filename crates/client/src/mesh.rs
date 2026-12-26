@@ -1,4 +1,4 @@
-//! Placeholder meshes. Both fill a 1x1x1 box standing on z = 0, centred in x and y.
+//! Placeholder meshes. All of them fill a 1x1x1 box standing on z = 0, centred in x and y.
 
 use std::f32::consts::{PI, TAU};
 
@@ -57,13 +57,44 @@ pub fn cylinder() -> Mesh {
     mesh
 }
 
+/// Smooth, unlike the others. Its arcs go around it, and are only the right length at the middle.
+pub fn sphere() -> Mesh {
+    const AROUND: u16 = 64;
+    const RINGS: u16 = 32;
+    let mut mesh: Mesh = Default::default();
+    for ring in 0..=RINGS {
+        let (across, up) = (ring as f32 / RINGS as f32 * PI).sin_cos();
+        for i in 0..=AROUND {
+            let turn = i as f32 / AROUND as f32;
+            let (sin, cos) = (turn * TAU).sin_cos();
+            let normal = vec3(cos * across, sin * across, -up);
+            let pos = normal * 0.5 + vec3(0.0, 0.0, 0.5);
+            mesh.0.push(Vertex { pos, normal, arc: turn * PI });
+        }
+    }
+    let row = AROUND + 1;
+    for ring in 0..RINGS {
+        for i in 0..AROUND {
+            let a = ring * row + i;
+            // At the poles, one of the two triangles would have no area.
+            if ring > 0 {
+                mesh.1.extend([a, a + 1, a + row + 1]);
+            }
+            if ring < RINGS - 1 {
+                mesh.1.extend([a, a + row + 1, a + row]);
+            }
+        }
+    }
+    mesh
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn triangles_face_their_normals() {
-        for (vertices, indices) in [cube(), cylinder()] {
+        for (vertices, indices) in [cube(), cylinder(), sphere()] {
             for tri in indices.chunks(3) {
                 let [a, b, c] = [0, 1, 2].map(|i| vertices[tri[i] as usize]);
                 let facing = (b.pos - a.pos).cross(c.pos - a.pos);

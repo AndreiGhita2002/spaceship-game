@@ -70,6 +70,8 @@ pub struct Game {
     me: EntityId,
     unsimulated: f32,
     elevation: f32,
+    /// Look here instead of at the player. Only for testing.
+    pub focus: Option<Vec2>,
     zoom: Zoom,
     shake: f32,
     /// Made once, as walls can't change yet.
@@ -89,6 +91,7 @@ impl Game {
             me,
             unsimulated: 0.0,
             elevation: 0.0, // set every frame
+            focus: None,
             zoom: Zoom { target: 7.5, current: 7.5 },
             shake: 0.0,
             light_maps,
@@ -171,6 +174,10 @@ impl Game {
             let hurt = self.hurt.get(id).map_or(0.0, |t| t / HURT_TIME);
             scene.add_entity(entity, floor_z, *id == self.me, hurt);
         }
+        let time = self.previous.tick as f32 * DT + self.unsimulated;
+        if settings.debug {
+            scene.add_material_samples(time);
+        }
         if settings.show_nav {
             scene.add_nav(&view.nav, deck);
         }
@@ -183,7 +190,7 @@ impl Game {
             hull: view.layout.hull,
             ship_pos: view.ship.pos.truncate(),
             heading: view.ship.heading,
-            time: self.previous.tick as f32 * DT + self.unsimulated,
+            time,
             eye,
             facing: Vec2::from_angle(aim),
             visibility: vision::visibility_map(&view.layout.decks[deck], eye.truncate()),
@@ -284,6 +291,7 @@ impl Game {
     }
 
     fn camera(&self, focus: Vec3, screen: Vec2) -> Camera {
+        let focus = self.focus.map_or(focus, |at| at.extend(focus.z));
         Camera::new(focus, self.zoom.current, self.elevation, screen.x / screen.y)
     }
 

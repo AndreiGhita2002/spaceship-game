@@ -1,4 +1,5 @@
-// Draws every box and cylinder, and decides what the player is allowed to see. Follows common.wgsl.
+// Draws every box and cylinder, and decides what the player is allowed to see. Follows
+// common.wgsl and materials.wgsl.
 
 // Made by `fs_distance` and dust.wgsl, at a lower resolution than the screen.
 @group(1) @binding(0) var distances: texture_2d<f32>;
@@ -13,9 +14,13 @@ struct VsOut {
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) layer: i32,
-    @location(4) @interpolate(flat) wear: f32,
+    // The number of the material, and how worn it is
+    @location(4) @interpolate(flat) material: vec2<f32>,
     // Metres along the surface, sideways and up
     @location(5) surface: vec2<f32>,
+    // Where the material is attached: position and rotation. The whole ship shares one space.
+    @location(6) attached: vec3<f32>,
+    @location(7) @interpolate(flat) turn: vec4<f32>,
 }
 
 @vertex
@@ -26,7 +31,7 @@ fn vs_scene(
     @location(3) size_opacity: vec4<f32>,
     @location(4) rotation: vec4<f32>,
     @location(5) color: vec3<f32>,
-    @location(6) wear: f32,
+    @location(6) material: vec2<f32>,
     @location(7) arc: f32,
 ) -> VsOut {
     var out: VsOut;
@@ -35,12 +40,20 @@ fn vs_scene(
     out.clip = globals.view_proj * vec4<f32>(out.world, 1.0);
     out.color = vec4<f32>(decode(color), size_opacity.w);
     out.layer = i32(pos_layer.w);
-    out.wear = wear;
+    out.material = material;
+    out.attached = out.world;
+    out.turn = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     // Flat surfaces that line up share their plates, even if they are different boxes.
     let along = normalize(select(cross(vec3<f32>(0.0, 0.0, 1.0), out.normal), vec3<f32>(1.0, 0.0, 0.0), abs(out.normal.z) > 0.99));
     out.surface = vec2<f32>(dot(out.world, along), dot(out.world, cross(out.normal, along)));
     if arc >= 0.0 {
         out.surface = vec2<f32>(arc * size_opacity.x, pos.z * size_opacity.z + pos_layer.z);
+    }
+    if out.layer == SAMPLE {
+        // Turns together with its material.
+        out.attached = (pos - vec3<f32>(0.0, 0.0, 0.5)) * size_opacity.xyz;
+        out.turn = rotation;
+        out.surface = vec2<f32>(arc * size_opacity.x, out.attached.z + PLATE.y * 0.5);
     }
     return out;
 }
@@ -53,7 +66,7 @@ struct CeilingLight {
 }
 
 // Light from the ship's ceilings.
-fn ceiling_light(p: vec3<f32>, normal: vec3<f32>) -> CeilingLight {
+fn ceiling_light(p: vec3<f32>, normal: vec3<f32>, gloss: f32) -> CeilingLight {
     var sum = CeilingLight(vec3<f32>(0.0), vec3<f32>(0.0));
     let to_camera = normalize(globals.camera.xyz - p);
     for (var i = 0; i < MAX_LIGHTS; i++) {
@@ -71,91 +84,30 @@ fn ceiling_light(p: vec3<f32>, normal: vec3<f32>) -> CeilingLight {
         if strength * facing > 0.002 {
             let color = light.color.rgb * strength * unblocked(-offset.xy, i + 1, 0.25);
             sum.diffuse += color * facing;
-            sum.reflected += color * pow(max(dot(normal, normalize(dir + to_camera)), 0.0), 20.0);
+            sum.reflected += color * pow(max(dot(normal, normalize(dir + to_camera)), 0.0), gloss);
         }
     }
     sum.diffuse *= 4.0;
     return sum;
 }
 
-struct Surface {
-    color: vec3<f32>,
-    normal: vec3<f32>,
-    // How much it reflects lights like a mirror would
-    shine: f32,
-}
-
-// Size of the metal plates the ship is made of. Walls have one row of them per deck.
-const PLATE: vec2<f32> = vec2<f32>(2.0, 2.5);
-
-// 0..1 noise that is the same however a surface is turned or curved. `size` is the size of the
-// pattern in metres before it repeats, and its biggest blobs are a quarter of that.
-fn blotches(p: vec3<f32>, size: vec3<f32>) -> f32 {
-    // Turned, so that flat surfaces cut through the noise at an angle and hide its grid.
-    let turned = vec3<f32>(
-        dot(p, vec3<f32>(0.76, 0.48, 0.44)),
-        dot(p, vec3<f32>(-0.65, 0.56, 0.51)),
-        dot(p, vec3<f32>(0.0, -0.67, 0.74)),
-    );
-    return textureSampleLevel(noise, noise_sampler, turned / size, 0.0).r;
-}
-
-// Old painted steel plates: faded, scuffed down to the metal, with grime and a little rust in the
-// seams. `at` is the position along the surface in metres, for laying out the plates. All other
-// detail comes from `p`, so surfaces can have any shape. `wear` is 0..1.
-fn worn_metal(p: vec3<f32>, at: vec2<f32>, normal: vec3<f32>, paint: vec3<f32>, wear: f32, far: f32) -> Surface {
-    let pixel = pixel_size(far);
-    // Fine detail would shimmer from far away.
-    let close = clamp(1.4 - pixel / 0.03, 0.0, 1.0);
-
-    // Every other row of plates is shifted.
-    var grid = at;
-    grid.x += PLATE.x * 0.5 * floor(at.y / PLATE.y);
-    let cell = floor(grid / PLATE);
-    let part = grid - cell * PLATE;
-    let to_edge = min(part, PLATE - part);
-    let edge = min(to_edge.x, to_edge.y);
-    // No thinner than a pixel, but fainter instead.
-    let gap = max(0.016, pixel * 0.7);
-    let seam = (0.016 / gap) * (1.0 - smoothstep(gap * 0.5, gap * 1.5, edge));
-    let along = select(part.x, part.y, to_edge.x < to_edge.y);
-    let from_rivet = length(vec2<f32>(edge - 0.09, (fract(along / 0.25) - 0.5) * 0.25));
-    let rivet = close * (1.0 - smoothstep(0.018, 0.018 + max(pixel, 0.008), from_rivet));
-
-    let big = blotches(p, vec3<f32>(9.0));
-    let medium = blotches(p + 3.7, vec3<f32>(2.6));
-    let fine = mix(0.5, blotches(p + 1.3, vec3<f32>(0.5)), close);
-
-    var out: Surface;
-    // Uneven fading, and a slightly different batch of paint for each plate.
-    var color = paint * (0.88 + 0.18 * hash(cell + 11.0)) * (0.7 + 0.6 * big) * (0.9 + 0.2 * fine);
-    // Dirt gathers next to the seams.
-    let grime = (1.0 - smoothstep(0.0, 0.35, edge)) * medium;
-    color *= 1.0 - 0.45 * grime;
-
-    // Scuffs down to bare metal, mostly where the paint was thin already.
-    let level = medium * 0.6 + fine * 0.25 + big * 0.15;
-    let limit = 0.80 - 0.35 * wear;
-    let scuff = smoothstep(limit - 0.03, limit + 0.12, level);
-    color = mix(color, vec3<f32>(0.125, 0.125, 0.125) * (0.5 + fine), scuff * 0.7);
-
-    // Rust only starts where water stays, in some of the seams.
-    let damp = (1.0 - smoothstep(0.0, 0.16, edge)) * wear;
-    let rust = smoothstep(0.62, 0.80, big * 0.35 + medium * 0.4 + fine * 0.25 + damp * 0.27);
-    color = mix(color, vec3<f32>(0.115, 0.058, 0.033) * (0.6 + 0.8 * fine), rust * 0.75);
-
-    out.color = color * (1.0 - 0.7 * seam) * (1.0 + 0.3 * rivet);
-    out.shine = (0.10 + 0.22 * scuff) * (0.5 + fine) * (1.0 - rust) * (1.0 - seam);
-
-    // Slightly dented, so that light doesn't fall on it evenly.
-    let step = 0.05;
-    let slope = vec3<f32>(
-        blotches(p + 3.7 + vec3<f32>(step, 0.0, 0.0), vec3<f32>(2.6)),
-        blotches(p + 3.7 + vec3<f32>(0.0, step, 0.0), vec3<f32>(2.6)),
-        blotches(p + 3.7 + vec3<f32>(0.0, 0.0, step), vec3<f32>(2.6)),
-    ) - medium;
-    out.normal = normalize(normal - (slope - normal * dot(slope, normal)) / step * 0.06);
-    return out;
+// Light for looking at materials, the same everywhere: a big lamp, a weak one on the other side, and
+// a made up room to reflect.
+fn sample_light(surface: Surface, normal: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    let key = normalize(vec3<f32>(-0.38, 0.30, 0.85));
+    let fill = normalize(vec3<f32>(0.35, -0.90, 0.15));
+    let diffuse = 0.13 + 0.07 * normal.z + 1.05 * max(dot(normal, key), 0.0) + 0.16 * max(dot(normal, fill), 0.0);
+    // Everything reflects more at a flat angle.
+    let edge = pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), 5.0);
+    let any_reflection = step(0.001, surface.reflection.g);
+    let reflection = mix(surface.reflection, vec3<f32>(1.0), edge * 0.5 * any_reflection * surface.gloss / (surface.gloss + 40.0));
+    let mirrored = reflect(-view, normal);
+    // Rough surfaces blur the room into one grey.
+    let sharp = surface.gloss / (surface.gloss + 25.0);
+    let window = smoothstep(0.2, 0.75, dot(mirrored, fill)) * 0.5;
+    let room = mix(0.22, 0.06 + 0.5 * smoothstep(-0.15, 0.55, mirrored.z) + window, sharp);
+    let highlight = pow(max(dot(normal, normalize(key + view)), 0.0), surface.gloss) * (0.4 + surface.gloss * 0.035);
+    return surface.color * diffuse + reflection * (room + highlight) + surface.glow;
 }
 
 // Height of the concrete slabs that make up the ground, above the lowest ones.
@@ -417,17 +369,22 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     let camera = globals.camera.xyz;
     // Lights the port and stern sides differently, as those are the ones the camera sees.
     var normal = normalize(in.normal);
-    var surface = in.color.rgb;
-    var shine = 0.0;
-    if in.wear > 0.0 {
-        let far = distance(in.world, camera);
-        let metal = worn_metal(in.world, in.surface, normal, surface, in.wear, far);
-        surface = metal.color;
-        normal = metal.normal;
-        shine = metal.shine;
+    var surface = Surface(in.color.rgb, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    if in.material.x > 0.0 {
+        // Into the space of the material and back.
+        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+        let view = normalize(camera - in.world);
+        surface = material_surface(
+            i32(in.material.x), in.attached, in.surface, rotate(back, normal), rotate(back, view),
+            in.color.rgb, in.material.y, distance(in.world, camera),
+        );
+        normal = rotate(in.turn, surface.normal);
+        if in.layer == SAMPLE {
+            return vec4<f32>(encode(sample_light(surface, normal, view)), 1.0);
+        }
     }
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
-    var color = surface;
+    var color = surface.color;
     if in.layer == GROUND {
         color = concrete_ground(in.world, color, distance(in.world, camera));
     } else if in.layer == WALL {
@@ -442,8 +399,8 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     } else if in.layer == OUTSIDE || in.layer == DRIFTING {
         color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);
     } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW {
-        let light = ceiling_light(in.world, normal);
-        color = color * (sunlight * 0.3 + light.diffuse) + shine * light.reflected;
+        let light = ceiling_light(in.world, normal, surface.gloss);
+        color = color * (sunlight * 0.3 + light.diffuse) + surface.reflection * light.reflected + surface.glow;
     }
     var alpha = 1.0;
 
@@ -465,7 +422,7 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
     } else if in.layer == SHIP || in.layer == OTHER_DECK {
         // Remembered without its lighting, which may have changed.
         // Wear is fainter too, so that the walls stay easy to make out.
-        let plain = mix(in.color.rgb, surface, 0.55);
+        let plain = mix(in.color.rgb, surface.color, 0.55);
         let grey = dot(plain, vec3<f32>(0.3, 0.6, 0.1)) * sunlight;
         let remembered = grey * vec3<f32>(0.22, 0.26, 0.36);
         var visible = seen(in.world.xy);

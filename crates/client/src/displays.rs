@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 use glam::{Vec2, Vec3, vec2, vec3};
 use sim::{Blip, BlockKind, Display, DisplayKind, FlightMode, RadarMode, StationKind, World};
 
-use crate::scene::{Instance, Layer, Scene, instance};
+use crate::scene::{CAMERA_YAW, Instance, Layer, Scene, instance};
 
 const GREEN: Vec3 = vec3(0.3, 1.0, 0.5);
 const DIM_GREEN: Vec3 = vec3(0.08, 0.32, 0.18);
@@ -59,17 +59,40 @@ impl Canvas<'_> {
     /// Writes towards starboard, with the top of the letters towards the bow.
     /// `top_left` is the forward port corner.
     fn text(&mut self, text: &str, top_left: Vec2, color: Vec3) {
-        for (i, c) in text.chars().enumerate() {
-            let bits = glyph(c);
-            for bit in (0..15).filter(|bit| bits >> (14 - bit) & 1 == 1) {
-                let cell = vec2((i * 4 + bit % 3) as f32 + 0.5, -((bit / 3) as f32) - 0.5);
-                self.rect(top_left + cell * TEXT, Vec2::splat(TEXT), 0.0, 3, color);
-            }
+        for cell in text_cells(text) {
+            self.rect(top_left + cell * TEXT, Vec2::splat(TEXT), 0.0, 3, color);
         }
     }
 }
 
+/// The middle of every pixel of some text, in pixels to the right of and above its top left corner.
+fn text_cells(text: &str) -> impl Iterator<Item = Vec2> + '_ {
+    text.chars().enumerate().flat_map(|(i, c)| {
+        let bits = glyph(c);
+        (0..15)
+            .filter(move |bit| bits >> (14 - bit) & 1 == 1)
+            .map(move |bit| vec2((i * 4 + bit % 3) as f32 + 0.5, -((bit / 3) as f32) - 0.5))
+    })
+}
+
 impl Scene {
+    /// Big letters lying below something, straight on the screen.
+    pub fn add_sample_label(&mut self, text: &str, below: Vec3) {
+        const PIXEL: f32 = 0.07;
+        let top_left = vec2((text.len() * 4 - 1) as f32 * -0.5, -1.5 / PIXEL);
+        let on_screen = |at: Vec2| Vec2::from_angle(CAMERA_YAW).rotate(at * PIXEL);
+        // Readable in front of bright places too.
+        let plate = vec3(top_left.x * -2.0 + 3.0, 8.0, 0.0) * PIXEL + Vec3::Z * 0.01;
+        let middle = below + on_screen(vec2(0.0, top_left.y - 2.5)).extend(-0.03);
+        self.cubes.push(instance(middle, plate, CAMERA_YAW, Vec3::splat(0.06), Layer::Glow));
+        for cell in text_cells(text) {
+            let offset = on_screen(top_left + cell);
+            let size = vec3(PIXEL, PIXEL, 0.01);
+            let pos = below + offset.extend(0.0);
+            self.cubes.push(instance(pos, size, CAMERA_YAW, WHITE, Layer::Glow));
+        }
+    }
+
     pub fn add_display_contents(&mut self, world: &World, display: &Display, floor_z: f32) {
         let mut canvas = Canvas { out: &mut self.cubes, z: floor_z + SURFACE };
         match display.kind {
@@ -237,7 +260,7 @@ fn glyph(c: char) -> u16 {
         'T' => 0o72222,
         'U' => 0o55557,
         'V' => 0o55552,
-        'W' => 0o55775,
+        'W' => 0o55577,
         'X' => 0o55255,
         'Y' => 0o55222,
         'Z' => 0o71247,

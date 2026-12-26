@@ -1,6 +1,6 @@
 //! Turns world state into boxes and cylinders to draw. Everything is in ship-local space.
 
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_PI_4, PI};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
@@ -34,7 +34,46 @@ pub enum Layer {
     Drifting = 8,
     /// Like `Outside`, but with the surface of the megastructure's outer wall.
     Wall = 9,
+    /// Always fully drawn, in the same light everywhere, for looking at materials.
+    Sample = 10,
 }
+
+/// What a surface is made of. The shader draws them: values match `materials.wgsl`.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Material {
+    /// Just a colour.
+    Plain = 0,
+    /// Painted plates. Uses the colour of the instance and how worn it is.
+    WornMetal = 1,
+    /// Some of the paint, in the colour of the instance, is left.
+    Rust = 2,
+    Steel = 3,
+    Verdigris = 4,
+    Brass = 5,
+    Concrete = 6,
+    Bone = 7,
+    Flesh = 8,
+    Chitin = 9,
+    StainedGlass = 10,
+    Wax = 11,
+    Ember = 12,
+}
+
+/// The ones on show in debug mode.
+const SAMPLES: [(Material, &str); 12] = [
+    (Material::WornMetal, "WORN METAL"),
+    (Material::Rust, "RUST"),
+    (Material::Steel, "STEEL"),
+    (Material::Verdigris, "VERDIGRIS"),
+    (Material::Brass, "BRASS"),
+    (Material::Concrete, "CONCRETE"),
+    (Material::Bone, "BONE"),
+    (Material::Flesh, "FLESH"),
+    (Material::Chitin, "CHITIN"),
+    (Material::StainedGlass, "STAINED GLASS"),
+    (Material::Wax, "WAX"),
+    (Material::Ember, "EMBER"),
+];
 
 /// Colours that belong to a biome.
 pub struct Palette {
@@ -82,7 +121,9 @@ pub struct Instance {
     /// Quaternion, around `pos`.
     pub rotation: [f32; 4],
     pub color: Vec3,
-    /// 0 for a plain surface, up to 1 for very worn metal. The shader draws it, on any shape.
+    /// A `Material`.
+    pub material: f32,
+    /// 0..1, for the materials that use it.
     pub wear: f32,
 }
 
@@ -93,6 +134,7 @@ pub struct Scene {
     /// Drawn after everything solid, because creatures fade at the edge of vision.
     pub cubes: Vec<Instance>,
     pub cylinders: Vec<Instance>,
+    pub spheres: Vec<Instance>,
     /// On the megastructure.
     pub lamps: Vec<Light>,
     /// On the ship's ceilings, in the same order as `vision::light_maps`.
@@ -120,6 +162,7 @@ pub fn instance(pos: Vec3, size: Vec3, yaw: f32, color: Vec3, layer: Layer) -> I
         opacity: 1.0,
         rotation: Quat::from_rotation_z(yaw).to_array(),
         color,
+        material: Material::Plain as u8 as f32,
         wear: 0.0,
     }
 }
@@ -135,7 +178,8 @@ fn on_deck(rect: Rect, z: f32, height: f32, color: Vec3, layer: Layer) -> Instan
 }
 
 fn worn(wear: f32, instance: Instance) -> Instance {
-    Instance { wear, ..instance }
+    let material = if wear > 0.0 { Material::WornMetal } else { Material::Plain };
+    Instance { material: material as u8 as f32, wear, ..instance }
 }
 
 /// Where the local player is looking from.
@@ -391,6 +435,28 @@ impl Scene {
                     Layer::Drifting,
                 ));
             }
+        }
+    }
+
+    /// A sphere of every material, beside the ship on the port side. Not part of the world.
+    pub fn add_material_samples(&mut self, time: f32) {
+        // Exactly six metal plates around.
+        const DIAMETER: f32 = 12.0 / PI;
+        const SPACING: f32 = 5.6;
+        const PER_ROW: usize = 4;
+        for (i, (material, name)) in SAMPLES.into_iter().enumerate() {
+            let (row, column) = ((i / PER_ROW) as f32, (i % PER_ROW) as f32);
+            let along = (PER_ROW as f32 - 1.0) * 0.5 - column;
+            let center = vec3(-12.0 - row * SPACING, along * SPACING, -1.0);
+            // Leaning, so that more than the sides comes into view.
+            let rotation = Quat::from_rotation_y(-0.3) * Quat::from_rotation_z(time * 0.2);
+            let size = Vec3::splat(DIAMETER);
+            self.spheres.push(Instance {
+                material: material as u8 as f32,
+                wear: WALL_WEAR,
+                ..tumbling(center, size, rotation, WALL_COLOR, Layer::Sample)
+            });
+            self.add_sample_label(name, center - Vec3::Z * DIAMETER * 0.5);
         }
     }
 

@@ -52,6 +52,7 @@ const OUTSIDE_GLOW: i32 = 6;
 const GROUND: i32 = 7;
 const DRIFTING: i32 = 8;
 const WALL: i32 = 9;
+const SAMPLE: i32 = 10;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
