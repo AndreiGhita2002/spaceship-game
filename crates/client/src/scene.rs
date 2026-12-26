@@ -50,23 +50,54 @@ pub enum Material {
     Steel = 3,
     Verdigris = 4,
     Brass = 5,
-    Concrete = 6,
-    Bone = 7,
-    Flesh = 8,
-    Chitin = 9,
-    StainedGlass = 10,
-    Wax = 11,
-    Ember = 12,
+    Bone = 6,
+    Flesh = 7,
+    Chitin = 8,
+    StainedGlass = 9,
+    Wax = 10,
+    Ember = 11,
+    // In `walls.wgsl`.
+    Concrete = 12,
+    GlassBlocks = 13,
+    Planks = 14,
+    ScribbledDoor = 15,
+    Moss = 16,
+    Rug = 17,
+    Mosaic = 18,
+    TreadPlate = 19,
+    ScrapedPaint = 20,
+    PeelingPlaster = 21,
+    Mould = 22,
+    CrackedPaint = 23,
+    StationTiles = 24,
+    RustSheet = 25,
+    MetalStrips = 26,
+    PinkPlaster = 27,
 }
 
-/// The ones on show in debug mode.
-const SAMPLES: [(Material, &str); 12] = [
+/// The ones on show in debug mode, in rows of `PER_ROW`.
+const SAMPLES: [(Material, &str); 27] = [
+    (Material::GlassBlocks, "GLASS BLOCKS"),
+    (Material::Planks, "PLANKS"),
+    (Material::Concrete, "CONCRETE"),
+    (Material::ScribbledDoor, "DOOR"),
+    (Material::Moss, "MOSS"),
+    (Material::Rug, "RUG"),
+    (Material::Mosaic, "MOSAIC"),
+    (Material::TreadPlate, "TREAD PLATE"),
+    (Material::ScrapedPaint, "SCRAPED PAINT"),
+    (Material::PeelingPlaster, "PLASTER"),
+    (Material::Mould, "MOULD"),
+    (Material::CrackedPaint, "CRACKED PAINT"),
+    (Material::StationTiles, "TILES"),
+    (Material::RustSheet, "RUST SHEET"),
+    (Material::MetalStrips, "METAL STRIPS"),
+    (Material::PinkPlaster, "PINK PLASTER"),
     (Material::WornMetal, "WORN METAL"),
     (Material::Rust, "RUST"),
     (Material::Steel, "STEEL"),
     (Material::Verdigris, "VERDIGRIS"),
     (Material::Brass, "BRASS"),
-    (Material::Concrete, "CONCRETE"),
     (Material::Bone, "BONE"),
     (Material::Flesh, "FLESH"),
     (Material::Chitin, "CHITIN"),
@@ -444,12 +475,16 @@ impl Scene {
         const DIAMETER: f32 = 12.0 / PI;
         const SPACING: f32 = 5.6;
         const PER_ROW: usize = 4;
+        // The first four rows stand apart from the rest.
+        const FIRST_BLOCK: usize = 4;
+        // Leaning away from the camera, so that it looks at their sides and not at the poles.
+        let lean = Quat::from_axis_angle(Vec2::from_angle(CAMERA_YAW).extend(0.0), -0.65);
+        let rotation = lean * Quat::from_rotation_z(time * 0.2 - CAMERA_YAW);
         for (i, (material, name)) in SAMPLES.into_iter().enumerate() {
-            let (row, column) = ((i / PER_ROW) as f32, (i % PER_ROW) as f32);
+            let (row, column) = (i / PER_ROW, (i % PER_ROW) as f32);
+            let gap = if row < FIRST_BLOCK { 0.0 } else { 3.0 };
             let along = (PER_ROW as f32 - 1.0) * 0.5 - column;
-            let center = vec3(-12.0 - row * SPACING, along * SPACING, -1.0);
-            // Leaning, so that more than the sides comes into view.
-            let rotation = Quat::from_rotation_y(-0.3) * Quat::from_rotation_z(time * 0.2);
+            let center = vec3(-12.0 - row as f32 * SPACING - gap, along * SPACING, -1.0);
             let size = Vec3::splat(DIAMETER);
             self.spheres.push(Instance {
                 material: material as u8 as f32,

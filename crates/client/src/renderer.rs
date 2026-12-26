@@ -446,6 +446,7 @@ impl Renderer {
         let scene_shader = shader(concat!(
             include_str!("common.wgsl"),
             include_str!("materials.wgsl"),
+            include_str!("walls.wgsl"),
             include_str!("scene.wgsl")
         ));
         let dust_shader = shader(concat!(include_str!("common.wgsl"), include_str!("dust.wgsl")));

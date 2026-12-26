@@ -1,5 +1,5 @@
 // What surfaces are made of. All of it is worked out from noise, so there is nothing to download and
-// it fits any shape. Follows common.wgsl and comes before scene.wgsl, which has the bindings.
+// it fits any shape. Follows common.wgsl. walls.wgsl has more of them, and scene.wgsl the bindings.
 
 struct Surface {
     color: vec3<f32>,
@@ -13,21 +13,67 @@ struct Surface {
 }
 
 // These match scene.rs `Material`. 0 is a plain colour.
+const PLAIN: i32 = 0;
 const WORN_METAL: i32 = 1;
 const RUST: i32 = 2;
 const STEEL: i32 = 3;
 const VERDIGRIS: i32 = 4;
 const BRASS: i32 = 5;
-const CONCRETE: i32 = 6;
-const BONE: i32 = 7;
-const FLESH: i32 = 8;
-const CHITIN: i32 = 9;
-const STAINED_GLASS: i32 = 10;
-const WAX: i32 = 11;
-const EMBER: i32 = 12;
+const BONE: i32 = 6;
+const FLESH: i32 = 7;
+const CHITIN: i32 = 8;
+const STAINED_GLASS: i32 = 9;
+const WAX: i32 = 10;
+const EMBER: i32 = 11;
+// The ones from here on are in walls.wgsl.
+const CONCRETE: i32 = 12;
+const GLASS_BLOCKS: i32 = 13;
+const PLANKS: i32 = 14;
+const SCRIBBLED_DOOR: i32 = 15;
+const MOSS: i32 = 16;
+const RUG: i32 = 17;
+const MOSAIC: i32 = 18;
+const TREAD_PLATE: i32 = 19;
+const SCRAPED_PAINT: i32 = 20;
+const PEELING_PLASTER: i32 = 21;
+const MOULD: i32 = 22;
+const CRACKED_PAINT: i32 = 23;
+const STATION_TILES: i32 = 24;
+const RUST_SHEET: i32 = 25;
+const METAL_STRIPS: i32 = 26;
+const PINK_PLASTER: i32 = 27;
 
 // Size of the metal plates the ship is made of. Walls have one row of them per deck.
 const PLATE: vec2<f32> = vec2<f32>(2.0, 2.5);
+
+// 0..1: is a pixel of this many metres small enough? Fine detail would shimmer from far away.
+fn fine_detail(pixel: f32) -> f32 {
+    return clamp(1.4 - pixel / 0.03, 0.0, 1.0);
+}
+
+// Everything a material can know about the point it is drawing.
+struct Spot {
+    // In the space of whatever the material is stuck to
+    p: vec3<f32>,
+    // Metres along the surface, for things that are laid out on it: x sideways, y up
+    at: vec2<f32>,
+    // The directions of `at.x` and `at.y`
+    u: vec3<f32>,
+    v: vec3<f32>,
+    normal: vec3<f32>,
+    // Size of a pixel in metres, and 0..1: is it close enough for fine detail?
+    pixel: f32,
+    close: f32,
+}
+
+// `at` is the position along the surface, if it matters. Up is as far up as the surface allows.
+fn spot_at(p: vec3<f32>, at: vec2<f32>, normal: vec3<f32>, far: f32) -> Spot {
+    let upright = abs(normal.z) < 0.99;
+    let sideways = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-normal.y, normal.x, 0.0), upright);
+    let u = normalize(sideways - normal * dot(sideways, normal));
+    let pixel = pixel_size(far);
+    return Spot(p, at, u, cross(normal, u), normal, pixel, fine_detail(pixel));
+}
 
 // 0..1 noise that is the same however a surface is turned or curved. `size` is the size of the
 // pattern in metres before it repeats, and its biggest blobs are a quarter of that.
@@ -46,8 +92,7 @@ fn blotches(p: vec3<f32>, size: vec3<f32>) -> f32 {
 // detail comes from `p`, so surfaces can have any shape. `wear` is 0..1.
 fn worn_metal(p: vec3<f32>, at: vec2<f32>, normal: vec3<f32>, paint: vec3<f32>, wear: f32, far: f32) -> Surface {
     let pixel = pixel_size(far);
-    // Fine detail would shimmer from far away.
-    let close = clamp(1.4 - pixel / 0.03, 0.0, 1.0);
+    let close = fine_detail(pixel);
 
     // Every other row of plates is shifted.
     var grid = at;
@@ -268,30 +313,6 @@ fn brass(p: vec3<f32>, at: vec2<f32>, normal: vec3<f32>, pixel: f32, close: f32)
     return Surface(color, dent(normalize(normal + tilt * close), rough, 1.0), reflection, 42.0, vec3<f32>(0.0));
 }
 
-// Cast in wooden moulds, and weathered since.
-fn concrete(p: vec3<f32>, at: vec2<f32>, normal: vec3<f32>, pixel: f32, close: f32) -> Surface {
-    let board = floor(at.y / 0.42);
-    let to_seam = (0.5 - abs(fract(at.y / 0.42) - 0.5)) * 0.42;
-    let gap = max(0.012, pixel * 0.7);
-    let seam = (0.012 / gap) * (1.0 - smoothstep(gap * 0.5, gap * 1.6, to_seam));
-    let big = blotches(p, vec3<f32>(7.0));
-    let medium = blotches(p + 3.7, vec3<f32>(1.5));
-    let fine = mix(0.5, blotches(p + 1.3, vec3<f32>(0.25)), close);
-    let wood = streaks(p, vec3<f32>(4.0, 4.0, 0.35)) - 0.5;
-    var shade = 0.75 + 0.45 * (big - 0.5) + 0.4 * (medium - 0.5) + 0.25 * (fine - 0.5) + 0.12 * wood * close;
-    shade *= 0.92 + 0.16 * hash(vec2<f32>(board, 3.0));
-    // Water stains.
-    let stain = smoothstep(0.52, 0.75, streaks(p, vec3<f32>(1.8, 1.8, 14.0)) * 0.75 + big * 0.25);
-    shade *= 1.0 - 0.45 * stain;
-    // Air bubbles left in the surface.
-    let bubble = cells(p / 0.21);
-    let size = 0.04 + 0.16 * bubble.id.x * step(0.62, bubble.id.y);
-    let hole = close * step(0.62, bubble.id.y) * (1.0 - smoothstep(size, size + 0.05, length(bubble.from_center)));
-    var color = vec3<f32>(0.36, 0.35, 0.33) * shade * (1.0 - 0.65 * seam) * (1.0 - 0.7 * hole);
-    let slope = blotch_slope(p + 1.3, 0.25) * 0.010 * close + blotch_slope(p + 3.7, 1.5) * 0.025;
-    return Surface(color, dent(normal, slope, 1.0), vec3<f32>(0.0), 8.0, vec3<f32>(0.0));
-}
-
 // Yellowed, cracked bone, or the glaze on very old ceramic.
 fn bone(p: vec3<f32>, normal: vec3<f32>, pixel: f32, close: f32) -> Surface {
     let medium = blotches(p + 3.7, vec3<f32>(2.2));
@@ -436,29 +457,29 @@ fn ember(p: vec3<f32>, normal: vec3<f32>, pixel: f32, close: f32) -> Surface {
     return Surface(color, bent, vec3<f32>(0.07) * (1.0 - crack), 14.0, glow);
 }
 
-// The surface of a material at `p`, which is in the space of whatever the material is stuck to, as
-// are `normal` and `view`, the direction to the camera. `at` is the position along the surface.
-// `paint` and `wear` only matter to some. `far` is the distance to the camera.
+// The surface of a material. `spot` is in the space of whatever the material is stuck to, and so is
+// `view`, the direction to the camera. `paint` and `wear` only matter to some. `far` is the distance
+// to the camera.
 fn material_surface(
-    material: i32, p: vec3<f32>, at: vec2<f32>, normal: vec3<f32>, view: vec3<f32>,
-    paint: vec3<f32>, wear: f32, far: f32,
+    material: i32, spot: Spot, view: vec3<f32>, paint: vec3<f32>, wear: f32, far: f32,
 ) -> Surface {
-    let pixel = pixel_size(far);
-    // Fine detail would shimmer from far away.
-    let close = clamp(1.4 - pixel / 0.03, 0.0, 1.0);
+    let p = spot.p;
+    let normal = spot.normal;
+    let pixel = spot.pixel;
+    let close = spot.close;
     switch material {
-        case WORN_METAL: { return worn_metal(p, at, normal, paint, wear, far); }
+        case PLAIN: { return Surface(paint, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0)); }
+        case WORN_METAL: { return worn_metal(p, spot.at, normal, paint, wear, far); }
         case RUST: { return rust(p, normal, paint, close); }
         case STEEL: { return steel(p, normal, close); }
         case VERDIGRIS: { return verdigris(p, normal, close); }
-        case BRASS: { return brass(p, at, normal, pixel, close); }
-        case CONCRETE: { return concrete(p, at, normal, pixel, close); }
+        case BRASS: { return brass(p, spot.at, normal, pixel, close); }
         case BONE: { return bone(p, normal, pixel, close); }
         case FLESH: { return flesh(p, normal, close); }
         case CHITIN: { return chitin(p, normal, view, close); }
         case STAINED_GLASS: { return stained_glass(p, normal, pixel); }
         case WAX: { return wax(p, normal, view, close); }
         case EMBER: { return ember(p, normal, pixel, close); }
-        default: { return Surface(paint, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0)); }
+        default: { return wall_surface(material, spot); }
     }
 }

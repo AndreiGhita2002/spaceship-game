@@ -34,6 +34,8 @@ cargo run -- --pos 2.6,4.2 --run 'aim:-90 2 click:1.5' --state
 cargo run -- --pos 0,7.2 --run 'aim:90 E 2 W:3' --screenshot /tmp/helm.png
 ```
 Still check the web build too when touching rendering, input or `app.rs`.
+Chrome is stricter about WGSL than native: a shader that works natively can leave the web build black
+(for example, it wants brackets when mixing `>>` and `&`).
 
 ## Architecture
 - `crates/sim`: the whole game state and its rules. No rendering, IO, clocks or windowing.
@@ -109,15 +111,18 @@ Still check the web build too when touching rendering, input or `app.rs`.
 
 ### Rendering
 - Shaders: `common.wgsl` is added to the start of `scene.wgsl` and `dust.wgsl`, and `materials.wgsl`
-  goes in between for the scene.
+  and `walls.wgsl` go in between for the scene.
 - Passes: distance to the outside (small), dust (small), then the scene, which lays the dust over
   outside surfaces only. Dust is raymarched through noise made at startup (`noise.rs`), and
   stays below the flight plane so that it never hides gameplay objects. It is only visual.
 - `Material` (`scene.rs`, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a
-  function that returns a `Surface`: colour, normal, reflection and glow. Add new ones to `SAMPLES`
+  function that takes a `Spot` or parts of it and returns a `Surface`: colour, normal, reflection and glow. Add new ones to `SAMPLES`
   too: debug mode shows a sphere of each to port of the ship, all in the same light in every biome
-  (`sample_light`). They are only visual. Look at them with `--debug --look -17,0`. Reflections of a room only
+  (`sample_light`). They are only visual. Look at them with `--debug --look -19,-1 --run 'zoom:-10'`. Reflections of a room only
   exist in that light, so metals look duller on the ship.
+- `walls.wgsl` has the materials from Iulia's board of inspiration, shown in the four rows closest to the ship.
+  Many are laid out on `Spot::at` (metres sideways and up). `spot_on_ball` provides that for the spheres; their
+  patterns must repeat every 3 m to join up there. Peeling layers use `coat`.
 - The ship is worn metal. The detail of materials comes from 3D noise, so it fits any shape. Only the plates need a position along the
   surface: curved meshes provide it (`Vertex::arc`), and the shader works it out for flat ones.
 - Colours are written as they look on screen. `Layer::Glow` and `Layer::OutsideGlow` are not lit.

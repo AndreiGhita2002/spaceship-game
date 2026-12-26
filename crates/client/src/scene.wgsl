@@ -374,10 +374,14 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
         // Into the space of the material and back.
         let back = vec4<f32>(-in.turn.xyz, in.turn.w);
         let view = normalize(camera - in.world);
-        surface = material_surface(
-            i32(in.material.x), in.attached, in.surface, rotate(back, normal), rotate(back, view),
-            in.color.rgb, in.material.y, distance(in.world, camera),
-        );
+        let own_normal = rotate(back, normal);
+        let far = distance(in.world, camera);
+        let material = i32(in.material.x);
+        var spot = spot_at(in.attached, in.surface, own_normal, far);
+        if in.layer == SAMPLE && material >= CONCRETE {
+            spot = spot_on_ball(in.attached, own_normal, far);
+        }
+        surface = material_surface(material, spot, rotate(back, view), in.color.rgb, in.material.y, far);
         normal = rotate(in.turn, surface.normal);
         if in.layer == SAMPLE {
             return vec4<f32>(encode(sample_light(surface, normal, view)), 1.0);
