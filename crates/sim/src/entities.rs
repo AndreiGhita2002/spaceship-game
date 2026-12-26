@@ -7,15 +7,16 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Debris, Frame, Hatch, Layout, NavMesh, NavPoint, Radar, Ship, StationKind,
-    megastructure::Column,
+    Anatomy, Body, Debris, Feet, Frame, Hatch, Layout, NavMesh, NavPoint, Parts, Piece, Radar,
+    Ship, StationKind, megastructure::Column,
 };
 
 components! {
     /// Everything in the world. An entity is a
     /// - ship: `Frame`, `Structure`, `Ship`, `Radar`
     /// - surface to walk on: `Frame`, `Structure`
-    /// - person: `Place`, `Body`, `Health`, and `Crew` or `Npc`
+    /// - person or creature: `Place`, `Anatomy`, `Parts`, `Body`, `Feet`, and `Crew` or `Npc`
+    /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
     /// - station: `Place`, `Station`
     /// - hatch: `Place`, `Door`
     /// - obstacle: `Column` or `Debris`
@@ -25,8 +26,11 @@ components! {
         ships: Ship,
         radars: Radar,
         places: Place,
+        anatomies: Anatomy,
+        parts: Parts,
         bodies: Body,
-        healths: Health,
+        feet: Feet,
+        pieces: Piece,
         crews: Crew,
         npcs: Npc,
         stations: Station,
@@ -36,9 +40,10 @@ components! {
     }
 }
 
-// `Radar` has its own way.
+// `Radar` and `Feet` have their own way.
 whole_components!(
-    Frame, Structure, Ship, Place, Body, Health, Crew, Npc, Station, Door, Column, Debris,
+    Frame, Structure, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Npc, Station, Door, Column,
+    Debris,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.
@@ -92,30 +97,6 @@ impl PartialEq for Structure {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Body {
-    pub radius: f32,
-    /// Angle from +X, relative to the frame it is on.
-    pub facing: f32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Health {
-    pub now: f32,
-    pub max: f32,
-}
-
-impl Health {
-    pub fn full(max: f32) -> Self {
-        Self { now: max, max }
-    }
-
-    /// The dead stay in the world as corpses.
-    pub fn alive(&self) -> bool {
-        self.now > 0.0
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
     Wrench,
@@ -123,6 +104,16 @@ pub enum Item {
     Scanner,
     Medkit,
     Flare,
+}
+
+impl Item {
+    /// How many it takes to use it well. Fewer make it harder, but never impossible.
+    pub fn hands(self) -> usize {
+        match self {
+            Self::Gun | Self::Medkit => 2,
+            Self::Wrench | Self::Scanner | Self::Flare => 1,
+        }
+    }
 }
 
 pub const INVENTORY_SLOTS: usize = 5;
@@ -134,11 +125,17 @@ pub struct Crew {
     pub selected: Option<usize>,
     /// First tick at which the gun can fire again.
     pub gun_ready_at: u64,
+    /// A severed part, held in both hands instead of an item.
+    pub carrying: Option<Entity>,
 }
 
 impl Crew {
     pub fn held(&self) -> Option<Item> {
-        self.selected.and_then(|slot| self.inventory[slot])
+        self.selected.filter(|_| self.carrying.is_none()).and_then(|slot| self.inventory[slot])
+    }
+
+    pub fn hands_needed(&self) -> usize {
+        if self.carrying.is_some() { 2 } else { self.held().map_or(0, Item::hands) }
     }
 }
 
@@ -149,6 +146,8 @@ pub struct Npc {
     pub target: usize,
     /// Corners left on the way to the target. Empty before setting off.
     pub path: Vec<NavPoint>,
+    /// Compared to how fast its body can go.
+    pub pace: f32,
 }
 
 /// Used by one person at a time.

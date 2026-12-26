@@ -5,16 +5,16 @@ use std::{collections::BTreeMap, f32::consts::PI, f32::consts::TAU, sync::Arc};
 use engine::net::{Client, Server, Status, memory_pair};
 use glam::{Vec2, Vec3, vec2};
 use sim::{
-    Biome, DT, Entity, Event, Frame, Join, Layout, NavPoint, Place, PlayerInput, Rect, StationKind,
-    World,
+    Biome, DT, Entity, Event, Frame, Join, Layout, Place, PlayerInput, Rect, StationKind, World,
 };
 
 use crate::{
+    bodies::{self, Look, Motions},
     hud::{Settings, Unseen},
     input::Input,
     scene::{
-        CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, LAMP_COLOR, Light, MAX_FRAMES,
-        MAX_LIGHTS, PersonLook, Scene, Viewer,
+        CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, LAMP_COLOR, Layer, Light, MAX_FRAMES,
+        MAX_LIGHTS, Scene, Viewer,
     },
     vision::{self, DeckLight, LightMaps},
 };
@@ -56,9 +56,8 @@ pub struct Picture {
 struct Tracer {
     on: Entity,
     deck: usize,
-    from: Vec2,
-    to: Vec2,
-    z: f32,
+    from: Vec3,
+    to: Vec3,
     time_left: f32,
 }
 
@@ -148,6 +147,7 @@ pub struct Game {
     light_maps: LightMaps,
     tracers: Vec<Tracer>,
     hurt: BTreeMap<Entity, f32>,
+    motions: Motions,
     corrections: Corrections,
 }
 
@@ -186,6 +186,7 @@ impl Game {
             light_maps: LightMaps::default(),
             tracers: Vec::new(),
             hurt: BTreeMap::new(),
+            motions: Motions::default(),
             corrections: Corrections::default(),
         })
     }
@@ -281,26 +282,25 @@ impl Game {
         self.zoom.update(input.take_scroll(), if settings.debug { 120.0 } else { 19.0 }, dt);
 
         self.receive();
-        let aim = input.aim.unwrap_or_else(|| {
-            let view = self.interpolated();
-            let eye = self.eye(&view, &self.base(&view));
-            self.aim(eye, input.cursor, screen)
-        });
+        let (aim, slope) = match input.aim {
+            Some(aim) => (aim, input.slope),
+            None => self.aim(&self.interpolated(), input.cursor, screen),
+        };
         self.unsimulated += dt;
         while self.unsimulated >= DT {
             self.unsimulated -= DT;
-            self.tick(input, settings, aim);
+            self.tick(input, settings, aim, slope);
         }
 
         self.follow_turn();
         let mut view = self.interpolated();
         let me = self.me();
         view.entities.bodies[me].facing = aim; // don't make the mouse wait for a tick
-        self.picture(&view, screen, settings, aim)
+        self.picture(&view, screen, settings, aim, dt)
     }
 
     /// Runs one tick.
-    fn tick(&mut self, input: &mut Input, settings: &Settings, aim: f32) {
+    fn tick(&mut self, input: &mut Input, settings: &mut Settings, aim: f32, slope: f32) {
         // Walking follows the screen; at the helm the keys are thrust and turn.
         let using = self.world().station_used_by(self.me());
         let movement = match using {
@@ -311,11 +311,15 @@ impl Game {
         let events = self.client.send(PlayerInput {
             movement,
             aim,
+            slope,
             fire: input.take_fire(),
             interact: input.take_interact(),
+            jump: input.take_jump(),
+            crouch: input.crouching(),
             slot: input.take_slot(),
             noclip: settings.debug,
             biome: (settings.biome != biome).then_some(settings.biome),
+            toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });
         self.show(events);
         if let Some((server, _)) = &mut self.alone {
@@ -344,14 +348,10 @@ impl Game {
                 }
                 Event::Impact { .. } => {}
                 Event::Shot { on, deck, from, to, hit, .. } => {
-                    let Some(structure) = self.world().entities.structures.get(on) else {
-                        continue;
-                    };
-                    let z = structure.nav.height(NavPoint { deck, pos: from }) + EYE_HEIGHT;
                     // Start the visible streak at the barrel rather than inside the shooter.
                     let from = from + (to - from).clamp_length_max(0.9);
-                    self.tracers.push(Tracer { on, deck, from, to, z, time_left: TRACER_TIME });
-                    if let Some(target) = hit {
+                    self.tracers.push(Tracer { on, deck, from, to, time_left: TRACER_TIME });
+                    if let Some((target, _)) = hit {
                         self.hurt.insert(target, HURT_TIME);
                     }
                 }
@@ -377,7 +377,14 @@ impl Game {
         self.stood_on = Some((on, heading));
     }
 
-    fn picture(&mut self, view: &World, screen: Vec2, settings: &Settings, aim: f32) -> Picture {
+    fn picture(
+        &mut self,
+        view: &World,
+        screen: Vec2,
+        settings: &Settings,
+        aim: f32,
+        dt: f32,
+    ) -> Picture {
         let me = self.me();
         let entities = &view.entities;
         let place = entities.places[me];
@@ -415,7 +422,10 @@ impl Game {
         scene.pick_lamps(eye);
         scene.add_debris(view, &base);
 
-        for (person, (_, there)) in (&entities.bodies, &entities.places).join() {
+        // Bodies, and what came off them.
+        self.motions.tidy(view);
+        let now = self.now();
+        for (entity, (plan, there)) in (&entities.anatomies, &entities.places).join() {
             let Some(frame) = number(there.on) else { continue };
             // Other decks are out of sight, but the stairs between are not. Neither is what is
             // going on below, outside.
@@ -427,13 +437,25 @@ impl Game {
             if !view.same_level(place, *there) && !on_shared_stairs && !visible {
                 continue;
             }
-            let look = PersonLook {
-                floor_z: entities.structures[there.on].nav.height(there.point()),
-                is_local: person == me,
-                hurt: self.hurt.get(&person).map_or(0.0, |t| t / HURT_TIME),
-                camera_yaw: CAMERA_YAW + self.turning - frames[frame].heading,
-            };
-            scene.within(frame, |scene| scene.add_person(view, person, look));
+            let layer = if entity == me { Layer::Always } else { Layer::Creature };
+            if !entities.bodies.has(entity) {
+                let boxes = bodies::piece(view, entity, now, layer);
+                scene.within(frame, |scene| scene.add_boxes(boxes));
+                continue;
+            }
+            let hurt = self.hurt.get(&entity).map_or(0.0, |t| t / HURT_TIME);
+            let pose = self.motions.pose(view, entity, now, hurt, dt);
+            let player = entities.crews.get(entity).map(|crew| crew.player);
+            let look = Look::new(player, layer, view.alive(entity), hurt);
+            let life = entities.parts[entity].life(plan);
+            let above = pose.at(plan, plan.root().tip).z.max(pose.pivot.z) + 0.5;
+            let yaw = CAMERA_YAW + self.turning - frames[frame].heading;
+            scene.within(frame, |scene| {
+                scene.add_boxes(bodies::person(view, entity, &pose, look));
+                if life > 0.0 && life < 1.0 {
+                    scene.add_health_bar(there.pos.extend(above), life, yaw, layer);
+                }
+            });
         }
         let time = (view.tick as f32 - 1.0) * DT + self.unsimulated;
         if settings.debug && entities.ships.has(place.on) {
@@ -445,10 +467,10 @@ impl Game {
         }
         for t in &self.tracers {
             if let Some(frame) = number(t.on)
-                && view.same_level(place, Place { on: t.on, deck: t.deck, pos: t.from })
+                && view.same_level(place, Place { on: t.on, deck: t.deck, pos: t.from.truncate() })
             {
                 scene.within(frame, |scene| {
-                    scene.add_tracer(t.from, t.to, t.z, t.time_left / TRACER_TIME);
+                    scene.add_tracer(t.from, t.to, t.time_left / TRACER_TIME);
                 });
             }
         }
@@ -559,13 +581,43 @@ impl Game {
         Camera::new(focus, self.zoom.current, self.elevation, yaw, screen.x / screen.y)
     }
 
-    fn aim(&self, eye: Vec3, cursor: Vec2, screen: Vec2) -> f32 {
+    /// The moment that `interpolated` shows, in ticks after the last one.
+    fn now(&self) -> f32 {
+        self.unsimulated / DT - 1.0
+    }
+
+    /// Where the cursor points: which way, and how steeply. That is at a part of a body if there is
+    /// one under it, and otherwise level.
+    fn aim(&self, view: &World, cursor: Vec2, screen: Vec2) -> (f32, f32) {
+        let (me, base) = (self.me(), self.base(view));
+        let place = view.entities.places[me];
+        let eye = self.eye(view, &base);
+        let hold = view.pose(me, self.now()).hold.z + eye.z - EYE_HEIGHT - self.floor(view, me);
         let ndc = (cursor / screen * 2.0 - 1.0) * vec2(1.0, -1.0);
-        let offset = self.camera(eye, screen).pick(ndc, eye.z) - eye.truncate();
-        if offset.length() < 0.05 {
-            return self.world().entities.bodies[self.me()].facing;
+        let camera = self.camera(eye, screen);
+        // Relative to the frame itself instead of `base`, which is at height 0.
+        let lift = Vec3::Z * view.entities.frames[place.on].pos.z;
+        let ray = camera.ray(ndc);
+        let target = view.raycast_bodies(place.on, camera.eye - lift, ray, self.now(), |person| {
+            let there = view.entities.places[person];
+            person != me && view.alive(person) && view.same_level(place, there)
+        });
+        let at = match target {
+            Some((distance, ..)) => camera.eye + ray * (distance + 0.05),
+            None => camera.pick(ndc, hold).extend(hold),
+        };
+        let offset = at - eye.with_z(hold);
+        let across = offset.truncate();
+        if across.length() < 0.05 {
+            return (self.world().entities.bodies[me].facing, 0.0);
         }
-        offset.to_angle()
+        (across.to_angle(), offset.z / across.length().max(0.3))
+    }
+
+    /// Height of the floor below someone, relative to what it belongs to.
+    fn floor(&self, view: &World, person: Entity) -> f32 {
+        let place = view.entities.places[person];
+        view.entities.structures[place.on].nav.height(place.point())
     }
 }
 
@@ -613,5 +665,35 @@ mod tests {
         let heading = game.world().entities.frames[on].heading;
         game.follow_turn();
         assert!((heading + game.turning - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_cursor_aims_at_the_part_under_it() {
+        let mut world = World::demo(1);
+        let ship = world.spawn.on;
+        let spot = Place { on: ship, deck: 0, pos: vec2(2.0, 8.0) };
+        let other = world.add_body(sim::creatures::human(), spot, 0.0);
+        // Not at height 0, to be sure that it is taken into account.
+        world.entities.frames[ship] = Frame { heading: 0.6, ..Frame::at(Vec3::new(5.0, 1.0, 3.0)) };
+        let game = Game::alone(world);
+        let (view, me, screen) = (game.world(), game.me(), vec2(1280.0, 800.0));
+        let camera = game.camera(game.eye(view, &game.base(view)), screen);
+        let entities = &view.entities;
+        let limbs = view.pose(other, 0.0).limbs(&entities.anatomies[other], &entities.parts[other]);
+        let hold = entities.places[me].pos.extend(view.pose(me, 0.0).hold.z);
+        for (name, up) in [("head", true), ("left leg", false)] {
+            let part = entities.anatomies[other].part(name).unwrap();
+            let limb = limbs.iter().find(|limb| limb.part == part).unwrap();
+            // Of the shin, as the torso hides the rest of the leg from the camera.
+            let [.., above, tip] = limb.points[..] else { panic!() };
+            let middle = above.midpoint(tip);
+            let ndc = camera.view_proj.project_point3(middle + Vec3::Z * 3.0).truncate();
+            let cursor = (ndc * vec2(1.0, -1.0) + 1.0) * 0.5 * screen;
+            let (aim, slope) = game.aim(view, cursor, screen);
+            assert_eq!(slope > 0.0, up, "{name}: {slope}");
+            let dir = Vec2::from_angle(aim).extend(slope).normalize();
+            let hit = view.raycast_bodies(ship, hold, dir, 0.0, |person| person == other);
+            assert_eq!(hit.map(|(_, _, part)| part), Some(part), "{name}");
+        }
     }
 }

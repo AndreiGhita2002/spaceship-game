@@ -54,9 +54,12 @@ Without opening a window (any of these):
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, E, R, 0-5   press a key. W+D:0.5 holds both for half a second
+  W, A, S, D, E, R, C, 0-5, SPACE
+                          press a key. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
   aim:90                  look this way from now on: 0 is starboard, 90 is the bow
+  slope:-0.5              aim this steeply, in metres up for each metre across
+  part:left-leg           take off this part of the body, or put it back
   zoom:-3                 turn the mouse wheel; negative zooms out
   wait:1                  do nothing for a second
 
@@ -67,6 +70,8 @@ enum Step {
     Keys(Vec<KeyCode>, f32),
     Click(f32),
     Aim(f32),
+    Slope(f32),
+    Part(String),
     Zoom(f32),
     Wait(f32),
 }
@@ -290,6 +295,7 @@ fn parse_script(script: &str) -> Result<Vec<Step>, String> {
 
 fn parse_step(step: &str) -> Result<Step, String> {
     let (name, value) = match step.split_once(':') {
+        Some(("part", part)) => return Ok(Step::Part(part.replace('-', " "))),
         Some((name, value)) => (name, Some(number::<f32>(value)?)),
         None => (step, None),
     };
@@ -300,6 +306,7 @@ fn parse_step(step: &str) -> Result<Step, String> {
     Ok(match name {
         "click" => Step::Click(value.unwrap_or(0.0)),
         "aim" => Step::Aim(required()?),
+        "slope" => Step::Slope(required()?),
         "zoom" => Step::Zoom(required()?),
         "wait" => Step::Wait(required()?),
         keys => {
@@ -317,6 +324,8 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "D" => KeyCode::KeyD,
         "E" => KeyCode::KeyE,
         "R" => KeyCode::KeyR,
+        "C" => KeyCode::KeyC,
+        "SPACE" => KeyCode::Space,
         "0" => KeyCode::Digit0,
         "1" => KeyCode::Digit1,
         "2" => KeyCode::Digit2,
@@ -332,11 +341,12 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
     // Start out facing the bow, as there is no mouse.
     let mut input = Input::scripted(90_f32.to_radians());
 
+    let plan = game.world().entities.anatomies[game.me()].clone();
     let mut next = Instant::now();
-    let mut advance = |input: &mut Input, seconds: f32| {
+    let mut advance = |input: &mut Input, settings: &mut Settings, seconds: f32| {
         // Everything lasts at least one tick, or presses would have no effect.
         for _ in 0..((seconds / DT).round() as u32).max(1) {
-            game.frame(input, screen, &mut settings, DT);
+            game.frame(input, screen, settings, DT);
             if !game.is_alone() {
                 next += Duration::from_secs_f32(DT);
                 thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -346,16 +356,22 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
     for step in options.script.iter().flatten() {
         match step {
             Step::Aim(degrees) => input.aim = Some(degrees.to_radians()),
+            Step::Slope(slope) => input.slope = *slope,
+            Step::Part(name) => {
+                let part = plan.part(name).ok_or(format!("there is no part called '{name}'"))?;
+                settings.toggle_part = Some(part);
+                advance(&mut input, &mut settings, 0.0);
+            }
             Step::Zoom(amount) => input.scroll += amount,
-            Step::Wait(seconds) => advance(&mut input, *seconds),
+            Step::Wait(seconds) => advance(&mut input, &mut settings, *seconds),
             Step::Click(seconds) => {
                 input.mouse_left(true);
-                advance(&mut input, *seconds);
+                advance(&mut input, &mut settings, *seconds);
                 input.mouse_left(false);
             }
             Step::Keys(keys, seconds) => {
                 keys.iter().for_each(|k| input.key(*k, true));
-                advance(&mut input, *seconds);
+                advance(&mut input, &mut settings, *seconds);
                 keys.iter().for_each(|k| input.key(*k, false));
             }
         }

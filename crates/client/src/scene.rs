@@ -8,7 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
     Biome, BlockKind, DECK_HEIGHT, Door, Entity, Frame, Hatch, Item, Join, Layout, NavMesh,
-    NavPoint, PlayerId, Rect, Rng, Stairs, World, megastructure,
+    NavPoint, Rect, Rng, Stairs, World, megastructure,
 };
 
 use crate::displays;
@@ -182,7 +182,7 @@ pub struct Scene {
     pub ceiling_lights: Vec<Light>,
 }
 
-/// Eyes, guns and the mouse cursor all work at this height above the floor.
+/// What the camera looks at, above the floor.
 pub const EYE_HEIGHT: f32 = 0.7;
 /// Just under the deck above.
 pub const CEILING_LIGHT_HEIGHT: f32 = 2.15;
@@ -212,7 +212,7 @@ pub fn instance(pos: Vec3, size: Vec3, yaw: f32, color: Vec3, layer: Layer) -> I
 }
 
 /// Like `instance`, but turned in any direction around its `center`.
-fn tumbling(center: Vec3, size: Vec3, rotation: Quat, color: Vec3, layer: Layer) -> Instance {
+pub fn tumbling(center: Vec3, size: Vec3, rotation: Quat, color: Vec3, layer: Layer) -> Instance {
     let bottom = center - rotation * Vec3::Z * (size.z * 0.5);
     Instance { rotation: rotation.to_array(), ..instance(bottom, size, 0.0, color, layer) }
 }
@@ -569,49 +569,19 @@ impl Scene {
         }
     }
 
-    /// In the frame of what they stand on. `floor_z` is relative to it, and `camera_yaw` too.
-    /// `hurt` is 0..1 and flashes the body white.
-    pub fn add_person(&mut self, world: &World, person: Entity, look: PersonLook) {
-        let PersonLook { floor_z, is_local, hurt, camera_yaw } = look;
-        let entities = &world.entities;
-        let (body, place) = (&entities.bodies[person], entities.places[person]);
-        let (health, crew) = (&entities.healths[person], entities.crews.get(person));
-        let layer = if is_local { Layer::Always } else { Layer::Creature };
-        let color = crew.map_or(vec3(0.85, 0.06, 0.05), |crew| crew_color(crew.player));
-        let color = color.lerp(Vec3::splat(1.5), hurt);
-        let width = body.radius * 2.0;
-        let at = |forward: f32, side: f32, z: f32| {
-            let offset = Vec2::from_angle(body.facing).rotate(Vec2::new(forward, side));
-            (place.pos + offset).extend(floor_z + z)
-        };
+    /// Drawn like creatures: after everything solid.
+    pub fn add_boxes(&mut self, boxes: Vec<Instance>) {
+        self.cubes.extend(boxes);
+    }
 
-        if !health.alive() {
-            let size = vec3(width * 1.3, width * 1.3, 0.15);
-            self.cylinders.push(instance(at(0.0, 0.0, 0.0), size, 0.0, color * 0.35, layer));
-            return;
-        }
-
-        let size = vec3(width, width, 1.1);
-        self.cylinders.push(instance(at(0.0, 0.0, 0.0), size, body.facing, color, layer));
-        let nose = vec3(0.2, 0.25, 0.2);
-        let nose_pos = at(body.radius, 0.0, 0.75);
-        self.cubes.push(instance(nose_pos, nose, body.facing, color * 0.5, layer));
-
-        if let Some(item) = crew.and_then(|crew| crew.held()) {
-            let (size, color) = held_item(item);
-            let pos = at(body.radius + size.x * 0.3, -0.25, EYE_HEIGHT - size.z * 0.5);
-            self.cubes.push(instance(pos, size, body.facing, color, layer));
-        }
-
-        let health = health.now / health.max;
-        if health < 1.0 {
-            let bar = |fill: f32, z: f32, color| {
-                let left_aligned = Vec2::from_angle(camera_yaw) * (fill - 1.0) * 0.5;
-                let pos = (place.pos + left_aligned).extend(floor_z + z);
-                instance(pos, vec3(fill, 0.16, 0.02), camera_yaw, color, layer)
-            };
-            self.cubes.push(bar(1.0, 1.6, Vec3::splat(0.05)));
-            self.cubes.push(bar(health, 1.63, vec3(0.2, 0.9, 0.2)));
+    /// How healthy someone is, 0..1, above their head. `camera_yaw` is relative to the frame.
+    pub fn add_health_bar(&mut self, at: Vec3, health: f32, camera_yaw: f32, layer: Layer) {
+        for (fill, lift, color) in
+            [(1.0, 0.0, Vec3::splat(0.05)), (health, 0.03, vec3(0.2, 0.9, 0.2))]
+        {
+            let left_aligned = Vec2::from_angle(camera_yaw) * (fill - 1.0) * 0.5;
+            let pos = at + left_aligned.extend(lift);
+            self.cubes.push(instance(pos, vec3(fill, 0.16, 0.02), camera_yaw, color, layer));
         }
     }
 
@@ -638,33 +608,12 @@ impl Scene {
         }
     }
 
-    pub fn add_tracer(&mut self, from: Vec2, to: Vec2, z: f32, strength: f32) {
-        let mid = ((from + to) * 0.5).extend(z);
+    pub fn add_tracer(&mut self, from: Vec3, to: Vec3, strength: f32) {
         let size = vec3(from.distance(to), 0.05 * strength, 0.05);
-        let yaw = (to - from).to_angle();
-        self.cubes.push(instance(mid, size, yaw, vec3(2.0, 1.6, 0.5), Layer::Glow));
+        let turn = Quat::from_rotation_arc(Vec3::X, (to - from).normalize_or(Vec3::X));
+        let color = vec3(2.0, 1.6, 0.5);
+        self.cubes.push(tumbling(from.midpoint(to), size, turn, color, Layer::Glow));
     }
-}
-
-/// How to draw a person.
-pub struct PersonLook {
-    pub floor_z: f32,
-    pub is_local: bool,
-    pub hurt: f32,
-    pub camera_yaw: f32,
-}
-
-/// So that players can tell each other apart.
-fn crew_color(player: PlayerId) -> Vec3 {
-    let colors = [
-        vec3(0.25, 0.5, 0.95),
-        vec3(0.95, 0.65, 0.15),
-        vec3(0.3, 0.8, 0.4),
-        vec3(0.75, 0.4, 0.9),
-        vec3(0.2, 0.8, 0.85),
-        vec3(0.9, 0.45, 0.6),
-    ];
-    colors[player.0 as usize % colors.len()]
 }
 
 /// Height, colour and wear.
@@ -718,9 +667,18 @@ impl Camera {
         Self { eye, view_proj: proj * view }
     }
 
+    fn beyond(&self, ndc: Vec2) -> Vec3 {
+        self.view_proj.inverse().project_point3(ndc.extend(0.5))
+    }
+
+    /// The direction from the camera to what is at a screen position.
+    pub fn ray(&self, ndc: Vec2) -> Vec3 {
+        (self.beyond(ndc) - self.eye).normalize()
+    }
+
     /// Where a screen position (-1..1, y up) hits the horizontal plane at `z`.
     pub fn pick(&self, ndc: Vec2, z: f32) -> Vec2 {
-        let far = self.view_proj.inverse().project_point3(ndc.extend(0.5));
+        let far = self.beyond(ndc);
         let t = (z - self.eye.z) / (far.z - self.eye.z);
         self.eye.lerp(far, t).truncate()
     }

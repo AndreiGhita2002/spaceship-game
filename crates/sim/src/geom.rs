@@ -1,4 +1,4 @@
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Axis-aligned rectangle on the deck.
@@ -86,4 +86,54 @@ pub fn ray_circle(origin: Vec2, dir: Vec2, center: Vec2, radius: f32) -> Option<
         return None;
     }
     Some((along - half_chord_sq.sqrt()).max(0.0))
+}
+
+/// Distance along a ray to everything within `radius` of the line from `a` to `b`. `dir` must be
+/// normalised. Returns 0 if the origin is inside.
+pub fn ray_capsule(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, radius: f32) -> Option<f32> {
+    let (line, from_a) = (b - a, origin - a);
+    let along = (from_a.dot(line) / line.length_squared().max(1e-9)).clamp(0.0, 1.0);
+    if from_a.distance(line * along) <= radius {
+        return Some(0.0);
+    }
+    // The round side.
+    let (ll, ld, lo) = (line.length_squared(), line.dot(dir), line.dot(from_a));
+    let qa = ll - ld * ld;
+    let qb = ll * from_a.dot(dir) - lo * ld;
+    let qc = ll * (from_a.length_squared() - radius * radius) - lo * lo;
+    let h = qb * qb - qa * qc;
+    if qa > 1e-9 && h >= 0.0 {
+        let t = (-qb - h.sqrt()) / qa;
+        if t >= 0.0 && (0.0..=ll).contains(&(lo + t * ld)) {
+            return Some(t);
+        }
+    }
+    // The ends.
+    let ball = |center: Vec3| {
+        let to_center = center - origin;
+        let along = to_center.dot(dir);
+        let h = radius * radius - (to_center - dir * along).length_squared();
+        (h >= 0.0 && along >= 0.0).then(|| along - h.sqrt())
+    };
+    [ball(a), ball(b)].into_iter().flatten().min_by(f32::total_cmp)
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::vec3;
+
+    use super::*;
+
+    #[test]
+    fn rays_hit_the_side_and_the_ends_of_capsules() {
+        let hit = |origin, dir: Vec3| {
+            ray_capsule(origin, dir.normalize(), Vec3::ZERO, Vec3::Z * 2.0, 0.5)
+        };
+        assert_eq!(hit(vec3(-3.0, 0.0, 1.0), Vec3::X), Some(2.5));
+        assert_eq!(hit(vec3(0.0, 0.0, 5.0), Vec3::NEG_Z), Some(2.5));
+        assert!((hit(vec3(-3.0, 0.0, -0.4), Vec3::X).unwrap() - 2.7).abs() < 1e-5);
+        assert_eq!(hit(vec3(-3.0, 0.0, 2.6), Vec3::X), None);
+        assert_eq!(hit(vec3(-3.0, 0.0, 1.0), Vec3::NEG_X), None, "behind");
+        assert_eq!(hit(vec3(0.1, 0.0, 1.0), Vec3::X), Some(0.0), "inside");
+    }
 }

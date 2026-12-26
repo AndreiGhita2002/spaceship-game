@@ -67,7 +67,8 @@ impl OneShip for World {
         self.player(player).unwrap()
     }
     fn health(&self, person: Entity) -> f32 {
-        self.entities.healths[person].now
+        // All of it, in all parts.
+        self.entities.parts[person].0.iter().flatten().sum()
     }
 }
 
@@ -143,13 +144,14 @@ fn gun_kills_npc_and_leaves_corpse() {
     let fire = PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() };
     assert!(run(&mut world, 5, fire).is_empty(), "fired without holding the gun");
 
+    let whole = world.health(npc);
     run(&mut world, 1, gun());
     let shots = run(&mut world, 1, fire);
-    assert!(matches!(shots[..], [Event::Shot { hit: Some(hit), .. }] if hit == npc));
-    assert_eq!(world.health(npc), 80.0);
+    assert!(matches!(shots[..], [Event::Shot { hit: Some((hit, _)), .. }] if hit == npc));
+    assert_eq!(world.health(npc), whole - 20.0);
 
-    run(&mut world, 120, fire);
-    assert!(!world.entities.healths[npc].alive());
+    run(&mut world, 240, fire);
+    assert!(!world.alive(npc));
     let corpse = world.entities.places[npc];
     run(&mut world, 60, walk(0.0, 0.0));
     assert_eq!(world.entities.places[npc], corpse);
@@ -162,7 +164,7 @@ fn walls_stop_shots() {
     let npc = world.npc_id();
     world.entities.places[npc].pos = vec2(0.0, 4.0);
     let patrol = [NavPoint { deck: 0, pos: vec2(0.0, 4.0) }; 2];
-    world.entities.insert(npc, Npc { patrol, target: 0, path: Vec::new() });
+    world.entities.insert(npc, Npc { patrol, target: 0, path: Vec::new(), pace: 0.4 });
     run(&mut world, 1, gun());
     let shots =
         run(&mut world, 1, PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() });
@@ -187,7 +189,7 @@ fn npc_finds_its_way_to_another_deck_and_back() {
     let patrol =
         [(0, vec2(-3.0, 7.0)), (1, vec2(4.5, -9.0))].map(|(deck, pos)| NavPoint { deck, pos });
     let npc = world.npc_id();
-    world.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new() });
+    world.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new(), pace: 0.4 });
     let mut reached = |goal: NavPoint| {
         (0..3000).any(|_| {
             world.step(&BTreeMap::new());
@@ -448,7 +450,7 @@ fn gentle_contact_is_harmless() {
 #[test]
 fn a_dead_pilot_frees_the_seat() {
     let (mut world, me) = at_station(StationKind::Helm);
-    world.entities.healths[me].now = 0.0;
+    world.hurt(me, 0, 1000.0, Vec2::ZERO);
     run(&mut world, 1, PlayerInput::default());
     assert_eq!(world.user(StationKind::Helm), None);
 }
@@ -765,13 +767,14 @@ fn people_can_shoot_each_other_through_an_open_hatch_only() {
         let frame = world.entities.frames[platform];
         let pos = frame.to_local(glam::vec3(10.0, 4.3, 0.0)).truncate();
         world.entities.places[other] = Place { on: platform, deck: 0, pos };
+        let whole = world.health(other);
         if open {
             open_hatch(&mut world);
         }
         run(&mut world, 1, gun());
         run(&mut world, 1, PlayerInput { fire: true, ..Default::default() });
         assert!(world.entities.crews[me].held().is_some());
-        world.health(other) < 100.0
+        world.health(other) < whole
     };
     assert!(hits(true));
     assert!(!hits(false));
@@ -820,4 +823,236 @@ fn a_patched_copy_follows_the_world() {
         sizes.push(serde_json::to_string(&world.diff(&old)).unwrap().len());
     }
     assert!(sizes[100] < 20_000, "{} bytes", sizes[100]);
+}
+
+fn part(world: &World, person: Entity, name: &str) -> usize {
+    world.entities.anatomies[person].part(name).unwrap()
+}
+
+/// How far someone gets in a second, after losing these.
+fn distance_without(parts: &[&str]) -> f32 {
+    let (mut world, me) = world();
+    for name in parts {
+        let part = part(&world, me, name);
+        world.sever(me, part, Vec2::ZERO).unwrap();
+    }
+    let from = vec2(2.6, 4.0);
+    world.entities.places[me].pos = from;
+    run(&mut world, 60, walk(0.0, -1.0));
+    assert!(world.alive(me));
+    world.entities.places[me].pos.distance(from)
+}
+
+#[test]
+fn bodies_are_described_correctly() {
+    for plan in [creatures::human(), creatures::spider()] {
+        assert_eq!(plan.problem(), None, "{}", plan.name);
+        let names: std::collections::BTreeSet<_> = plan.parts.iter().map(|p| &p.name).collect();
+        assert_eq!(names.len(), plan.parts.len());
+    }
+}
+
+#[test]
+fn losing_legs_slows_people_down_but_never_stops_them() {
+    let walked = distance_without(&[]);
+    let hopped = distance_without(&["left leg"]);
+    let crawled = distance_without(&["left leg", "right leg"]);
+    let dragged = distance_without(&["left leg", "right leg", "left arm", "right arm"]);
+    assert!(walked > hopped && hopped > crawled, "{walked} {hopped} {crawled}");
+    assert!(dragged > 0.5);
+}
+
+#[test]
+fn feet_stay_put_between_steps_and_never_fall_far_behind() {
+    for (plan, speed) in [(creatures::human(), 1.0), (creatures::spider(), 1.0)] {
+        let mut world = world().0;
+        let ship = world.ship_id();
+        let patrol = [vec2(2.0, 6.0), vec2(-4.6, 6.0)].map(|pos| NavPoint { deck: 0, pos });
+        let npc = world.add_npc(plan, ship, patrol, speed);
+        let mut stretched = 0;
+        let (mut steps, mut old) = (0, world.entities.feet[npc].clone());
+        for tick in 0..600 {
+            world.step(&BTreeMap::new());
+            let feet = world.entities.feet[npc].clone();
+            for (new, old) in feet.0.iter().zip(&old.0) {
+                if let (Some(new), Some(old)) = (new, old)
+                    && new.since != old.since
+                {
+                    assert_eq!(new.from, old.to, "steps start where the foot was");
+                    steps += 1;
+                }
+            }
+            old = feet;
+            if tick < 10 {
+                continue;
+            }
+            let (plan, parts) = (&world.entities.anatomies[npc], &world.entities.parts[npc]);
+            let pose = world.pose(npc, 0.0);
+            for limb in pose.limbs(plan, parts) {
+                if plan.parts[limb.part].role == Role::Leg {
+                    let off = limb.points.last().unwrap().distance(pose.ends[limb.part]);
+                    // Only when suddenly turning back.
+                    stretched += usize::from(off > 0.05);
+                    assert!(off < 0.5, "{} is {off} from its foot", plan.parts[limb.part].name);
+                }
+            }
+        }
+        assert!(steps > 40, "{steps}");
+        assert!(stretched < 60, "{stretched}");
+    }
+}
+
+#[test]
+fn nobody_steps_while_standing_still() {
+    let (mut world, me) = world();
+    run(&mut world, 60, walk(-1.0, 0.0));
+    run(&mut world, 60, PlayerInput::default());
+    let feet = world.entities.feet[me].clone();
+    run(&mut world, 60, PlayerInput::default());
+    assert_eq!(world.entities.feet[me], feet);
+}
+
+#[test]
+fn shots_hit_the_part_they_are_aimed_at_until_it_comes_off() {
+    for name in ["head", "torso", "left leg", "right arm"] {
+        let (mut world, me) = world();
+        let other = world.add_player(PlayerId(2));
+        // Face to face, or the arms are in the way of the torso.
+        world.entities.places[me].pos = vec2(-1.5, 9.0);
+        world.entities.places[other].pos = vec2(-1.5, 6.0);
+        run(&mut world, 30, PlayerInput { aim: -FRAC_PI_2, ..gun() });
+        let part = part(&world, other, name);
+        for shot in 0..10 {
+            let entities = &world.entities;
+            let pose = world.pose(other, 0.0);
+            let limbs = pose.limbs(&entities.anatomies[other], &entities.parts[other]);
+            let Some(limb) = limbs.iter().find(|limb| limb.part == part) else { break };
+            let to = limb.points[0].midpoint(limb.points[1]);
+            let from = entities.places[me].pos.extend(world.pose(me, 0.0).hold.z);
+            let across = (to - from).truncate();
+            let aim = across.to_angle();
+            let slope = (to.z - from.z) / across.length();
+            let input = PlayerInput { aim, slope, fire: true, ..Default::default() };
+            // The gun moves with whoever turns, but not up or down.
+            let shots = run(&mut world, 1, input);
+            assert!(
+                matches!(shots[..], [Event::Shot { hit: Some(hit), .. }] if hit == (other, part)),
+                "{name}, shot {shot}: {shots:?}"
+            );
+            run(&mut world, 30, PlayerInput { aim, slope, ..Default::default() });
+            if !world.alive(other) {
+                break;
+            }
+        }
+        let vital = world.entities.anatomies[other].parts[part].vital;
+        assert_eq!(world.alive(other), !vital, "{name}");
+        // The root stays where it is.
+        assert_eq!(world.entities.parts[other].has(part), part == 0, "{name}");
+        assert_eq!(world.entities.pieces.len(), usize::from(part != 0));
+    }
+}
+
+#[test]
+fn a_severed_leg_can_be_carried_to_its_owner_and_put_back() {
+    let (mut world, me) = world();
+    let other = world.add_player(PlayerId(2));
+    world.entities.places[other].pos = vec2(-4.0, 6.0);
+    let leg = part(&world, other, "left leg");
+    let piece = world.sever(other, leg, vec2(0.0, 0.0)).unwrap();
+    run(&mut world, 60, PlayerInput::default());
+    world.entities.places[me].pos = vec2(-3.2, 6.0);
+
+    run(&mut world, 1, interact());
+    assert_eq!(world.entities.crews[me].carrying, Some(piece));
+    assert!(!world.entities.places.has(piece));
+    assert_eq!(world.patient(me), Some(other));
+    // Out of reach, it is only put down.
+    world.entities.places[me].pos = vec2(0.0, 6.4);
+    assert_eq!(world.patient(me), None);
+    run(&mut world, 1, interact());
+    assert!(world.entities.places.has(piece));
+    run(&mut world, 1, interact());
+    world.entities.places[me].pos = vec2(-3.2, 6.0);
+    run(&mut world, 1, interact());
+    assert!(world.entities.parts[other].has(leg));
+    assert!(world.entities.pieces.is_empty() && !world.entities.anatomies.has(piece));
+    assert_eq!(world.entities.crews[me].carrying, None);
+
+    // Everyone can also help themselves, with whichever leg there is.
+    let right = part(&world, me, "right leg");
+    world.sever(me, leg, Vec2::ZERO).unwrap();
+    world.sever(me, right, Vec2::ZERO).unwrap();
+    for _ in 0..2 {
+        run(&mut world, 1, interact());
+        assert_eq!(world.patient(me), Some(me));
+        run(&mut world, 1, interact());
+    }
+    assert!(world.entities.parts[me].has(leg) && world.entities.parts[me].has(right));
+}
+
+#[test]
+fn the_dead_drop_what_they_carry_and_parts_of_others_do_not_fit() {
+    let (mut world, me) = world();
+    let spider = world.entities.npcs.entities().nth(1).unwrap();
+    let leg = part(&world, spider, "left leg 1");
+    let piece = world.sever(spider, leg, Vec2::ZERO).unwrap();
+    let mine = part(&world, me, "left leg");
+    world.sever(me, mine, Vec2::ZERO).unwrap();
+    assert_eq!(world.fits(piece, me), None);
+    assert_eq!(world.fits(piece, spider), Some(leg));
+
+    world.entities.places.remove(piece);
+    world.entities.crews[me].carrying = Some(piece);
+    world.hurt(me, 0, 1000.0, Vec2::ZERO);
+    run(&mut world, 1, PlayerInput::default());
+    assert!(world.entities.places.has(piece));
+}
+
+#[test]
+fn guns_work_with_any_number_of_arms_but_worse() {
+    let shots = |lost: &[&str]| {
+        let (mut world, me) = world();
+        for name in lost {
+            let part = part(&world, me, name);
+            world.sever(me, part, Vec2::ZERO).unwrap();
+        }
+        run(&mut world, 1, gun());
+        run(&mut world, 240, PlayerInput { fire: true, ..Default::default() }).len()
+    };
+    let [two, one, none] = [&[][..], &["left arm"], &["left arm", "right arm"]].map(shots);
+    assert!(two > one && one > none && none > 0, "{two} {one} {none}");
+}
+
+#[test]
+fn jumping_comes_back_down_and_needs_a_leg() {
+    let jump = PlayerInput { jump: true, ..Default::default() };
+    let highest = |lost: &[&str]| {
+        let (mut world, me) = world();
+        for name in lost {
+            let part = part(&world, me, name);
+            world.sever(me, part, Vec2::ZERO).unwrap();
+        }
+        run(&mut world, 1, jump);
+        let mut highest = 0.0_f32;
+        for _ in 0..90 {
+            run(&mut world, 1, PlayerInput::default());
+            highest = highest.max(world.entities.bodies[me].height);
+        }
+        assert!(!world.entities.bodies[me].in_air());
+        highest
+    };
+    let [two, one, none] = [&[][..], &["left leg"], &["left leg", "right leg"]].map(highest);
+    assert!(two > 0.4 && two > one && one > 0.2 && none == 0.0, "{two} {one} {none}");
+}
+
+#[test]
+fn crouching_is_lower_and_slower() {
+    let (mut world, me) = world();
+    run(&mut world, 30, PlayerInput::default());
+    let (hold, speed) = (world.pose(me, 0.0).hold.z, world.speed(me));
+    run(&mut world, 30, PlayerInput { crouch: true, ..Default::default() });
+    assert!(world.pose(me, 0.0).hold.z < hold - 0.2);
+    assert!(world.speed(me) < speed);
+    run(&mut world, 1, PlayerInput::default());
+    assert_eq!(world.speed(me), speed);
 }

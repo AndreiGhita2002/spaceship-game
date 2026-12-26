@@ -81,6 +81,26 @@ fn two_players_on_one_ship_see_each_other_move() {
 }
 
 #[test]
+fn everyone_sees_a_leg_come_off() {
+    let address = serve();
+    let (mut a, mut b) = (join(&address), join(&address));
+    let still = PlayerInput::default();
+    // The second one starts to port of the first.
+    let ready = PlayerInput { slot: Some(SlotChange::Select(1)), ..still };
+    a.send(ready);
+    let aim = PlayerInput { aim: std::f32::consts::PI, slope: -0.45, ..still };
+    play(&mut [(&mut a, aim), (&mut b, still)], 0.3);
+    play(&mut [(&mut a, PlayerInput { fire: true, ..aim }), (&mut b, still)], 0.75);
+    play(&mut [(&mut a, aim), (&mut b, still)], 0.8);
+    let victim = entity(&b);
+    let (a, b) = (&a.now().unwrap().entities, &b.now().unwrap().entities);
+    assert_eq!(a.parts[victim], b.parts[victim]);
+    assert!(a.parts[victim].0.contains(&None), "{:?}", a.parts[victim]);
+    assert!(!a.pieces.is_empty());
+    assert_eq!(a.pieces, b.pieces);
+}
+
+#[test]
 fn strangers_cannot_cheat() {
     let address = serve();
     let mut client = join(&address);

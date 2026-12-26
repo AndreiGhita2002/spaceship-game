@@ -1,13 +1,17 @@
 //! Game state and rules. No rendering, IO or clocks: see AGENTS.md for why.
 
+mod body;
+pub mod creatures;
 mod debris;
 mod entities;
 mod frame;
 mod geom;
 mod input;
 mod layout;
+mod limbs;
 pub mod megastructure;
 mod nav;
+mod pose;
 mod radar;
 mod rng;
 mod ship;
@@ -15,6 +19,10 @@ mod surroundings;
 mod systems;
 mod world;
 
+pub use body::{
+    Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Piece, Posture, Role,
+    Stance,
+};
 pub use debris::{Debris, DebrisPart};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
@@ -27,6 +35,7 @@ pub use layout::{
 };
 pub use megastructure::{Biome, Column};
 pub use nav::{AGENT_RADIUS, Gates, NavLink, NavMesh, NavPoint, NavPolygon};
+pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
 pub use ship::{FlightMode, HullDamage, Ship};

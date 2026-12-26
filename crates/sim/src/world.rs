@@ -5,9 +5,9 @@ use glam::{Vec2, Vec3, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Block, BlockKind, Body, Crew, Door, Entities, EntitiesPatch, Frame, Gates, Health, Item,
-    Layout, NavPoint, Npc, Place, Radar, Ship, SlotChange, Station, StationKind, Structure,
-    TICK_RATE, debris,
+    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, Door, Entities, EntitiesPatch, Feet, Frame,
+    Gates, Item, Layout, NavPoint, Npc, Parts, Place, Radar, Ship, SlotChange, Station,
+    StationKind, Structure, TICK_RATE, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
     megastructure::Biome,
@@ -42,6 +42,8 @@ pub struct World {
 pub enum Usable {
     Station(StationKind),
     Hatch,
+    /// A severed part to pick up.
+    Piece,
 }
 
 impl World {
@@ -62,12 +64,35 @@ impl World {
         };
         world.add_scenery();
         let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)].map(|pos| NavPoint { deck: 0, pos });
-        let npc = world.entities.spawn();
-        world.entities.insert(npc, world.spawn.at(patrol[0]));
-        world.entities.insert(npc, Body { radius: 0.4, facing: 0.0 });
-        world.entities.insert(npc, Health::full(100.0));
-        world.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new() });
+        world.add_npc(creatures::human(), ship, patrol, 0.375);
+        let patrol = [vec2(-4.6, -8.8), vec2(4.4, -5.2)].map(|pos| NavPoint { deck: 0, pos });
+        world.add_npc(creatures::spider(), ship, patrol, 0.6);
         world
+    }
+
+    /// A living body.
+    pub fn add_body(&mut self, plan: BodyPlan, place: Place, facing: f32) -> Entity {
+        let entity = self.entities.spawn();
+        self.entities.insert(entity, place);
+        self.entities.insert(entity, Parts::whole(&plan));
+        self.entities.insert(entity, Feet(vec![None; plan.parts.len()]));
+        self.entities.insert(entity, Body::facing(facing));
+        self.entities.insert(entity, Anatomy::new(plan));
+        entity
+    }
+
+    /// Someone who walks back and forth. `pace` is compared to how fast that body can go.
+    pub fn add_npc(
+        &mut self,
+        plan: BodyPlan,
+        on: Entity,
+        patrol: [NavPoint; 2],
+        pace: f32,
+    ) -> Entity {
+        let NavPoint { deck, pos } = patrol[0];
+        let npc = self.add_body(plan, Place { on, deck, pos }, 0.0);
+        self.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new(), pace });
+        npc
     }
 
     /// Another ship, with nobody aboard.
@@ -216,14 +241,33 @@ impl World {
         let doors = (&self.entities.doors, &self.entities.places)
             .join()
             .map(|(e, (_, place))| (e, place, Usable::Hatch, HATCH_RANGE));
+        let pieces = (&self.entities.pieces, &self.entities.places)
+            .join()
+            .map(|(e, (_, place))| (e, place, Usable::Piece, INTERACT_RANGE));
         stations
             .chain(doors)
+            .chain(pieces)
             .filter_map(|(e, place, usable, range)| {
                 let distance = self.distance(here, *place).filter(|d| *d <= range)?;
                 Some((distance, e, usable))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, e, usable)| (e, usable))
+    }
+
+    /// Who would get the part that this person is carrying: rather someone else than themselves.
+    pub fn patient(&self, person: Entity) -> Option<Entity> {
+        let piece = self.entities.crews.get(person)?.carrying?;
+        let here = *self.entities.places.get(person)?;
+        let others = (&self.entities.bodies, &self.entities.places).join();
+        others
+            .filter(|(other, _)| *other != person && self.fits(piece, *other).is_some())
+            .filter_map(|(other, (_, place))| {
+                Some((self.distance(here, *place).filter(|d| *d <= INTERACT_RANGE)?, other))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, other)| other)
+            .or_else(|| self.fits(piece, person).map(|_| person))
     }
 
     /// The station this person is using, if any.
@@ -333,7 +377,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 1;
+    const PROTOCOL: u32 = 2;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -347,10 +391,7 @@ impl Simulation for World {
         let mut place = self.spawn;
         place.pos.x += side;
         let place = place.at(self.entities.structures[place.on].nav.nearest(place.point()));
-        let person = self.entities.spawn();
-        self.entities.insert(person, place);
-        self.entities.insert(person, Body { radius: 0.35, facing: std::f32::consts::FRAC_PI_2 });
-        self.entities.insert(person, Health::full(100.0));
+        let person = self.add_body(creatures::human(), place, std::f32::consts::FRAC_PI_2);
         self.entities.insert(
             person,
             Crew {
@@ -358,6 +399,7 @@ impl Simulation for World {
                 inventory: [Wrench, Gun, Scanner, Medkit, Flare].map(Some),
                 selected: None,
                 gun_ready_at: 0,
+                carrying: None,
             },
         );
         self.players.insert(player, person);
@@ -365,6 +407,7 @@ impl Simulation for World {
 
     fn leave(&mut self, player: PlayerId) {
         let Some(person) = self.players.remove(&player) else { return };
+        self.drop_carried(person);
         self.entities.despawn(person);
         for station in self.entities.stations.values_mut() {
             station.user.take_if(|user| *user == person);
@@ -399,7 +442,14 @@ impl Simulation for World {
     }
 
     fn held(input: &PlayerInput) -> PlayerInput {
-        PlayerInput { interact: false, slot: None, biome: None, ..*input }
+        PlayerInput {
+            interact: false,
+            jump: false,
+            slot: None,
+            biome: None,
+            toggle_part: None,
+            ..*input
+        }
     }
 
     fn merge(older: &PlayerInput, newer: &PlayerInput) -> PlayerInput {
@@ -407,7 +457,9 @@ impl Simulation for World {
             fire: older.fire || newer.fire,
             // Pressing it twice cancels out.
             interact: older.interact != newer.interact,
+            jump: older.jump || newer.jump,
             slot: newer.slot.or(older.slot),
+            toggle_part: newer.toggle_part.or(older.toggle_part),
             biome: newer.biome.or(older.biome),
             ..*newer
         }
@@ -416,6 +468,7 @@ impl Simulation for World {
     fn restrict(input: &mut PlayerInput) {
         input.noclip = false;
         input.biome = None;
+        input.toggle_part = None;
     }
 }
 

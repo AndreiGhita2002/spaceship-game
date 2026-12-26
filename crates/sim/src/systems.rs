@@ -3,23 +3,29 @@
 use std::collections::BTreeMap;
 
 use engine::{Entity, Join, PlayerId};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, Item, Place, RadarMode, SlotChange, StationKind,
-    Usable, World,
-    geom::ray_circle,
+    DT, Debris, FlightMode, INVENTORY_SLOTS, Item, Place, RadarMode, Rng, Role, SlotChange,
+    StationKind, Usable, World,
     input::{Event, PlayerInput},
+    limbs,
     ship::Hull,
     surroundings::Surroundings,
 };
 
-const WALK_SPEED: f32 = 4.0;
 const NOCLIP_SPEEDUP: f32 = 2.5;
-const NPC_SPEED: f32 = 1.5;
+/// How fast NPCs turn, in radians per second.
+const NPC_TURNING: f32 = 7.0;
 const GUN_DAMAGE: f32 = 20.0;
 const GUN_RANGE: f32 = 60.0;
 const GUN_COOLDOWN_TICKS: u64 = 12;
+/// For each missing hand: how much longer until it can fire again, and how far off it may shoot, in
+/// radians.
+const CLUMSY_COOLDOWN: u64 = 10;
+const CLUMSY_SPREAD: f32 = 0.06;
+/// How fast parts fly off when shot.
+const SEVER_SPEED: f32 = 3.0;
 /// Seconds for a hatch to open or close.
 const HATCH_TIME: f32 = 1.2;
 
@@ -29,8 +35,14 @@ type Controls = BTreeMap<Entity, Vec2>;
 pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
     let mut events = Vec::new();
     free_stations(world);
+    for body in world.entities.bodies.values_mut() {
+        body.vel = Vec2::ZERO; // until they move
+    }
     let controls = players(world, inputs, &mut events);
     npcs(world);
+    limbs::jumps(world);
+    limbs::steps(world);
+    limbs::pieces(world);
     hatches(world);
     let surroundings = world.surroundings();
     ships(world, &controls, &surroundings, &mut events);
@@ -40,11 +52,17 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     events
 }
 
-/// The dead let go of their controls.
+/// The dead let go of their controls, and of what they carry.
 fn free_stations(world: &mut World) {
-    let healths = &world.entities.healths;
-    for station in world.entities.stations.values_mut() {
-        station.user.take_if(|user| healths.get(*user).is_none_or(|health| !health.alive()));
+    let used = world.entities.stations.iter().filter_map(|(e, station)| Some((e, station.user?)));
+    let left: Vec<Entity> = used.filter(|(_, user)| !world.alive(*user)).map(|(e, _)| e).collect();
+    for station in left {
+        world.entities.stations[station].user = None;
+    }
+    let carriers = world.entities.crews.iter().filter(|(_, crew)| crew.carrying.is_some());
+    let dead: Vec<Entity> = carriers.map(|(e, _)| e).filter(|e| !world.alive(*e)).collect();
+    for person in dead {
+        world.drop_carried(person);
     }
 }
 
@@ -56,7 +74,10 @@ fn players(
     let mut controls = Controls::new();
     for (player, person) in world.players.clone() {
         let Some(input) = inputs.get(&player).map(|input| input.sanitised()) else { continue };
-        if !world.entities.healths[person].alive() {
+        if let Some(part) = input.toggle_part {
+            toggle_part(world, person, part.into());
+        }
+        if !world.alive(person) {
             continue;
         }
         if let Some(biome) = input.biome {
@@ -70,7 +91,12 @@ fn players(
             // Hands are busy, so no walking or shooting.
             let ship = world.entities.places[station].on;
             operate(world, ship, kind, &input, &mut controls);
+            world.entities.bodies[person].crouching = false;
             continue;
+        }
+        world.entities.bodies[person].crouching = input.crouch;
+        if input.jump {
+            world.jump(person);
         }
         walk(world, person, &input);
         events.extend(handle_items(world, person, &input));
@@ -83,6 +109,13 @@ fn interact(world: &mut World, person: Entity) {
         world.entities.stations[station].user = None;
         return;
     }
+    if let Some(piece) = world.entities.crews.get(person).and_then(|crew| crew.carrying) {
+        match world.patient(person) {
+            Some(patient) => drop(world.attach(piece, patient)),
+            None => world.drop_carried(person),
+        }
+        return;
+    }
     match world.in_reach(person) {
         Some((entity, Usable::Station(_))) => {
             world.entities.stations[entity].user.get_or_insert(person);
@@ -91,7 +124,25 @@ fn interact(world: &mut World, person: Entity) {
             let door = &mut world.entities.doors[entity];
             door.opening = !door.opening;
         }
+        Some((entity, Usable::Piece)) => {
+            if let Some(crew) = world.entities.crews.get_mut(person) {
+                crew.carrying = Some(entity);
+                world.entities.places.remove(entity);
+            }
+        }
         None => {}
+    }
+}
+
+fn toggle_part(world: &mut World, person: Entity, part: usize) {
+    if world.entities.parts[person].has(part) {
+        world.sever(person, part, Vec2::ZERO);
+    } else if let Some(plan) = world.entities.anatomies.get(person)
+        && part < plan.parts.len()
+    {
+        for i in plan.branch(part) {
+            world.entities.parts[person].0[i] = Some(plan.parts[i].health);
+        }
     }
 }
 
@@ -128,7 +179,7 @@ fn operate(
 
 fn walk(world: &mut World, person: Entity, input: &PlayerInput) {
     let from = world.entities.places[person];
-    let step = input.movement.clamp_length_max(1.0) * WALK_SPEED * DT;
+    let step = input.movement.clamp_length_max(1.0) * world.speed(person) * DT;
     if input.noclip {
         let step = step * NOCLIP_SPEEDUP;
         let mut to = Place { pos: from.pos + step, ..from };
@@ -148,10 +199,15 @@ fn walk(world: &mut World, person: Entity, input: &PlayerInput) {
 /// Also turns people who step into another frame, so that they keep facing the same way.
 fn move_to(world: &mut World, person: Entity, to: Place) {
     let from = std::mem::replace(&mut world.entities.places[person], to);
+    let mut start = from.pos;
     if from.on != to.on {
         let frames = &world.entities.frames;
-        world.entities.bodies[person].facing += frames[from.on].heading - frames[to.on].heading;
+        let (old, new) = (frames[from.on], frames[to.on]);
+        start = new.to_local(old.to_world(start.extend(0.0))).truncate();
+        world.entities.bodies[person].facing += old.heading - new.heading;
+        limbs::change_frame(&mut world.entities.feet[person], &old, &new);
     }
+    world.entities.bodies[person].vel = (to.pos - start) / DT;
 }
 
 fn handle_items(world: &mut World, person: Entity, input: &PlayerInput) -> Option<Event> {
@@ -165,41 +221,55 @@ fn handle_items(world: &mut World, person: Entity, input: &PlayerInput) -> Optio
     if !input.fire || !can_fire {
         return None;
     }
-    crew.gun_ready_at = world.tick + GUN_COOLDOWN_TICKS;
-    Some(shoot(world, person))
+    let arms = world.entities.parts[person].count(&world.entities.anatomies[person], Role::Arm);
+    let clumsy = Item::Gun.hands().saturating_sub(arms);
+    crew.gun_ready_at = world.tick + GUN_COOLDOWN_TICKS + CLUMSY_COOLDOWN * clumsy as u64;
+    Some(shoot(world, person, input.slope, clumsy as f32 * CLUMSY_SPREAD))
 }
 
-fn shoot(world: &mut World, shooter: Entity) -> Event {
+fn shoot(world: &mut World, shooter: Entity, slope: f32, spread: f32) -> Event {
     let place = world.entities.places[shooter];
-    let (on, from) = (place.on, place.pos);
-    let dir = Vec2::from_angle(world.entities.bodies[shooter].facing);
-    let base = world.entities.frames[on];
-    let wall = world.level(place, &base).raycast(from, dir, GUN_RANGE, |k| k.blocks_shots());
-
-    let target = (&world.entities.bodies, &world.entities.places, &world.entities.healths)
-        .join()
-        .filter(|(target, (_, at, health))| {
-            *target != shooter && health.alive() && world.same_level(place, **at)
-        })
-        .filter_map(|(target, (body, at, _))| {
-            let pos = base.to_local(world.entities.frames[at.on].to_world(at.pos.extend(0.0)));
-            Some((ray_circle(from, dir, pos.truncate(), body.radius)?, target))
-        })
-        .filter(|(distance, _)| *distance < wall)
-        .min_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some((_, target)) = target {
-        let health = &mut world.entities.healths[target];
-        health.now = (health.now - GUN_DAMAGE).max(0.0);
+    let base = world.entities.frames[place.on];
+    let pose = world.pose(shooter, 0.0);
+    let from = place.pos.extend(pose.hold.z);
+    // Not random, so that everyone predicts the same.
+    let mut rng = Rng(world.seed ^ (world.tick << 16) ^ u64::from(shooter.0));
+    let mut off = || rng.range(-spread, spread);
+    let angle = world.entities.bodies[shooter].facing + off();
+    let across = Vec2::from_angle(angle);
+    let slope = slope + off();
+    let wall =
+        world.level(place, &base).raycast(place.pos, across, GUN_RANGE, |k| k.blocks_shots());
+    // Metres along the shot for each metre across.
+    let steepness = (1.0 + slope * slope).sqrt();
+    let dir = across.extend(slope) / steepness;
+    let mut reach = wall * steepness;
+    if slope < 0.0 {
+        reach = reach.min((from.z - pose.floor) / -dir.z);
     }
-    let reach = target.map_or(wall, |(distance, _)| distance);
-    let hit = target.map(|(_, target)| target);
-    Event::Shot { shooter, on, deck: place.deck, from, to: from + dir * reach, hit }
+
+    let target = world
+        .raycast_bodies(place.on, from, dir, 0.0, |target| {
+            target != shooter
+                && world.alive(target)
+                && world.same_level(place, world.entities.places[target])
+        })
+        .filter(|(distance, ..)| *distance < reach);
+    if let Some((distance, target, part)) = target {
+        reach = distance;
+        let on = world.entities.places[target].on;
+        let push = world.entities.frames[on].turn_to_local(base.turn_to_world(across));
+        world.hurt(target, part, GUN_DAMAGE, push * SEVER_SPEED);
+    }
+    let hit = target.map(|(_, target, part)| (target, part));
+    let to: Vec3 = from + dir * reach;
+    Event::Shot { shooter, on: place.on, deck: place.deck, from, to, hit }
 }
 
 fn npcs(world: &mut World) {
     let all: Vec<Entity> = world.entities.npcs.entities().collect();
     for entity in all {
-        if !world.entities.healths[entity].alive() {
+        if !world.alive(entity) {
             continue;
         }
         let here = world.entities.places[entity];
@@ -211,9 +281,11 @@ fn npcs(world: &mut World) {
         }
         let Some(corner) = npc.path.first().copied() else { continue };
         let to_corner = corner.pos - here.pos;
-        let stride = NPC_SPEED * DT;
+        let stride = world.speed(entity) * npc.pace * DT;
         if to_corner.length() > stride {
-            world.entities.bodies[entity].facing = to_corner.to_angle();
+            let facing = &mut world.entities.bodies[entity].facing;
+            let turn = Vec2::from_angle(*facing).angle_to(to_corner);
+            *facing += turn.clamp(-NPC_TURNING * DT, NPC_TURNING * DT);
             let to = world.walk(here, to_corner.normalize() * stride);
             move_to(world, entity, to);
         } else {
@@ -221,7 +293,7 @@ fn npcs(world: &mut World) {
             if npc.path.is_empty() {
                 npc.target = 1 - npc.target;
             }
-            world.entities.places[entity] = here.at(corner);
+            move_to(world, entity, here.at(corner));
         }
         world.entities.npcs[entity] = npc;
     }

@@ -1,7 +1,7 @@
 //! What goes into a tick, and what comes out besides the new state.
 
 use engine::Entity;
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::Biome;
@@ -19,15 +19,22 @@ pub struct PlayerInput {
     /// Walking direction, or ship controls while piloting.
     pub movement: Vec2,
     pub aim: f32,
+    /// How steeply up that is: metres up for each metre across.
+    pub slope: f32,
     pub fire: bool,
     /// True only on the tick the key was pressed.
     pub interact: bool,
+    /// Also true only on the tick the key was pressed.
+    pub jump: bool,
+    pub crouch: bool,
     /// Picks an item, or the mode of the station being used.
     pub slot: Option<SlotChange>,
     /// Walk through walls. For debugging: servers ignore this from others.
     pub noclip: bool,
     /// Go to another biome. For debugging, like `noclip`.
     pub biome: Option<Biome>,
+    /// Takes this part off the player, or puts it back. For debugging, like `noclip`.
+    pub toggle_part: Option<u8>,
 }
 
 impl PlayerInput {
@@ -39,6 +46,7 @@ impl PlayerInput {
         if !self.aim.is_finite() {
             self.aim = 0.0;
         }
+        self.slope = if self.slope.is_finite() { self.slope.clamp(-5.0, 5.0) } else { 0.0 };
         self
     }
 }
@@ -46,8 +54,15 @@ impl PlayerInput {
 /// Things that happened during a step, for the client to show.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
-    /// Positions are relative to what the shooter was standing on.
-    Shot { shooter: Entity, on: Entity, deck: usize, from: Vec2, to: Vec2, hit: Option<Entity> },
+    /// Positions are relative to what the shooter was standing on. `hit` has the number of the part.
+    Shot {
+        shooter: Entity,
+        on: Entity,
+        deck: usize,
+        from: Vec3,
+        to: Vec3,
+        hit: Option<(Entity, usize)>,
+    },
     /// A ship hit something. `pos` is on its hull, in its frame, and `severity` is 0..1.
     Impact { ship: Entity, pos: Vec2, severity: f32 },
 }

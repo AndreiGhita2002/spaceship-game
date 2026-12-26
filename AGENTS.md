@@ -120,9 +120,26 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The camera is turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), so the client rotates WASD to match the
   screen before sending it. The sim knows nothing about the camera.
 
+### Bodies
+- A `BodyPlan` (`body.rs`) describes a kind of body as data: a tree of parts with joints, bones, health and a
+  `Role`, and `Stance`s: how it moves with so many legs left. `creatures.rs` has the plans. A new creature is a new
+  function there plus `World::add_npc`. **Never check in code which creature something is**; add to the plan instead.
+  `BodyPlan::problem` finds mistakes, so add new ones to the test `bodies_are_described_correctly`.
+- Every body has `Anatomy` (its plan, shared, never changes), `Parts` (health of each part, or `None` if it is gone), `Body`
+  (facing, speed, jumping, crouching) and `Feet`. Someone is dead when a vital part has no health (`World::alive`).
+- Animation is procedural and belongs to the sim: `limbs.rs` decides when each foot steps and to where, and `World::pose`
+  (`pose.rs`) works out all bones from the state. So shots hit what is drawn, on every machine, and only the start of each
+  step is sent. The client (`bodies.rs`) only smooths it and adds things that don't matter, like breathing.
+- Lost limbs make things harder, never impossible: `Item::hands` says how many a tool needs.
+- What comes off is an entity with a `Piece`, and the same `Anatomy` and `Parts` as a body. Use E to pick it up, and
+  again to attach it to someone who misses such a part, or put it down. It has no `Place` while carried (`Crew::carrying`).
+- Aiming has a height (`PlayerInput::slope`): the client aims at the part under the cursor. Walls still stop shots
+  at any height, and jumping doesn't get anyone over anything yet.
+- Test with `part:left-leg` in a script, or in the settings in debug mode.
+
 ### Stations, displays and flight
 - A `Station` is used with E, by one person at a time (`Station::user`). While using it, number
-  keys pick its mode instead of an item, and the user can't walk or shoot.
+  keys pick its mode instead of an item, and the user can't walk, jump or shoot.
 - Helm: fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
   never changes the camera or what the pilot can see; they rely on the telemetry display.
 - Radar (`radar.rs`): automatic, manual (narrower and further, where the user looks) or off. It works

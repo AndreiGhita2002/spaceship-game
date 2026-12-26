@@ -12,12 +12,15 @@ pub struct Input {
     mouse_held: bool,
     mouse_pressed: bool,
     interact: bool,
+    jump: bool,
     slot: Option<SlotChange>,
     reset: bool,
     pub cursor: Vec2,
     /// Replaces the cursor when input is scripted. An angle relative to what the player
     /// stands on.
     pub aim: Option<f32>,
+    /// Goes with `aim`: how steeply up.
+    pub slope: f32,
     pub scroll: f32,
 }
 
@@ -39,6 +42,7 @@ impl Input {
         const { assert!(INVENTORY_SLOTS == 5) };
         match key {
             KeyCode::KeyE => self.interact = true,
+            KeyCode::Space => self.jump = true,
             KeyCode::KeyR => self.reset = true,
             KeyCode::Digit0 => self.slot = Some(SlotChange::Deselect),
             _ => {
@@ -76,6 +80,15 @@ impl Input {
 
     pub fn take_interact(&mut self) -> bool {
         std::mem::take(&mut self.interact)
+    }
+
+    pub fn take_jump(&mut self) -> bool {
+        std::mem::take(&mut self.jump)
+    }
+
+    /// Not on Ctrl: together with W that closes the browser tab.
+    pub fn crouching(&self) -> bool {
+        self.held.contains(&KeyCode::KeyC)
     }
 
     pub fn take_slot(&mut self) -> Option<SlotChange> {

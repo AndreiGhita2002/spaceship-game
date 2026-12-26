@@ -1,9 +1,9 @@
 //! Placeholder HUD, drawn with egui.
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
-use sim::{Biome, Crew, FlightMode, Item, StationKind, Usable};
+use sim::{Biome, Crew, Entity, FlightMode, Item, StationKind, Usable, World};
 
-use crate::{game::Game, renderer::UiFrame, scene::held_item};
+use crate::{bodies, game::Game, renderer::UiFrame, scene::held_item};
 
 /// How to draw the parts of the outside that the player can't see. The colours depend on the biome.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -30,6 +30,8 @@ pub struct Settings {
     pub debug: bool,
     /// Draw the floor that crew walk on, which is separate from the one they see.
     pub show_nav: bool,
+    /// Take off this part of the player, or put it back, in the next tick. For debugging.
+    pub toggle_part: Option<usize>,
 }
 
 impl Default for Settings {
@@ -42,6 +44,7 @@ impl Default for Settings {
             all_around: true,
             debug: false,
             show_nav: false,
+            toggle_part: None,
         }
     }
 }
@@ -90,6 +93,16 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                     });
                 ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
             });
+            if settings.debug {
+                ui.collapsing("Take off body parts", |ui| {
+                    let (plan, parts) = (&world.entities.anatomies[me], &world.entities.parts[me]);
+                    for (i, part) in plan.parts.iter().enumerate().skip(1) {
+                        if ui.selectable_label(parts.has(i), &part.name).clicked() {
+                            settings.toggle_part = Some(i);
+                        }
+                    }
+                });
+            }
             egui::ComboBox::from_label("Unseen outside")
                 .selected_text(format!("{:?}", settings.unseen))
                 .show_ui(ui, |ui| {
@@ -125,13 +138,20 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                 "1: automatic\n2: manual, scans where you look\n3: off"
             }
             None => {
-                "WASD: move\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+                "WASD: move\nSpace: jump\nC: crouch\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
             }
         }));
     });
 
     let stations = &world.entities.stations;
+    let carrying = world.entities.crews.get(me).is_some_and(|crew| crew.carrying.is_some());
     let prompt = match (using, world.in_reach(me)) {
+        _ if !world.alive(me) => None,
+        (None, _) if carrying => Some(match world.patient(me) {
+            Some(patient) if patient == me => "[E] Attach to yourself",
+            Some(_) => "[E] Attach to them",
+            None => "[E] Put down",
+        }),
         (Some((_, StationKind::Helm)), _) => Some("[E] Leave helm"),
         (Some((_, StationKind::Radar)), _) => Some("[E] Leave radar"),
         (None, Some((station, Usable::Station(kind)))) => Some(match kind {
@@ -144,6 +164,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             true => "[E] Close hatch",
             false => "[E] Open hatch",
         }),
+        (None, Some((_, Usable::Piece))) => Some("[E] Pick up"),
         (None, None) => None,
     };
     if let Some(prompt) = prompt {
@@ -152,6 +173,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
         });
     }
 
+    label(&ctx, "body", Align2::LEFT_BOTTOM, vec2(12.0, -12.0), |ui| body(ui, world, me));
     if let Some(crew) = world.entities.crews.get(me) {
         label(&ctx, "inventory", Align2::CENTER_BOTTOM, vec2(0.0, -12.0), |ui| {
             inventory(ui, crew);
@@ -171,6 +193,33 @@ fn label(
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         contents(ui);
     });
+}
+
+/// How healthy each part is.
+fn body(ui: &mut Ui, world: &World, me: Entity) {
+    let outline = bodies::outline(&world.entities.anatomies[me]);
+    let points = || outline.iter().flatten().flat_map(|(a, b, _)| [*a, *b]);
+    let min = points().fold(glam::Vec2::MAX, glam::Vec2::min) - 0.15;
+    let max = points().fold(glam::Vec2::MIN, glam::Vec2::max) + 0.15;
+    let scale = 130.0 / (max - min).max_element();
+    let size = (max - min) * scale;
+    let (rect, _) = ui.allocate_exact_size(vec2(size.x, size.y), Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, Color32::from_black_alpha(200));
+    let at =
+        |p: glam::Vec2| rect.left_bottom() + vec2((p.x - min.x) * scale, (min.y - p.y) * scale);
+    let plan = &world.entities.anatomies[me];
+    for (i, lines) in outline.iter().enumerate() {
+        let health = world.entities.parts[me].0[i].map(|now| now / plan.parts[i].health);
+        let color = match health {
+            Some(health) => {
+                Color32::from_rgb(200, 60, 50).lerp_to_gamma(Color32::from_gray(190), health)
+            }
+            None => Color32::from_gray(45),
+        };
+        for (a, b, width) in lines {
+            ui.painter().line_segment([at(*a), at(*b)], (width * scale, color));
+        }
+    }
 }
 
 fn inventory(ui: &mut Ui, crew: &Crew) {
