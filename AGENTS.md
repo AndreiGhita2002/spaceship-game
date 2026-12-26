@@ -80,8 +80,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Never trust what comes from a client: `PlayerInput::sanitised`, and `World::restrict` for cheats.
 - Bump `World::PROTOCOL` when old clients would misunderstand a new server.
 - There is no encryption or password. Servers listen only to the same computer unless told otherwise.
-- `deploy/` hosts the server with Docker and Tailscale; read its README. Pushing to `main` publishes the web version, the
-  server image (which hosts fetch by themselves) and one release with programs for Windows and Mac.
+- `deploy/` hosts the server with Docker and Tailscale; read its README. Pushing to `main` publishes the web version and
+  the server image, which hosts fetch by themselves.
+- Versions look like 0.1.0000, and the second number is the major version (`version` in `Cargo.toml`, where it is 0.1.0).
+  Only when that goes up is there a new release with programs for Windows and Mac, which replaces the old one.
+  Iulia decides when. The server is usually newer than those programs, so bumping `PROTOCOL` matters.
 - `crates/server/tests/together.rs` plays with two clients over real sockets.
 
 ### Coordinates and frames

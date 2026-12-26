@@ -1,20 +1,47 @@
 name: Release the client
 
+# Only does something when the second number of the version in Cargo.toml has gone up.
 on:
   push:
     branches: [main]
+    paths: [Cargo.toml]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# There is only one release, which always has the newest version.
+# There is only one release: the newest major version.
 concurrency:
   group: client
   cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      wanted: ${{ steps.check.outputs.wanted }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: check
+        run: |
+          tag="$(deploy/version.sh)"
+          major="${tag%.*}"
+          releases="$(gh release list --limit 100 --json tagName --jq '.[].tagName')"
+          wanted=true
+          for released in $releases; do
+            if [ "${released%.*}" = "$major" ]; then wanted=false; fi
+          done
+          echo "$tag, release: $wanted"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "wanted=$wanted" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
+    if: needs.version.outputs.wanted == 'true'
     strategy:
       matrix:
         include:
@@ -59,24 +86,27 @@ jobs:
           retention-days: 1
 
   release:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - name: Replace the release
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release delete latest --cleanup-tag --yes
-          fi
-          gh release create latest spaceship-*.zip --target "$GITHUB_SHA" \
-            --title "Latest version" --notes "Built automatically from ${GITHUB_SHA::10}.
+          old="$(gh release list --limit 100 --json tagName --jq '.[].tagName')"
+          gh release create "$TAG" spaceship-*.zip --target "$GITHUB_SHA" \
+            --title "Spaceship ${TAG#v}" --notes "Built automatically from ${GITHUB_SHA::10}.
 
           These are not signed, so the system warns about them. On a Mac: try to open it once, then allow it under
           System Settings > Privacy & Security. On Windows: More info > Run anyway."
+          # Only once the new one is there.
+          for tag in $old; do
+            gh release delete "$tag" --yes
+          done
