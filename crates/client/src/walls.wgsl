@@ -289,7 +289,7 @@ fn turned(q: vec2<f32>, angle: f32) -> vec2<f32> {
 }
 
 // A steel door that everyone who passes writes on.
-fn scribbled_door(s: Spot) -> Surface {
+fn graffiti(s: Spot) -> Surface {
     let big = blotches(s.p, vec3<f32>(6.0));
     let medium = blotches(s.p + 3.7, vec3<f32>(1.4));
     let fine = mix(0.5, blotches(s.p + 1.3, vec3<f32>(0.2)), s.close);
@@ -749,7 +749,7 @@ fn wall_surface(material: i32, s: Spot) -> Surface {
         case CONCRETE: { return concrete(s); }
         case GLASS_BLOCKS: { return glass_blocks(s); }
         case PLANKS: { return planks(s); }
-        case SCRIBBLED_DOOR: { return scribbled_door(s); }
+        case GRAFFITI: { return graffiti(s); }
         case MOSS: { return moss(s); }
         case RUG: { return rug(s); }
         case MOSAIC: { return mosaic(s); }
