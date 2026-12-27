@@ -208,7 +208,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 ### Stations, displays and flight
 - A `Station` is used with E, by one person at a time (`Station::user`). While using it, number
   keys pick its mode instead of an item, and the user can't walk, jump or shoot.
-- Helm: fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
+- Helm: a ship can have several, and what their pilots do is added up. Fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
   never changes the camera or what the pilot can see; they rely on the telemetry display.
 - Radar (`radar.rs`): automatic, manual (narrower and further, where the user looks) or off. It works
   unattended. It casts level rays at three heights against the real surfaces, so the environment
@@ -235,7 +235,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   pixel which of them it belongs to, so they never overlap. Alpha in the `about` texture tells `post.wgsl` which one it was.
 - Scanlines, fringe and static are in `through_screen` in `post.wgsl`. They get worse with damage to the camera and to the screen. Without the
   camera there is an error message (`add_error`), and a segment of the screen that is broken is a damaged wall like others.
-- The bridge has no windows, only screens. The radar and the maps are at the bow. Damage cameras with `camera:1` in a script, or in the
+- The bridge has no windows, only screens. The radar, the maps and a second helm are at the bow. Damage cameras with `camera:1` in a script, or in the
   settings in debug mode. The debug setting itself sees everything, so it looks past the screens.
 
 ### Vision

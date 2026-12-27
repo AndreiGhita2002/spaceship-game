@@ -1875,3 +1875,34 @@ fn the_curve_is_closed_and_covered() {
         assert!(deck.furniture.iter().flat_map(Rect::corners).all(|c| layout.covers(c)));
     }
 }
+
+#[test]
+fn both_helms_steer_the_ship() {
+    let (mut world, me) = world();
+    let other = world.add_player(PlayerId(2));
+    let spots = world.layout().decks[0].stations.iter().filter(|s| s.kind == StationKind::Helm);
+    let helms: Vec<Vec2> = spots.map(|s| s.pos).collect();
+    assert_eq!(helms.len(), 2);
+    for (person, pos) in [(me, helms[0]), (other, helms[1])] {
+        world.entities.places[person].pos = pos;
+    }
+    let step = |world: &mut World, inputs: [PlayerInput; 2]| {
+        world.step(&BTreeMap::from([(P1, inputs[0]), (PlayerId(2), inputs[1])]));
+    };
+    step(&mut world, [interact(), interact()]);
+    for person in [me, other] {
+        let used = world.station_used_by(person).map(|(_, kind)| kind);
+        assert_eq!(used, Some(StationKind::Helm));
+    }
+    // Whoever does nothing doesn't get in the way of the other.
+    let forward = walk(0.0, 1.0);
+    let mut speed = 0.0;
+    for inputs in [[forward, walk(0.0, 0.0)], [walk(0.0, 0.0), forward]] {
+        for _ in 0..60 {
+            step(&mut world, inputs);
+        }
+        let now = world.frame().vel.length();
+        assert!(now > speed + 0.1, "{now} after {speed}");
+        speed = now;
+    }
+}

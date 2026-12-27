@@ -591,17 +591,19 @@ fn free_rectangles(area: Rect, solid: &[Rect]) -> Vec<Rect> {
 }
 
 impl Deck {
-    /// Lookout with the radar at the bow, engine room at the stern. The bridge is in the middle: it has
+    /// Lookout with the radar and a second helm at the bow, engine room at the stern. The bridge is in the middle: it has
     /// no windows, but screens all around. A corridor and the hall go past it.
     fn main() -> Self {
         let mut deck = Self::default();
         deck.stations.extend([
             StationSpot { kind: StationKind::Helm, pos: vec2(-0.75, -1.0) },
+            StationSpot { kind: StationKind::Helm, pos: vec2(0.0, 7.2) },
             StationSpot { kind: StationKind::Radar, pos: vec2(3.8, 5.8) },
         ]);
         let display = |kind, a, b| Display { kind, rect: Rect::new(a, b) };
         deck.displays.extend([
             display(DisplayKind::Telemetry, vec2(-2.45, 0.1), vec2(0.95, 1.8)),
+            display(DisplayKind::Telemetry, vec2(-1.7, 7.9), vec2(1.7, 9.6)),
             display(DisplayKind::ShipMap, vec2(-5.6, 6.7), vec2(-2.1, 9.5)),
             display(DisplayKind::EnvironmentMap, vec2(1.95, 6.3), vec2(4.55, 8.9)),
         ]);

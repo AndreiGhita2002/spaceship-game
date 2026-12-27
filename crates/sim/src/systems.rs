@@ -187,7 +187,9 @@ fn operate(
     let mode = input.slot;
     match kind {
         StationKind::Helm => {
-            controls.insert(ship, input.movement.clamp(Vec2::NEG_ONE, Vec2::ONE));
+            // With several helms, everyone steers.
+            let sum: &mut Vec2 = controls.entry(ship).or_default();
+            *sum = (*sum + input.movement).clamp(Vec2::NEG_ONE, Vec2::ONE);
             let Some(ship) = world.entities.ships.get_mut(ship) else { return };
             match mode {
                 Some(0) => ship.mode = FlightMode::Fine,
