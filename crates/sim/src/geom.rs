@@ -54,6 +54,25 @@ impl Rect {
         (near <= far).then_some(near)
     }
 
+    /// The same for a box standing on this rectangle, between two heights.
+    pub fn raycast_box(&self, origin: Vec3, dir: Vec3, bottom: f32, top: f32) -> Option<f32> {
+        let (mut near, mut far) = (0.0_f32, f32::INFINITY);
+        let (min, max) = (self.min.extend(bottom), self.max.extend(top));
+        for axis in 0..3 {
+            let (o, d) = (origin[axis], dir[axis]);
+            if d.abs() < 1e-8 {
+                if o < min[axis] || o > max[axis] {
+                    return None;
+                }
+            } else {
+                let (a, b) = ((min[axis] - o) / d, (max[axis] - o) / d);
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+            }
+        }
+        (near <= far).then_some(near)
+    }
+
     /// Moves a circle out of this rectangle if they overlap.
     pub fn push_out(&self, center: Vec2, radius: f32) -> Vec2 {
         let closest = center.clamp(self.min, self.max);

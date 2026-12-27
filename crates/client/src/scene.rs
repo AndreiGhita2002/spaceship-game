@@ -187,7 +187,6 @@ pub const EYE_HEIGHT: f32 = 0.7;
 /// Just under the deck above.
 pub const CEILING_LIGHT_HEIGHT: f32 = 2.15;
 const FLOOR_DEPTH: f32 = 0.25;
-const WALL_HEIGHT: f32 = 1.3;
 const WALL_COLOR: Vec3 = vec3(0.42, 0.45, 0.5);
 const WALL_WEAR: f32 = 0.65;
 /// Of ceiling lights and lamp posts.
@@ -320,7 +319,8 @@ impl Scene {
         let ramp = door.hatch.ramp();
         // From the inside of the wall, so that there is no gap to step over.
         let full_length = ((ramp.size() + rect.size()) * outwards.abs()).element_sum();
-        let length = WALL_HEIGHT + (full_length - WALL_HEIGHT) * open;
+        let height = BlockKind::Hatch.shown_height();
+        let length = height + (full_length - height) * open;
         let width = (rect.size() * outwards.perp().abs()).element_sum();
         let hinge = rect.center() - outwards * rect.size() * 0.5 * (2.0 * open - 1.0);
         let (sin, cos) = (open * FRAC_PI_2).sin_cos();
@@ -607,29 +607,25 @@ impl Scene {
             }
         }
     }
-
-    pub fn add_tracer(&mut self, from: Vec3, to: Vec3, strength: f32) {
-        let size = vec3(from.distance(to), 0.05 * strength, 0.05);
-        let turn = Quat::from_rotation_arc(Vec3::X, (to - from).normalize_or(Vec3::X));
-        let color = vec3(2.0, 1.6, 0.5);
-        self.cubes.push(tumbling(from.midpoint(to), size, turn, color, Layer::Glow));
-    }
 }
 
 /// Height, colour and wear.
 fn look(kind: BlockKind) -> (f32, Vec3, f32) {
-    match kind {
-        BlockKind::Wall | BlockKind::Hatch => (WALL_HEIGHT, WALL_COLOR, WALL_WEAR),
-        BlockKind::Window => (0.35, vec3(0.2, 0.75, 0.9), 0.0),
-        BlockKind::Furniture => (0.6, vec3(0.45, 0.33, 0.2), 0.36),
-        BlockKind::Railing => (0.55, vec3(0.75, 0.6, 0.15), 0.38),
-    }
+    let (color, wear) = match kind {
+        BlockKind::Wall | BlockKind::Hatch => (WALL_COLOR, WALL_WEAR),
+        BlockKind::Window => (vec3(0.2, 0.75, 0.9), 0.0),
+        BlockKind::Furniture => (vec3(0.45, 0.33, 0.2), 0.36),
+        BlockKind::Railing => (vec3(0.75, 0.6, 0.15), 0.38),
+    };
+    (kind.shown_height(), color, wear)
 }
 
 pub fn held_item(item: Item) -> (Vec3, Vec3) {
     match item {
         Item::Wrench => (vec3(0.45, 0.1, 0.1), vec3(0.6, 0.6, 0.65)),
-        Item::Gun => (vec3(0.6, 0.12, 0.15), vec3(0.08, 0.08, 0.1)),
+        Item::Pistol => (vec3(0.34, 0.08, 0.13), vec3(0.08, 0.08, 0.1)),
+        Item::Rifle => (vec3(0.85, 0.08, 0.14), vec3(0.09, 0.11, 0.08)),
+        Item::Shotgun => (vec3(0.75, 0.13, 0.12), vec3(0.16, 0.09, 0.05)),
         Item::Scanner => (vec3(0.25, 0.25, 0.1), vec3(0.1, 0.7, 0.5)),
         Item::Medkit => (vec3(0.25, 0.35, 0.2), vec3(0.9, 0.9, 0.9)),
         Item::Flare => (vec3(0.35, 0.08, 0.08), vec3(1.0, 0.35, 0.1)),
@@ -675,13 +671,6 @@ impl Camera {
     pub fn ray(&self, ndc: Vec2) -> Vec3 {
         (self.beyond(ndc) - self.eye).normalize()
     }
-
-    /// Where a screen position (-1..1, y up) hits the horizontal plane at `z`.
-    pub fn pick(&self, ndc: Vec2, z: f32) -> Vec2 {
-        let far = self.beyond(ndc);
-        let t = (z - self.eye.z) / (far.z - self.eye.z);
-        self.eye.lerp(far, t).truncate()
-    }
 }
 
 #[cfg(test)]
@@ -692,13 +681,15 @@ mod tests {
     use glam::vec2;
 
     #[test]
-    fn pick_inverts_projection() {
+    fn rays_invert_projection() {
         // Straight down is the case where a careless up vector breaks.
         for elevation in [0.6, FRAC_PI_2] {
             let camera = Camera::new(vec3(3.0, -2.0, EYE_HEIGHT), 8.0, elevation, CAMERA_YAW, 1.6);
             let point = vec2(3.0, 1.0);
             let ndc = camera.view_proj.project_point3(point.extend(EYE_HEIGHT));
-            assert!(camera.pick(ndc.truncate(), EYE_HEIGHT).distance(point) < 1e-2);
+            let ray = camera.ray(ndc.truncate());
+            let hit = camera.eye + ray * ((EYE_HEIGHT - camera.eye.z) / ray.z);
+            assert!(hit.truncate().distance(point) < 1e-2);
             assert!(ndc.x < 0.0 && ndc.y > 0.0, "the bow points up and left");
         }
     }

@@ -25,6 +25,8 @@ egui-winit = { version = "0.38", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wgpu = "30"
+# Sound. Needs the ALSA headers on Linux. Browsers have their own.
+cpal = "0.18"
 env_logger = "0.11"
 pollster = "0.4"
 png = "0.18"
@@ -36,4 +38,4 @@ console_error_panic_hook = "0.1"
 console_log = "1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location", "UrlSearchParams"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location", "UrlSearchParams", "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextState", "AudioDestinationNode", "AudioNode", "AudioParam", "GainNode", "StereoPannerNode"] }

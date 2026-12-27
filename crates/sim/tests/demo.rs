@@ -3,7 +3,7 @@ use std::{
     f32::consts::{FRAC_PI_2, PI},
 };
 
-use glam::{Vec2, Vec3, vec2};
+use glam::{Vec2, Vec3, vec2, vec3};
 use sim::*;
 
 const P1: PlayerId = PlayerId(1);
@@ -98,8 +98,46 @@ fn interact() -> PlayerInput {
     PlayerInput { interact: true, ..Default::default() }
 }
 
+/// On the platform, with nobody else around.
+fn outside() -> (World, Entity, Entity) {
+    let mut world = World::demo(7);
+    world.entities.debris = Store::default();
+    let me = world.add_player(P1);
+    let on = world.surfaces().next().unwrap();
+    world.entities.places[me] = Place { on, deck: 0, pos: Vec2::ZERO };
+    (world, me, on)
+}
+
+/// The pistol.
 fn gun() -> PlayerInput {
-    PlayerInput { slot: Some(SlotChange::Select(1)), ..Default::default() }
+    pick(Item::Pistol)
+}
+
+fn pick(item: Item) -> PlayerInput {
+    let (mut world, _) = world();
+    let crew = world.entities.crews.values_mut().next().unwrap();
+    let slot = crew.inventory.iter().position(|slot| *slot == Some(item)).unwrap();
+    PlayerInput { slot: Some(SlotChange::Select(slot)), ..Default::default() }
+}
+
+/// What bullets hit, in all these events.
+fn hits(events: &[Event]) -> Vec<Option<(Entity, usize)>> {
+    let hit = |event: &Event| match event {
+        Event::Hit { hit, .. } => Some(*hit),
+        _ => None,
+    };
+    events.iter().filter_map(hit).collect()
+}
+
+fn shots(events: &[Event]) -> usize {
+    events.iter().filter(|event| matches!(event, Event::Shot { .. })).count()
+}
+
+/// Pulls the trigger once, and waits for the bullets to arrive.
+fn shoot(world: &mut World, input: PlayerInput) -> Vec<Event> {
+    let mut events = run(world, 1, PlayerInput { fire: true, ..input });
+    events.extend(run(world, 40, PlayerInput { fire: false, ..input }));
+    events
 }
 
 #[test]
@@ -133,7 +171,7 @@ fn slots_select_and_deselect() {
     let (mut world, me) = world();
     let held = |w: &World| w.entities.crews[me].held();
     run(&mut world, 1, gun());
-    assert_eq!(held(&world), Some(Item::Gun));
+    assert_eq!(held(&world), Some(Item::Pistol));
     let deselect = PlayerInput { slot: Some(SlotChange::Deselect), ..Default::default() };
     run(&mut world, 1, deselect);
     assert_eq!(held(&world), None);
@@ -149,11 +187,14 @@ fn gun_kills_npc_and_leaves_corpse() {
 
     let whole = world.health(npc);
     run(&mut world, 1, gun());
-    let shots = run(&mut world, 1, fire);
-    assert!(matches!(shots[..], [Event::Shot { hit: Some((hit, _)), .. }] if hit == npc));
+    let events = shoot(&mut world, fire);
+    assert_eq!(shots(&events), 1);
+    assert!(matches!(hits(&events)[..], [Some((hit, _))] if hit == npc));
     assert_eq!(world.health(npc), whole - 20.0);
 
-    run(&mut world, 240, fire);
+    for _ in 0..11 {
+        shoot(&mut world, fire);
+    }
     assert!(!world.alive(npc));
     let corpse = world.entities.places[npc];
     run(&mut world, 60, walk(0.0, 0.0));
@@ -169,9 +210,8 @@ fn walls_stop_shots() {
     let patrol = [NavPoint { deck: 0, pos: vec2(0.0, 4.0) }; 2];
     world.entities.insert(npc, Npc { patrol, target: 0, path: Vec::new(), pace: 0.4 });
     run(&mut world, 1, gun());
-    let shots =
-        run(&mut world, 1, PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() });
-    assert!(matches!(shots[..], [Event::Shot { hit: None, .. }]));
+    let events = shoot(&mut world, PlayerInput { aim: -FRAC_PI_2, ..Default::default() });
+    assert_eq!(hits(&events), [None]);
 }
 
 #[test]
@@ -334,9 +374,8 @@ fn floors_stop_shots() {
     let entity = &mut world.entities.places[me];
     (entity.deck, entity.pos) = (1, npc + Vec2::Y);
     run(&mut world, 1, gun());
-    let shots =
-        run(&mut world, 1, PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() });
-    assert!(matches!(shots[..], [Event::Shot { deck: 1, hit: None, .. }]));
+    let events = shoot(&mut world, PlayerInput { aim: -FRAC_PI_2, ..Default::default() });
+    assert!(matches!(events[..], [Event::Shot { .. }, Event::Hit { deck: 1, hit: None, .. }]));
 }
 
 #[test]
@@ -777,7 +816,7 @@ fn people_can_shoot_each_other_through_an_open_hatch_only() {
             open_hatch(&mut world);
         }
         run(&mut world, 1, gun());
-        run(&mut world, 1, PlayerInput { fire: true, ..Default::default() });
+        shoot(&mut world, PlayerInput::default());
         assert!(world.entities.crews[me].held().is_some());
         world.health(other) < whole
     };
@@ -1010,14 +1049,9 @@ fn shots_hit_the_part_they_are_aimed_at_until_it_comes_off() {
             let across = (to - from).truncate();
             let aim = across.to_angle();
             let slope = (to.z - from.z) / across.length();
-            let input = PlayerInput { aim, slope, fire: true, ..Default::default() };
             // The gun moves with whoever turns, but not up or down.
-            let shots = run(&mut world, 1, input);
-            assert!(
-                matches!(shots[..], [Event::Shot { hit: Some(hit), .. }] if hit == (other, part)),
-                "{name}, shot {shot}: {shots:?}"
-            );
-            run(&mut world, 30, PlayerInput { aim, slope, ..Default::default() });
+            let hits = hits(&shoot(&mut world, PlayerInput { aim, slope, ..Default::default() }));
+            assert_eq!(hits, [Some((other, part))], "{name}, shot {shot}");
             if !world.alive(other) {
                 break;
             }
@@ -1088,17 +1122,19 @@ fn the_dead_drop_what_they_carry_and_parts_of_others_do_not_fit() {
 
 #[test]
 fn guns_work_with_any_number_of_arms_but_worse() {
-    let shots = |lost: &[&str]| {
+    let shooting = |lost: &[&str]| {
         let (mut world, me) = world();
         for name in lost {
             let part = part(&world, me, name);
             world.sever(me, part, Vec2::ZERO).unwrap();
         }
-        run(&mut world, 1, gun());
-        run(&mut world, 240, PlayerInput { fire: true, ..Default::default() }).len()
+        run(&mut world, 1, pick(Item::Rifle));
+        let spread = world.spread(me);
+        (shots(&run(&mut world, 120, PlayerInput { fire: true, ..Default::default() })), spread)
     };
-    let [two, one, none] = [&[][..], &["left arm"], &["left arm", "right arm"]].map(shots);
-    assert!(two > one && one > none && none > 0, "{two} {one} {none}");
+    let [two, one, none] = [&[][..], &["left arm"], &["left arm", "right arm"]].map(shooting);
+    assert!(two.0 > one.0 && one.0 > none.0 && none.0 > 0, "{two:?} {one:?} {none:?}");
+    assert!(two.1 < one.1 && one.1 < none.1, "{two:?} {one:?} {none:?}");
 }
 
 #[test]
@@ -1219,4 +1255,200 @@ fn everyone_gets_up_after_being_knocked_down() {
             }
         }
     }
+}
+
+#[test]
+fn walking_spoils_aim_at_once_and_standing_brings_it_back_slowly() {
+    let still = PlayerInput::default();
+    let crouched = PlayerInput { crouch: true, ..still };
+    for item in [Item::Pistol, Item::Rifle, Item::Shotgun] {
+        let (mut world, me) = world();
+        world.entities.places[me].pos = vec2(-3.0, 6.0);
+        run(&mut world, 1, pick(item));
+        run(&mut world, 60, still);
+        let best = world.spread(me);
+        run(&mut world, 60, crouched);
+        assert_eq!(world.spread(me), best, "crouching does not make it better than standing");
+
+        run(&mut world, 20, walk(1.0, 0.0));
+        let walking = world.spread(me);
+        assert!(walking > best * 1.5, "{item:?}: {best} {walking}");
+        let ticks = |input: PlayerInput| {
+            let mut world = world.clone();
+            let needed = (0..600).find(|_| {
+                run(&mut world, 1, input);
+                world.spread(me) == best
+            });
+            needed.unwrap()
+        };
+        let (standing, crouching) = (ticks(still), ticks(crouched));
+        assert!((25..100).contains(&standing), "{item:?}: {standing} ticks");
+        assert!(crouching * 3 < standing * 2, "{item:?}: {crouching} and {standing} ticks");
+        assert!(ticks(PlayerInput { crouch: true, ..still }) > 10);
+
+        run(&mut world, 1, PlayerInput { jump: true, ..still });
+        run(&mut world, 5, still);
+        let jumping = world.spread(me);
+        assert!(jumping > walking, "{item:?}: {jumping}");
+        run(&mut world, 1, crouched);
+        run(&mut world, 60, still);
+        assert!(!world.in_control(me), "still lying there after a lunge");
+        assert_eq!(world.spread(me), jumping);
+    }
+}
+
+#[test]
+fn guns_run_out_and_can_be_reloaded() {
+    let noises = |events: &[Event], which| {
+        events.iter().filter(|e| matches!(e, Event::Gun { noise, .. } if *noise == which)).count()
+    };
+    let fire = PlayerInput { fire: true, ..Default::default() };
+    let reload = PlayerInput { reload: true, ..Default::default() };
+    for item in [Item::Pistol, Item::Rifle, Item::Shotgun] {
+        let (mut world, me) = world();
+        let gun = item.gun().unwrap();
+        let loaded = |w: &World| {
+            w.entities.crews[me].shooting.loaded[w.entities.crews[me].selected.unwrap()]
+        };
+        run(&mut world, 1, pick(item));
+        let held = run(&mut world, 60, fire);
+        assert_eq!(shots(&held) > 1, gun.automatic, "{item:?}");
+        run(&mut world, 60, PlayerInput::default());
+        while loaded(&world) > 0 {
+            let before = loaded(&world);
+            let events = shoot(&mut world, PlayerInput::default());
+            run(&mut world, 60, PlayerInput::default());
+            assert_eq!((shots(&events), loaded(&world)), (1, before - 1), "{item:?}");
+        }
+        let empty = run(&mut world, 30, fire);
+        assert_eq!((shots(&empty), noises(&empty, GunNoise::Empty)), (0, 1), "{item:?}: one click");
+
+        run(&mut world, 1, PlayerInput::default());
+        let mut events = run(&mut world, 1, reload);
+        let rounds = if gun.shells { gun.magazine as f32 } else { 1.0 };
+        let needed = (gun.reload * rounds * 60.0) as u32;
+        events.extend(run(&mut world, needed - 10, PlayerInput::default()));
+        assert!(loaded(&world) < gun.magazine);
+        events.extend(run(&mut world, 20, PlayerInput::default()));
+        assert_eq!(loaded(&world), gun.magazine, "{item:?}");
+        assert_eq!(noises(&events, GunNoise::Reload), 1);
+        assert_eq!(noises(&events, GunNoise::Loaded), 1);
+        assert!(run(&mut world, 1, reload).is_empty(), "already full");
+        assert_eq!(shots(&shoot(&mut world, PlayerInput::default())), 1);
+
+        // Putting it away stops that.
+        run(&mut world, 1, reload);
+        run(&mut world, 1, pick(Item::Wrench));
+        run(&mut world, 300, pick(item));
+        assert_eq!(loaded(&world), gun.magazine - 1);
+    }
+}
+
+#[test]
+fn a_shotgun_can_shoot_while_it_is_being_loaded() {
+    let (mut world, me) = world();
+    run(&mut world, 1, pick(Item::Shotgun));
+    let slot = world.entities.crews[me].selected.unwrap();
+    world.entities.crews[me].shooting.loaded[slot] = 1;
+    run(&mut world, 1, PlayerInput { reload: true, ..Default::default() });
+    run(&mut world, 10, PlayerInput::default());
+    let events = shoot(&mut world, PlayerInput::default());
+    assert_eq!((shots(&events), hits(&events).len()), (1, 9));
+    assert_eq!(world.entities.crews[me].shooting.reloading, None);
+}
+
+#[test]
+fn bullets_take_time_so_people_can_get_out_of_the_way() {
+    let (mut world, me, on) = outside();
+    world.entities.places[me] = Place { on, deck: 0, pos: vec2(0.0, -15.0) };
+    let there = Place { on, deck: 0, pos: vec2(0.0, 0.0) };
+    let target = world.add_body(creatures::human(), there, 0.0);
+    run(&mut world, 60, PlayerInput { aim: FRAC_PI_2, ..gun() });
+    let aim = PlayerInput { aim: FRAC_PI_2, fire: true, ..Default::default() };
+
+    let mut moved = world.clone();
+    run(&mut world, 1, aim);
+    let bullet = *world.entities.bullets.values().next().unwrap();
+    let flown = bullet.at(world.tick, 0.0).distance(bullet.from);
+    assert!((flown - 110.0 / 60.0).abs() < 0.01, "{flown}");
+    let still = PlayerInput { fire: false, ..aim };
+    let hit = hits(&run(&mut world, 20, still));
+    assert!(matches!(hit[..], [Some((who, _))] if who == target), "{hit:?}");
+    assert!(world.entities.bullets.is_empty());
+
+    run(&mut moved, 4, aim);
+    moved.entities.places[target].pos.x += 3.0;
+    assert!(hits(&run(&mut moved, 30, still)).iter().all(Option::is_none));
+}
+
+#[test]
+fn shots_stay_in_the_circle_and_fill_it() {
+    let (mut world, me, on) = outside();
+    world.entities.places[me] = Place { on, deck: 0, pos: vec2(0.0, -14.0) };
+    run(&mut world, 1, pick(Item::Shotgun));
+    // From above, like a player.
+    let goal = vec3(1.0, -8.0, 0.0);
+    let from = goal + vec3(-20.0, -20.0, 30.0);
+    let sight = Some(Sight { from, dir: goal - from });
+    let aim = (goal.truncate() - vec2(0.0, -14.0)).to_angle();
+    let input = PlayerInput { sight, aim, ..Default::default() };
+    run(&mut world, 60, input);
+    let circle = world.aim(me, sight, 0.0, 0.0);
+    assert!(circle.center.distance(goal) < 0.01, "{}", circle.center);
+    let sight = circle.sight;
+    let mut furthest = 0.0_f32;
+    for _ in 0..6 {
+        let events = shoot(&mut world, input);
+        run(&mut world, 60, input);
+        for event in events {
+            let Event::Hit { to, .. } = event else { continue };
+            assert!(to.z.abs() < 0.01, "on the floor: {to}");
+            // As seen by the player.
+            let along = (to - sight.from).normalize();
+            let off = along.cross(sight.dir).length() * goal.distance(sight.from);
+            assert!(off < circle.radius * 1.02, "{off} of {}: {to} {circle:?}", circle.radius);
+            furthest = furthest.max(off);
+        }
+    }
+    assert!(furthest > circle.radius * 0.8);
+}
+
+#[test]
+fn low_clutter_stops_low_bullets_only() {
+    let (mut world, me, on) = outside();
+    // Behind the crates at -6.2, 5.8.
+    world.entities.places[me] = Place { on, deck: 0, pos: vec2(-6.2, 0.0) };
+    let there = Place { on, deck: 0, pos: vec2(-6.2, 7.4) };
+    let target = world.add_body(creatures::human(), there, 0.0);
+    let ready = PlayerInput { aim: FRAC_PI_2, ..gun() };
+    run(&mut world, 60, ready);
+    let from = world.pose(me, 0.0).hold.z;
+    let at = |height: f32| (height - from) / 7.4;
+    let straight = PlayerInput { slope: at(1.1), aim: FRAC_PI_2, ..Default::default() };
+    let hit = hits(&shoot(&mut world, straight));
+    assert!(matches!(hit[..], [Some((who, _))] if who == target), "{hit:?}");
+    run(&mut world, 60, ready);
+    assert_eq!(hits(&shoot(&mut world, PlayerInput { slope: at(0.25), ..straight })), [None]);
+}
+
+#[test]
+fn strange_sights_are_harmless() {
+    let (mut world, me) = world();
+    run(&mut world, 1, pick(Item::Rifle));
+    for (from, dir) in [
+        (Vec3::NAN, Vec3::X),
+        (Vec3::ZERO, Vec3::ZERO),
+        (Vec3::splat(f32::MAX), Vec3::NEG_Z),
+        (vec3(0.0, 0.0, -50.0), Vec3::NEG_Z),
+        (vec3(0.0, 0.0, 50.0), Vec3::Z),
+        (world.entities.places[me].pos.extend(90.0), Vec3::NEG_Z),
+    ] {
+        let input = PlayerInput { sight: Some(Sight { from, dir }), fire: true, ..gun() };
+        run(&mut world, 10, PlayerInput { slot: None, ..input });
+        for bullet in world.entities.bullets.values() {
+            assert!(bullet.vel.is_finite() && bullet.vel.length() > 50.0, "{from} {dir}");
+        }
+    }
+    run(&mut world, 200, PlayerInput::default());
+    assert!(world.entities.bullets.is_empty());
 }

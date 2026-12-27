@@ -16,6 +16,7 @@ use crate::{
     gpu::Gpu,
     hud::{self, Settings},
     input::Input,
+    sounds::{Noise, Speaker},
 };
 
 struct App {
@@ -26,6 +27,9 @@ struct App {
     settings: Settings,
     game: Game,
     input: Input,
+    /// Set up when something is pressed, as browsers want it.
+    speaker: Option<Speaker>,
+    no_speaker: bool,
     last_frame: Instant,
 }
 
@@ -39,6 +43,8 @@ pub fn run(game: Game, settings: Settings) {
         settings,
         game,
         input: Input::default(),
+        speaker: None,
+        no_speaker: false,
         last_frame: Instant::now(),
     };
 
@@ -117,6 +123,12 @@ impl ApplicationHandler<Gpu> for App {
             (Some(window), Some(egui)) => egui.on_window_event(window, &event).consumed,
             _ => false,
         };
+        let pressed =
+            matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. });
+        if pressed && self.speaker.is_none() && !self.no_speaker {
+            self.speaker = Speaker::new();
+            self.no_speaker = self.speaker.is_none();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -167,6 +179,12 @@ impl App {
         self.last_frame = now;
 
         let frame = self.game.frame(&mut self.input, gpu.size(), &mut self.settings, dt);
+        if let Some(speaker) = &mut self.speaker {
+            for noise in &frame.noises {
+                let volume = noise.volume * self.settings.volume / 100.0;
+                speaker.play(Noise { volume, ..*noise });
+            }
+        }
 
         let ctx = egui.egui_ctx().clone();
         let input = egui.take_egui_input(window);

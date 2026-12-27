@@ -9,6 +9,7 @@ Rust + raw wgpu (no Bevy), running natively and in the browser.
 - "Most things require multiple people" is a **design guideline**, not an in-game limit.
   Never hard-block a lone player from doing something.
 - Any crew member can do any job; there are no fixed roles.
+- Test on the native build. Only run the web version right before pushing, and then always do.
 - Keep the web download small: generate as many assets as possible (textures, models, later sounds)
   from code at startup or in shaders, instead of shipping files.
 - Parts of the ship will be curved later, both seen from above and towards the ceiling or floor. Do
@@ -33,11 +34,10 @@ The native build can run scripted input and save screenshots with no window (`cr
 ```
 cargo run -- --debug --run 'zoom:-25 wait:1' --screenshot /tmp/outside.png
 cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
-cargo run -- --pos 2.6,4.2 --run 'aim:-90 2 click:1.5' --state
+cargo run -- --pos 2.6,4.2 --run 'mouse:head 3 wait:0.5 click:1' --video /tmp/rifle.mp4
 cargo run -- --pos 0,7.2 --run 'aim:90 E 2 W:3' --screenshot /tmp/helm.png
 cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 E wait:1.5 W+D:1' --screenshot /tmp/hatch.png
 ```
-Still check the web build too when touching rendering, input or `app.rs`.
 Chrome is stricter about WGSL than native: a shader that works natively can leave the web build black
 (for example, it wants brackets when mixing `>>` and `&`).
 
@@ -78,6 +78,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `World::caused_by` says whose input caused an event. That player shows it at once, and the others when the
   server tells them.
 - Never trust what comes from a client: `PlayerInput::sanitised`, and `World::restrict` for cheats.
+- One-off things like shots come as `Event`s, once to everyone. See `everyone_is_told_once_about_every_shot`.
 - Bump `World::PROTOCOL` when old clients would misunderstand a new server.
 - There is no encryption or password. Servers listen only to the same computer unless told otherwise.
 - `deploy/` hosts the server with Docker and Tailscale; read its README. Pushing to `main` publishes the web version and
@@ -133,8 +134,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Lost limbs make things harder, never impossible: `Item::hands` says how many a tool needs.
 - What comes off is an entity with a `Piece`, and the same `Anatomy` and `Parts` as a body. Use E to pick it up, and
   again to attach it to someone who misses such a part, or put it down. It has no `Place` while carried (`Crew::carrying`).
-- Aiming has a height (`PlayerInput::slope`): the client aims at the part under the cursor. Walls still stop shots
-  at any height, and jumping doesn't get anyone over anything yet.
+- Jumping doesn't get anyone over anything yet.
 - While moving, groups of limbs step in turns (`Body::cycle`). A limb stands while the body moves by `Stance::stride`, and then is
   in the air for `step_time`; at speed both feet leave the floor for a moment. Limbs in the air keep aiming for where they will be
   needed. The hips (`Body::hips`) turn towards where someone walks, apart from where they look, and people take a moment to
@@ -148,6 +148,24 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `pose.rs` animates all of it for any body, from `BodyPlan::prone`. Try it with `knock:180` in a script, or in the settings in debug mode.
 - Test with `part:left-leg` in a script, or in the settings in debug mode. The same again puts it back. `--body spider` plays as
   another creature. New ones must be in `creatures::ALL`.
+
+### Guns
+- `guns.rs` has everything, and the numbers of each `Gun`. A new gun is an `Item` with a `Gun`, and a look and a sound in the client.
+- Players send the line that the cursor covers (`Sight`), not where they want to hit. The sim makes a circle around what is
+  under it (`World::aim`), picks a random place in the circle for each bullet, looks what is there from the camera, and shoots
+  from the gun towards that. So the server decides about accuracy, and the HUD draws the same circle. Without a `Sight`, as for
+  creatures and tests, the line is straight ahead from the gun with `PlayerInput::slope`.
+- The circle is an angle, so it is larger further away. `Shooting::unsteady` widens it: walking, jumping, tumbling and shots add to
+  it, and `steady` takes it away gradually, faster for those who crouch and stand still. Missing hands widen it too.
+- `Bullet`s are entities that need time to arrive. They fly straight, so only their start is sent. They hit whatever is in the way
+  by then: bodies, walls, floors, and clutter that is as high as they fly, which makes it cover. They stay on one level.
+- Randomness comes from the number of shots someone made, not from the tick, so that clients predict it correctly.
+- There is no limit yet to how often guns can be reloaded.
+- Holes, sparks, blood and flashes are only in the client (`effects.rs`). Flashes are real lights with shadows for a moment.
+
+### Sounds
+- `sounds.rs` makes all sounds from code when the game starts. They are placeholders. `Game` decides what is heard (`Noise`),
+  and `Speaker` plays it: with `cpal`, or with Web Audio in browsers. Save them with `--sounds FOLDER`; `--video` records them too.
 
 ### Stations, displays and flight
 - A `Station` is used with E, by one person at a time (`Station::user`). While using it, number

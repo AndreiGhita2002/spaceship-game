@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, Door, Entities, EntitiesPatch, Feet, Frame,
-    Gates, Item, Layout, NavPoint, Npc, Parts, Place, Radar, Ship, SlotChange, Station,
+    Gates, Item, Layout, NavPoint, Npc, Parts, Place, Radar, Ship, Shooting, SlotChange, Station,
     StationKind, Structure, TICK_RATE, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
@@ -196,7 +196,7 @@ impl World {
             .unwrap_or(to)
     }
 
-    /// The walls around a place that can stop sight or shots, on everything at the same height.
+    /// The walls around a place that can stop sight or bullets, on everything at the same height.
     /// Positions are relative to `base`.
     pub fn level(&self, place: Place, base: &Frame) -> Level {
         let mut pieces = Vec::new();
@@ -206,7 +206,11 @@ impl World {
                 if self.same_level(here, place) {
                     let mut blocks = deck.blocks.clone();
                     blocks.extend(self.closed_doors(on, index));
-                    pieces.push((frame.seen_from(base), blocks));
+                    pieces.push(LevelPiece {
+                        frame: frame.seen_from(base),
+                        floor: Layout::deck_z(index),
+                        blocks,
+                    });
                 }
             }
         }
@@ -217,7 +221,8 @@ impl World {
     pub fn deck_level(&self, on: Entity, deck: usize) -> Level {
         let mut blocks = self.entities.structures[on].layout.decks[deck].blocks.clone();
         blocks.extend(self.closed_doors(on, deck));
-        Level { pieces: vec![(Frame::default(), blocks)] }
+        let floor = Layout::deck_z(deck);
+        Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks }] }
     }
 
     fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Block> + '_ {
@@ -347,7 +352,14 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
 
 /// Walls at one height. See `World::level`.
 pub struct Level {
-    pieces: Vec<(Frame, Vec<Block>)>,
+    pieces: Vec<LevelPiece>,
+}
+
+struct LevelPiece {
+    frame: Frame,
+    /// Height of the floor in that frame.
+    floor: f32,
+    blocks: Vec<Block>,
 }
 
 impl Level {
@@ -359,9 +371,31 @@ impl Level {
         max: f32,
         stops: impl Fn(BlockKind) -> bool,
     ) -> f32 {
-        self.pieces.iter().fold(max, |max, (frame, blocks)| {
+        self.pieces.iter().fold(max, |max, LevelPiece { frame, blocks, .. }| {
             let origin = frame.to_local(origin.extend(0.0)).truncate();
             raycast(blocks, origin, frame.turn_to_local(dir), max, &stops)
+        })
+    }
+
+    /// Distance to the first block along a line in any direction, or `max`. `height` says how high
+    /// blocks are.
+    pub fn raycast_solid(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+        height: impl Fn(BlockKind) -> f32,
+    ) -> f32 {
+        self.pieces.iter().fold(max, |max, LevelPiece { frame, floor, blocks }| {
+            let origin = frame.to_local(origin);
+            let dir = frame.turn_to_local(dir.truncate()).extend(dir.z);
+            blocks
+                .iter()
+                .filter_map(|block| {
+                    let top = floor + height(block.kind);
+                    block.rect.raycast_box(origin, dir, *floor, top)
+                })
+                .fold(max, f32::min)
         })
     }
 }
@@ -381,7 +415,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 2;
+    const PROTOCOL: u32 = 3;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -396,16 +430,10 @@ impl Simulation for World {
         place.pos.x += side;
         let place = place.at(self.entities.structures[place.on].nav.nearest(place.point()));
         let person = self.add_body(self.crew.clone(), place, std::f32::consts::FRAC_PI_2);
-        self.entities.insert(
-            person,
-            Crew {
-                player,
-                inventory: [Wrench, Gun, Scanner, Medkit, Flare].map(Some),
-                selected: None,
-                gun_ready_at: 0,
-                carrying: None,
-            },
-        );
+        let inventory = [Wrench, Pistol, Rifle, Shotgun, Scanner, Medkit, Flare].map(Some);
+        let shooting = Shooting::full(&inventory);
+        self.entities
+            .insert(person, Crew { player, inventory, selected: None, carrying: None, shooting });
         self.players.insert(player, person);
     }
 
@@ -438,9 +466,9 @@ impl Simulation for World {
 
     fn caused_by(&self, event: &Event) -> Option<PlayerId> {
         match event {
-            Event::Shot { shooter, .. } => {
-                self.entities.crews.get(*shooter).map(|crew| crew.player)
-            }
+            Event::Shot { shooter: person, .. }
+            | Event::Hit { shooter: person, .. }
+            | Event::Gun { person, .. } => self.entities.crews.get(*person).map(|crew| crew.player),
             Event::Impact { .. } => None,
         }
     }
@@ -449,6 +477,7 @@ impl Simulation for World {
         PlayerInput {
             interact: false,
             jump: false,
+            reload: false,
             slot: None,
             biome: None,
             toggle_part: None,
@@ -464,6 +493,7 @@ impl Simulation for World {
             interact: older.interact != newer.interact,
             jump: older.jump || newer.jump,
             crouch: older.crouch || newer.crouch,
+            reload: older.reload || newer.reload,
             slot: newer.slot.or(older.slot),
             toggle_part: newer.toggle_part.or(older.toggle_part),
             knock: newer.knock.or(older.knock),

@@ -6,6 +6,7 @@ mod debris;
 mod entities;
 mod frame;
 mod geom;
+mod guns;
 mod input;
 mod layout;
 mod limbs;
@@ -28,7 +29,8 @@ pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
 pub use frame::Frame;
 pub use geom::Rect;
-pub use input::{Event, PlayerInput, SlotChange};
+pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
+pub use input::{Event, GunNoise, PlayerInput, SlotChange};
 pub use layout::{
     Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Layout, Stairs, StationKind,
     StationSpot,

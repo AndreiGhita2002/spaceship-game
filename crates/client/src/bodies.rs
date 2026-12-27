@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{Anatomy, BodyPlan, Entity, Limb, Parts, PlayerId, Pose, Role, World};
 
-use crate::scene::{Instance, Layer, held_item, instance, tumbling};
+use crate::scene::{Instance, Layer, held_item, tumbling};
 
 /// How a body was drawn last, relative to where it is and where it looks.
 struct Settling {
@@ -152,8 +152,22 @@ pub fn person(world: &World, person: Entity, pose: &Pose, look: Look) -> Vec<Ins
     };
     if let Some(item) = crew.held() {
         let (size, color) = held_item(item);
-        let pos = pose.hold + yaw * Vec3::X * size.x * 0.25 - Vec3::Z * size.z * 0.5;
-        all.push(instance(pos, size, facing, color, look.layer));
+        // Guns jump back when they shoot, and point down while they are loaded.
+        let (mut back, mut up) = (0.0, 0.0);
+        if let Some(gun) = item.gun() {
+            let ready_in = crew.shooting.ready_at as f32 - world.tick as f32;
+            let since = gun.pause - ready_in * sim::DT;
+            if crew.shooting.shots() > 0 && since >= 0.0 {
+                let kick = (gun.kick * 1.4).min(0.6) * (-since * 16.0).exp();
+                (back, up) = (kick * 0.35, kick);
+            }
+            if crew.shooting.reloading.is_some() {
+                up -= 0.7;
+            }
+        }
+        let turn = yaw * Quat::from_rotation_y(-up);
+        let pos = pose.hold + turn * Vec3::X * (size.x * 0.25 - back);
+        all.push(tumbling(pos, size, turn, color, look.layer));
     }
     if let Some(piece) = crew.carrying
         && let Some(what) = entities.pieces.get(piece)

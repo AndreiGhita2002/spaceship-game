@@ -7,8 +7,8 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Debris, Feet, Frame, Hatch, Layout, NavMesh, NavPoint, Parts, Piece, Radar,
-    Ship, StationKind, megastructure::Column,
+    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, NavMesh, NavPoint, Parts, Piece,
+    Radar, Ship, Shooting, StationKind, megastructure::Column,
 };
 
 components! {
@@ -20,6 +20,7 @@ components! {
     /// - station: `Place`, `Station`
     /// - hatch: `Place`, `Door`
     /// - obstacle: `Column` or `Debris`
+    /// - bullet: `Bullet`
     pub struct Entities, EntitiesPatch {
         frames: Frame,
         structures: Structure,
@@ -37,13 +38,14 @@ components! {
         doors: Door,
         columns: Column,
         debris: Debris,
+        bullets: Bullet,
     }
 }
 
 // `Radar` and `Feet` have their own way.
 whole_components!(
     Frame, Structure, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Npc, Station, Door, Column,
-    Debris,
+    Debris, Bullet,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.
@@ -100,7 +102,9 @@ impl PartialEq for Structure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
     Wrench,
-    Gun,
+    Pistol,
+    Rifle,
+    Shotgun,
     Scanner,
     Medkit,
     Flare,
@@ -110,23 +114,22 @@ impl Item {
     /// How many it takes to use it well. Fewer make it harder, but never impossible.
     pub fn hands(self) -> usize {
         match self {
-            Self::Gun | Self::Medkit => 2,
-            Self::Wrench | Self::Scanner | Self::Flare => 1,
+            Self::Rifle | Self::Shotgun | Self::Medkit => 2,
+            Self::Pistol | Self::Wrench | Self::Scanner | Self::Flare => 1,
         }
     }
 }
 
-pub const INVENTORY_SLOTS: usize = 5;
+pub const INVENTORY_SLOTS: usize = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crew {
     pub player: PlayerId,
     pub inventory: [Option<Item>; INVENTORY_SLOTS],
     pub selected: Option<usize>,
-    /// First tick at which the gun can fire again.
-    pub gun_ready_at: u64,
     /// A severed part, held in both hands instead of an item.
     pub carrying: Option<Entity>,
+    pub shooting: Shooting,
 }
 
 impl Crew {

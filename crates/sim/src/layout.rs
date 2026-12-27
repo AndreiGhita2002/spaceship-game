@@ -6,11 +6,11 @@ use crate::{AGENT_RADIUS, NavMesh, NavPolygon, Rect};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockKind {
     Wall,
-    /// Blocks bodies and shots, but not sight.
+    /// Blocks bodies and bullets, but not sight.
     Window,
-    /// Low clutter: blocks bodies only.
+    /// Low clutter: blocks bodies, and bullets that fly low.
     Furniture,
-    /// Around stairwells: blocks bodies only.
+    /// Around stairwells: the same.
     Railing,
     /// A closed hatch. Only `World::level` makes these, as hatches can open.
     Hatch,
@@ -30,8 +30,14 @@ impl BlockKind {
         }
     }
 
-    pub fn blocks_shots(self) -> bool {
-        matches!(self, Self::Wall | Self::Window | Self::Hatch)
+    /// Players look into the ship from above, so walls are cut off at this height. That is also
+    /// where they can point at them.
+    pub fn shown_height(self) -> f32 {
+        match self {
+            Self::Wall | Self::Hatch => 1.3,
+            Self::Window => 0.35,
+            Self::Furniture | Self::Railing => self.height(),
+        }
     }
 }
 

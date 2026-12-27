@@ -5,6 +5,7 @@ mod bodies;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
 mod displays;
+mod effects;
 mod game;
 mod gpu;
 mod hud;
@@ -13,6 +14,7 @@ mod mesh;
 mod noise;
 mod renderer;
 mod scene;
+mod sounds;
 mod vision;
 
 pub fn run() {

@@ -6,7 +6,12 @@ use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, v
 use sim::{Biome, Crew, Entity, FlightMode, Item, StationKind, Usable, World};
 
 use crate::input::CTRL_CROUCHES;
-use crate::{bodies, game::Game, renderer::UiFrame, scene::held_item};
+use crate::{
+    bodies,
+    game::{Crosshair, Game},
+    renderer::UiFrame,
+    scene::held_item,
+};
 
 /// How to draw the parts of the outside that the player can't see. The colours depend on the biome.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -39,6 +44,10 @@ pub struct Settings {
     pub toggle_part: Option<usize>,
     /// The same, but throws the player this way, as an angle from where they look.
     pub knock: Option<f32>,
+    /// 0..100
+    pub volume: f32,
+    /// Start over in the next frame. Only when playing alone.
+    pub restart: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +63,8 @@ impl Default for Settings {
             show_nav: false,
             toggle_part: None,
             knock: None,
+            volume: 60.0,
+            restart: false,
         }
     }
 }
@@ -94,6 +105,8 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                     .integer()
                     .suffix("%"),
             );
+            ui.label("Volume");
+            ui.add(egui::Slider::new(&mut settings.volume, 0.0..=100.0).integer().suffix("%"));
             // Only whoever runs the server can change the world or cheat.
             ui.add_enabled_ui(game.is_trusted(), |ui| {
                 egui::ComboBox::from_label("Biome")
@@ -132,6 +145,9 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                 });
             ui.checkbox(&mut settings.all_around, "See all around");
             ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
+            if game.is_alone() && ui.button("Restart").clicked() {
+                settings.restart = true;
+            }
             if world.players.len() > 1 {
                 ui.label(format!("{} players", world.players.len()));
             }
@@ -159,13 +175,18 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             }
             None => {
                 if CTRL_CROUCHES {
-                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1-7: item, 0: empty hands\nClick: shoot\nR: reload\nWheel: zoom"
                 } else {
-                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1-7: item, 0: empty hands\nClick: shoot\nR: reload\nWheel: zoom"
                 }
             }
         }));
     });
+
+    if let Some(crosshair) = game.crosshair().filter(|_| !ctx.is_pointer_over_egui()) {
+        ctx.set_cursor_icon(egui::CursorIcon::None);
+        draw_crosshair(&ctx, crosshair);
+    }
 
     let stations = &world.entities.stations;
     let carrying = world.entities.crews.get(me).is_some_and(|crew| crew.carrying.is_some());
@@ -202,6 +223,36 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
         label(&ctx, "inventory", Align2::CENTER_BOTTOM, vec2(0.0, -12.0), |ui| {
             inventory(ui, crew);
         });
+    }
+}
+
+/// The circle that shots go to. It has a dark edge, to be readable on everything.
+fn draw_crosshair(ctx: &egui::Context, crosshair: Crosshair) {
+    let scale = ctx.pixels_per_point();
+    let at = egui::pos2(crosshair.at.x, crosshair.at.y) / scale;
+    let radius = (crosshair.radius / scale).max(3.0);
+    let layer = egui::LayerId::new(egui::Order::Background, Id::unique("crosshair"));
+    let painter = ctx.layer_painter(layer);
+    let color = match crosshair {
+        Crosshair { reloading: Some(_), .. } => Color32::from_gray(130),
+        Crosshair { empty: true, .. } => Color32::from_rgb(230, 70, 60),
+        Crosshair { on_target: true, .. } => Color32::from_rgb(255, 170, 60),
+        _ => Color32::from_gray(240),
+    };
+    painter.circle_stroke(at, radius, (3.5, Color32::from_black_alpha(130)));
+    painter.circle_stroke(at, radius, (1.5, color));
+    painter.circle_filled(at, 2.2, Color32::from_black_alpha(130));
+    painter.circle_filled(at, 1.2, color);
+    if let Some(done) = crosshair.reloading {
+        let points = (0..=40).map(|i| {
+            let angle = i as f32 / 40.0 * done * 2.0 * PI - PI / 2.0;
+            at + vec2(angle.cos(), angle.sin()) * (radius + 6.0)
+        });
+        painter.add(egui::Shape::line(points.collect(), (3.0, Color32::WHITE)));
+    } else if crosshair.empty {
+        let below = at + vec2(0.0, radius + 6.0);
+        let font = FontId::proportional(14.0);
+        painter.text(below, Align2::CENTER_TOP, "[R] Reload", font, color);
     }
 }
 
@@ -248,7 +299,16 @@ fn body(ui: &mut Ui, world: &World, me: Entity) {
 
 fn inventory(ui: &mut Ui, crew: &Crew) {
     ui.vertical_centered(|ui| {
-        ui.label(crew.held().map_or("", item_name));
+        let name = crew.held().map_or("", item_name);
+        ui.label(match crew.selected.zip(crew.held().and_then(Item::gun)) {
+            Some((slot, gun)) => {
+                let left = crew.shooting.loaded[slot];
+                let color = if left == 0 { Color32::LIGHT_RED } else { Color32::WHITE };
+                let text = format!("{name}  {left} / {}", gun.magazine);
+                RichText::new(text).size(18.0).strong().color(color)
+            }
+            None => RichText::new(name),
+        });
         ui.horizontal(|ui| {
             for (i, item) in crew.inventory.iter().enumerate() {
                 let selected = crew.selected == Some(i);
@@ -266,6 +326,15 @@ fn inventory(ui: &mut Ui, crew: &Crew) {
                         ((color + 0.12).min(glam::Vec3::ONE) * 255.0).to_array().map(|c| c as u8);
                     painter.rect_filled(icon, 0.0, Color32::from_rgb(r, g, b));
                 }
+                if item.and_then(Item::gun).is_some() {
+                    painter.text(
+                        rect.max - vec2(6.0, 3.0),
+                        Align2::RIGHT_BOTTOM,
+                        crew.shooting.loaded[i],
+                        FontId::proportional(13.0),
+                        Color32::LIGHT_GRAY,
+                    );
+                }
                 painter.text(
                     rect.min + vec2(6.0, 4.0),
                     Align2::LEFT_TOP,
@@ -281,7 +350,9 @@ fn inventory(ui: &mut Ui, crew: &Crew) {
 fn item_name(item: Item) -> &'static str {
     match item {
         Item::Wrench => "Wrench",
-        Item::Gun => "Gun",
+        Item::Pistol => "Pistol",
+        Item::Rifle => "Rifle",
+        Item::Shotgun => "Shotgun",
         Item::Scanner => "Scanner",
         Item::Medkit => "Medkit",
         Item::Flare => "Flare",

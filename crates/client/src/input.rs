@@ -23,7 +23,7 @@ pub struct Input {
     jump: bool,
     crouch: bool,
     slot: Option<SlotChange>,
-    reset: bool,
+    reload: bool,
     pub cursor: Vec2,
     /// Replaces the cursor when input is scripted. An angle relative to what the player
     /// stands on.
@@ -46,13 +46,19 @@ impl Input {
             return;
         }
         self.held.insert(key);
-        let digits =
-            [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
-        const { assert!(INVENTORY_SLOTS == 5) };
+        let digits: [KeyCode; INVENTORY_SLOTS] = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+        ];
         match key {
             KeyCode::KeyE => self.interact = true,
             KeyCode::Space => self.jump = true,
-            KeyCode::KeyR => self.reset = true,
+            KeyCode::KeyR => self.reload = true,
             key if CROUCH.contains(&key) => self.crouch = true,
             KeyCode::Digit0 => self.slot = Some(SlotChange::Deselect),
             _ => {
@@ -104,8 +110,8 @@ impl Input {
         self.slot.take()
     }
 
-    pub fn take_reset(&mut self) -> bool {
-        std::mem::take(&mut self.reset)
+    pub fn take_reload(&mut self) -> bool {
+        std::mem::take(&mut self.reload)
     }
 
     pub fn take_scroll(&mut self) -> f32 {

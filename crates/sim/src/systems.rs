@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 
 use engine::{Entity, Join, PlayerId};
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, Item, Place, RadarMode, Rng, Role, SlotChange,
-    StationKind, Usable, World,
+    DT, Debris, FlightMode, INVENTORY_SLOTS, Place, RadarMode, SlotChange, StationKind, Usable,
+    World, guns,
     input::{Event, PlayerInput},
     limbs,
     ship::Hull,
@@ -17,15 +17,6 @@ use crate::{
 const NOCLIP_SPEEDUP: f32 = 2.5;
 /// How fast NPCs turn, in radians per second.
 const NPC_TURNING: f32 = 7.0;
-const GUN_DAMAGE: f32 = 20.0;
-const GUN_RANGE: f32 = 60.0;
-const GUN_COOLDOWN_TICKS: u64 = 12;
-/// For each missing hand: how much longer until it can fire again, and how far off it may shoot, in
-/// radians.
-const CLUMSY_COOLDOWN: u64 = 10;
-const CLUMSY_SPREAD: f32 = 0.06;
-/// How fast parts fly off when shot.
-const SEVER_SPEED: f32 = 3.0;
 /// For debugging, like a blast close by.
 const KNOCK_SPEED: f32 = 4.0;
 /// Seconds for a hatch to open or close.
@@ -50,6 +41,8 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
         move_to(world, person, world.walk(place, vel * DT));
     }
     limbs::jumps(world);
+    events.extend(guns::steady(world));
+    events.extend(guns::bullets(world));
     limbs::steps(world);
     limbs::pieces(world);
     hatches(world);
@@ -244,60 +237,18 @@ fn move_to(world: &mut World, person: Entity, to: Place) {
     world.entities.bodies[person].vel = (to.pos - start) / DT;
 }
 
-fn handle_items(world: &mut World, person: Entity, input: &PlayerInput) -> Option<Event> {
-    let crew = world.entities.crews.get_mut(person)?;
+fn handle_items(world: &mut World, person: Entity, input: &PlayerInput) -> Vec<Event> {
+    let Some(crew) = world.entities.crews.get_mut(person) else { return Vec::new() };
+    let before = crew.selected;
     match input.slot {
         Some(SlotChange::Select(slot)) if slot < INVENTORY_SLOTS => crew.selected = Some(slot),
         Some(SlotChange::Deselect) => crew.selected = None,
         _ => {}
     }
-    let can_fire = crew.held() == Some(Item::Gun) && world.tick >= crew.gun_ready_at;
-    if !input.fire || !can_fire {
-        return None;
+    if crew.selected != before {
+        crew.shooting.reloading = None;
     }
-    let arms = world.entities.parts[person].count(&world.entities.anatomies[person], Role::Arm);
-    let clumsy = Item::Gun.hands().saturating_sub(arms);
-    crew.gun_ready_at = world.tick + GUN_COOLDOWN_TICKS + CLUMSY_COOLDOWN * clumsy as u64;
-    Some(shoot(world, person, input.slope, clumsy as f32 * CLUMSY_SPREAD))
-}
-
-fn shoot(world: &mut World, shooter: Entity, slope: f32, spread: f32) -> Event {
-    let place = world.entities.places[shooter];
-    let base = world.entities.frames[place.on];
-    let pose = world.pose(shooter, 0.0);
-    let from = place.pos.extend(pose.hold.z);
-    // Not random, so that everyone predicts the same.
-    let mut rng = Rng(world.seed ^ (world.tick << 16) ^ u64::from(shooter.0));
-    let mut off = || rng.range(-spread, spread);
-    let angle = world.entities.bodies[shooter].facing + off();
-    let across = Vec2::from_angle(angle);
-    let slope = slope + off();
-    let wall =
-        world.level(place, &base).raycast(place.pos, across, GUN_RANGE, |k| k.blocks_shots());
-    // Metres along the shot for each metre across.
-    let steepness = (1.0 + slope * slope).sqrt();
-    let dir = across.extend(slope) / steepness;
-    let mut reach = wall * steepness;
-    if slope < 0.0 {
-        reach = reach.min((from.z - pose.floor) / -dir.z);
-    }
-
-    let target = world
-        .raycast_bodies(place.on, from, dir, 0.0, |target| {
-            target != shooter
-                && world.alive(target)
-                && world.same_level(place, world.entities.places[target])
-        })
-        .filter(|(distance, ..)| *distance < reach);
-    if let Some((distance, target, part)) = target {
-        reach = distance;
-        let on = world.entities.places[target].on;
-        let push = world.entities.frames[on].turn_to_local(base.turn_to_world(across));
-        world.hurt(target, part, GUN_DAMAGE, push * SEVER_SPEED);
-    }
-    let hit = target.map(|(_, target, part)| (target, part));
-    let to: Vec3 = from + dir * reach;
-    Event::Shot { shooter, on: place.on, deck: place.deck, from, to, hit }
+    guns::handle(world, person, input)
 }
 
 fn npcs(world: &mut World) {

@@ -7,7 +7,7 @@ use std::{
 
 use engine::net::{Client, Connection, Listener, Server, Socket, Status, memory_pair};
 use glam::vec2;
-use sim::{Biome, DT, Entity, PlayerInput, SlotChange, World};
+use sim::{Biome, DT, Entity, Event, PlayerInput, SlotChange, World};
 
 /// Starts a server that ends with the test program, and returns its address.
 fn serve() -> String {
@@ -86,11 +86,12 @@ fn everyone_sees_a_leg_come_off() {
     let (mut a, mut b) = (join(&address), join(&address));
     let still = PlayerInput::default();
     // The second one starts to port of the first.
-    let ready = PlayerInput { slot: Some(SlotChange::Select(1)), ..still };
+    // The rifle, which keeps shooting.
+    let ready = PlayerInput { slot: Some(SlotChange::Select(2)), ..still };
     a.send(ready);
     let aim = PlayerInput { aim: std::f32::consts::PI, slope: -0.45, ..still };
     play(&mut [(&mut a, aim), (&mut b, still)], 0.3);
-    play(&mut [(&mut a, PlayerInput { fire: true, ..aim }), (&mut b, still)], 0.75);
+    play(&mut [(&mut a, PlayerInput { fire: true, ..aim }), (&mut b, still)], 0.6);
     play(&mut [(&mut a, aim), (&mut b, still)], 0.8);
     let victim = entity(&b);
     let (a, b) = (&a.now().unwrap().entities, &b.now().unwrap().entities);
@@ -182,4 +183,34 @@ fn works_without_a_network_through_a_file() {
     std::fs::write(&file, "not a socket").unwrap();
     assert!(Listener::new(&address).is_err(), "other files are left alone");
     std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
+fn everyone_is_told_once_about_every_shot() {
+    let address = serve();
+    let (mut a, mut b) = (join(&address), join(&address));
+    let still = PlayerInput::default();
+    let aim = PlayerInput { aim: std::f32::consts::FRAC_PI_2, ..still };
+    a.send(PlayerInput { slot: Some(SlotChange::Select(2)), ..aim });
+    play(&mut [(&mut a, aim), (&mut b, still)], 0.3);
+    let (mut own, mut others) = (Vec::new(), Vec::new());
+    let mut next = Instant::now();
+    for tick in 0..90 {
+        own.extend(a.receive());
+        others.extend(b.receive());
+        own.extend(a.send(PlayerInput { fire: tick < 30, ..aim }));
+        others.extend(b.send(still));
+        next += Duration::from_secs_f32(DT);
+        thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    let count = |events: &[Event]| {
+        let shots = events.iter().filter(|event| matches!(event, Event::Shot { .. })).count();
+        let hits = events.iter().filter(|event| matches!(event, Event::Hit { .. })).count();
+        (shots, hits)
+    };
+    assert_eq!(count(&own), count(&others));
+    assert_eq!(count(&own).0, count(&own).1);
+    assert!((4..=6).contains(&count(&own).0), "{:?}", count(&own));
+    assert!(a.now().unwrap().entities.bullets.is_empty());
+    assert!(b.now().unwrap().entities.bullets.is_empty());
 }

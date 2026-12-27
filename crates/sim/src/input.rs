@@ -4,7 +4,7 @@ use engine::Entity;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::Biome;
+use crate::{Biome, Item, Sight};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SlotChange {
@@ -19,14 +19,18 @@ pub struct PlayerInput {
     /// Walking direction, or ship controls while piloting.
     pub movement: Vec2,
     pub aim: f32,
-    /// How steeply up that is: metres up for each metre across.
+    /// How steeply up that is: metres up for each metre across. Only for shooting without `sight`.
     pub slope: f32,
+    /// What the cursor points at, for shooting there.
+    pub sight: Option<Sight>,
     pub fire: bool,
     /// True only on the tick the key was pressed.
     pub interact: bool,
     /// Also true only on the tick the key was pressed.
     pub jump: bool,
     pub crouch: bool,
+    /// Also only when pressed.
+    pub reload: bool,
     /// Picks an item, or the mode of the station being used.
     pub slot: Option<SlotChange>,
     /// Walk through walls. For debugging: servers ignore this from others.
@@ -49,22 +53,54 @@ impl PlayerInput {
             self.aim = 0.0;
         }
         self.slope = if self.slope.is_finite() { self.slope.clamp(-5.0, 5.0) } else { 0.0 };
+        self.sight = self.sight.and_then(Sight::sanitised);
         self
     }
+}
+
+/// Things that guns do besides shooting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GunNoise {
+    /// Nothing left to shoot.
+    Empty,
+    /// Reloading begins.
+    Reload,
+    /// One of several shells went in.
+    Shell,
+    /// Ready again.
+    Loaded,
 }
 
 /// Things that happened during a step, for the client to show.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
-    /// Positions are relative to what the shooter was standing on. `hit` has the number of the part.
+    /// Positions are relative to what the shooter was standing on. Several bullets may leave at once.
     Shot {
         shooter: Entity,
+        gun: Item,
+        on: Entity,
+        deck: usize,
+        from: Vec3,
+        dir: Vec3,
+    },
+    /// A bullet that was shot at `from` ended at `to`: in a part of someone, or in something solid.
+    Hit {
+        shooter: Entity,
+        gun: Item,
         on: Entity,
         deck: usize,
         from: Vec3,
         to: Vec3,
         hit: Option<(Entity, usize)>,
     },
+    Gun {
+        person: Entity,
+        noise: GunNoise,
+    },
     /// A ship hit something. `pos` is on its hull, in its frame, and `severity` is 0..1.
-    Impact { ship: Entity, pos: Vec2, severity: f32 },
+    Impact {
+        ship: Entity,
+        pos: Vec2,
+        severity: f32,
+    },
 }

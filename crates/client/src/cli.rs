@@ -3,7 +3,7 @@
 use std::{
     fs::File,
     io::{BufWriter, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     str::FromStr,
     thread,
@@ -22,6 +22,7 @@ use crate::{
     hud::{self, Settings, Unseen},
     input::Input,
     renderer::Renderer,
+    sounds::{self, Mixer, Sound},
 };
 
 const HELP: &str = "\
@@ -53,17 +54,20 @@ Playing together:
 Without opening a window (any of these):
   --run SCRIPT        play scripted input as fast as possible, or in real time with others
   --screenshot FILE   save a PNG of the final frame
-  --video FILE        record the whole script at 60 frames per second. Needs ffmpeg
+  --video FILE        record the whole script at 60 frames per second, with sound. Needs ffmpeg
+  --sounds FOLDER     save all sounds here as WAV files, and do nothing else
   --no-hud            leave out everything drawn over the game
   --state             print the final world as JSON, without the layouts
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, E, R, C, 0-5, SPACE, CTRL
+  W, A, S, D, E, R, C, 0-7, SPACE, CTRL
                           press a key. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
   aim:90                  look this way from now on: 0 is starboard, 90 is the bow
   slope:-0.5              aim this steeply, in metres up for each metre across
+  mouse:0.5,0.3           point the mouse here on the screen instead: 0,0 is the top left corner
+  mouse:head              keep it on this part of whoever is closest
   part:left-leg           take off this part of the body, or put it back
   knock:180               throw the player this way, compared to where they look
   zoom:-3                 turn the mouse wheel; negative zooms out
@@ -77,6 +81,8 @@ enum Step {
     Click(f32),
     Aim(f32),
     Slope(f32),
+    Mouse(Vec2),
+    Follow(String),
     Part(String),
     Knock(f32),
     Zoom(f32),
@@ -104,6 +110,7 @@ struct Options {
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
     video: Option<PathBuf>,
+    sounds: Option<PathBuf>,
     no_hud: bool,
     state: bool,
     size: [u32; 2],
@@ -115,6 +122,9 @@ pub fn run() {
         Ok(None) => return println!("{HELP}"),
         Err(error) => fail(&error),
     };
+    if let Some(folder) = &options.sounds {
+        return save_sounds(folder).unwrap_or_else(|error| fail(&error));
+    }
     let mut game = match start(&options) {
         Ok(game) => game,
         Err(error) => fail(&error),
@@ -243,6 +253,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         script: None,
         screenshot: None,
         video: None,
+        sounds: None,
         no_hud: false,
         state: false,
         size: [1280, 800],
@@ -252,6 +263,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--state" => options.state = true,
+            "--sounds" => options.sounds = Some(value()?.into()),
             "--no-hud" => options.no_hud = true,
             "--video" => options.video = Some(value()?.into()),
             "--tune" => {
@@ -345,6 +357,13 @@ fn parse_script(script: &str) -> Result<Vec<Step>, String> {
 fn parse_step(step: &str) -> Result<Step, String> {
     let (name, value) = match step.split_once(':') {
         Some(("part", part)) => return Ok(Step::Part(part.replace('-', " "))),
+        Some(("mouse", at)) => {
+            if !at.contains(',') {
+                return Ok(Step::Follow(at.replace('-', " ")));
+            }
+            let [x, y] = pair(at, ',')?;
+            return Ok(Step::Mouse(vec2(x, y)));
+        }
         Some((name, value)) => (name, Some(number::<f32>(value)?)),
         None => (step, None),
     };
@@ -383,6 +402,8 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "3" => KeyCode::Digit3,
         "4" => KeyCode::Digit4,
         "5" => KeyCode::Digit5,
+        "6" => KeyCode::Digit6,
+        "7" => KeyCode::Digit7,
         _ => return Err(format!("unknown step or key '{name}'")),
     })
 }
@@ -397,11 +418,15 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
         Some(path) => Some(Film::new(path, options.size)?),
         None => None,
     };
+    let follow = std::cell::RefCell::new(None::<String>);
     let mut next = Instant::now();
     let mut advance =
         |input: &mut Input, settings: &mut Settings, seconds: f32| -> Result<(), String> {
             // Everything lasts at least one tick, or presses would have no effect.
             for _ in 0..((seconds / DT).round() as u32).max(1) {
+                if let Some(at) = follow.borrow().as_ref().and_then(|p| game.find(p, screen)) {
+                    input.cursor = at;
+                }
                 let picture = game.frame(input, screen, settings, DT);
                 if let Some(film) = &mut film {
                     film.add(&game, settings, &picture)?;
@@ -417,6 +442,14 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
         match step {
             Step::Aim(degrees) => input.aim = Some(degrees.to_radians()),
             Step::Slope(slope) => input.slope = *slope,
+            Step::Mouse(at) => {
+                follow.replace(None);
+                (input.aim, input.cursor) = (None, *at * screen);
+            }
+            Step::Follow(part) => {
+                follow.replace(Some(part.clone()));
+                input.aim = None;
+            }
             Step::Part(name) => {
                 let part = plan.part(name).ok_or(format!("there is no part called '{name}'"))?;
                 settings.toggle_part = Some(part);
@@ -508,6 +541,10 @@ struct Film {
     studio: Studio,
     ffmpeg: Child,
     frames: u32,
+    path: PathBuf,
+    mixer: Mixer,
+    /// Left and right in turns.
+    heard: Vec<f32>,
 }
 
 impl Film {
@@ -521,7 +558,14 @@ impl Film {
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|e| format!("could not start ffmpeg: {e}"))?;
-        Ok(Self { studio: Studio::new(size), ffmpeg, frames: 0 })
+        Ok(Self {
+            studio: Studio::new(size),
+            ffmpeg,
+            frames: 0,
+            path: path.clone(),
+            mixer: Mixer::default(),
+            heard: Vec::new(),
+        })
     }
 
     fn add(
@@ -532,6 +576,10 @@ impl Film {
     ) -> Result<(), String> {
         self.studio.draw(game, settings, picture, f64::from(self.frames) * f64::from(DT));
         self.frames += 1;
+        picture.noises.iter().for_each(|noise| self.mixer.play(*noise));
+        for _ in 0..sounds::RATE / TICK_RATE {
+            self.heard.extend(self.mixer.next(sounds::RATE as f32));
+        }
         let pixels = read_pixels(&self.studio.renderer, &self.studio.texture);
         let input = self.ffmpeg.stdin.as_mut().expect("it was made with one");
         input.write_all(&pixels).map_err(|e| format!("ffmpeg stopped: {e}"))
@@ -540,8 +588,57 @@ impl Film {
     fn finish(mut self) -> Result<(), String> {
         drop(self.ffmpeg.stdin.take());
         let status = self.ffmpeg.wait().map_err(|e| e.to_string())?;
-        status.success().then_some(()).ok_or("ffmpeg could not make the video".into())
+        if !status.success() {
+            return Err("ffmpeg could not make the video".into());
+        }
+        // The sound is only known now.
+        let [wav, both] = ["sound.wav", "sound.mp4"].map(|end| self.path.with_extension(end));
+        save_wav(&wav, &self.heard, 2)?;
+        let status = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-i"])
+            .arg(&self.path)
+            .arg("-i")
+            .arg(&wav)
+            .args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+            .arg(&both)
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("ffmpeg could not add the sound".into());
+        }
+        let done = std::fs::rename(&both, &self.path).and_then(|()| std::fs::remove_file(&wav));
+        done.map_err(|e| e.to_string())
     }
+}
+
+fn save_sounds(folder: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    for sound in Sound::ALL {
+        let name = format!("{sound:?}.wav").to_lowercase();
+        save_wav(&folder.join(name), &sound.samples(), 1)?;
+    }
+    Ok(())
+}
+
+fn save_wav(path: &Path, samples: &[f32], channels: u16) -> Result<(), String> {
+    let size = samples.len() as u32 * 2;
+    let mut file = Vec::with_capacity(44 + size as usize);
+    file.extend(b"RIFF");
+    file.extend((36 + size).to_le_bytes());
+    file.extend(b"WAVEfmt ");
+    file.extend(16_u32.to_le_bytes());
+    file.extend(1_u16.to_le_bytes()); // whole numbers
+    file.extend(channels.to_le_bytes());
+    file.extend(sounds::RATE.to_le_bytes());
+    file.extend((sounds::RATE * u32::from(channels) * 2).to_le_bytes());
+    file.extend((channels * 2).to_le_bytes());
+    file.extend(16_u16.to_le_bytes());
+    file.extend(b"data");
+    file.extend(size.to_le_bytes());
+    for sample in samples {
+        file.extend(((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(path, file).map_err(|e| format!("could not save {}: {e}", path.display()))
 }
 
 fn read_pixels(renderer: &Renderer, texture: &wgpu::Texture) -> Vec<u8> {
