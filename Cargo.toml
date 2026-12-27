@@ -20,3 +20,14 @@ serde_json = "1"
 opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
+
+# For browsers, where a small download matters more. What runs every tick stays fast.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+[profile.web.package]
+engine = { opt-level = 3 }
+sim = { opt-level = 3 }

@@ -54,6 +54,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - State changes only through `World::step(inputs)`, one `PlayerInput` per player, at a fixed
   `TICK_RATE`. Never use frame time or wall time in the sim.
 - Never assume a single player in the sim. "The local player" is a client concept.
+- Ticks are counted in `u64` and never start again, so don't turn them into `f32` directly: subtract first, or use
+  `clock` in `game.rs` for decoration. Otherwise things stop moving once a server has run for days.
 - One-off things the client should show (shots, later sounds) are returned as `Event`s, not stored.
 - Use `BTreeMap`, not `HashMap`, so iteration order is stable.
 - The plan is one authoritative simulation, not lockstep: float maths may differ between machines.
@@ -116,7 +118,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   stored state, and the deck changes at the halfway point. There are no railings:
   from below nobody gets in at the side, and from above people fall in.
 - `NavMesh::ledges` are where a floor ends with nothing in the way: holes, and all around the outside. Whoever moves over one falls
-  (`World::advance`), onto the highest floor below, or into the abyss if there is none (`Phase::Lost`), which kills them. Falling more
+  (`World::advance`), onto the highest floor below, or into the abyss if there is none (`Phase::Lost`), which kills them, and
+  whatever they carry or lose there is gone. Falling more
   than `HARD_LANDING` knocks them down. Walking along an edge is safe, and NPCs only fall when they are thrown. Severed parts
   don't fall yet. While falling, `Place` is already on the floor below, and `Body::height` is how far it still is; the camera
   follows that (`Game::follow_fall`).
@@ -262,6 +265,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.
 
 ### Web limits
+- The web build has its own profile (`web` in `Cargo.toml`) that makes the download small. The simulation is still
+  compiled for speed.
 - Must work on the WebGL2 fallback: no compute shaders, no storage buffers.
 - The HUD is egui (`hud.rs`). egui decides the wgpu version, so bump `wgpu`, `egui`, `egui-wgpu`
   and `egui-winit` together.
