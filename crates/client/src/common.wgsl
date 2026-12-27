@@ -3,6 +3,7 @@
 const MAX_LIGHTS: i32 = 16;
 
 const MAX_FRAMES: i32 = 8;
+const MAX_PANES: i32 = 16;
 
 struct Light {
     // w: how far it reaches, or 0 if unused
@@ -43,6 +44,15 @@ struct Globals {
     // rgb: colour of the outside where the player can't see it, or if w is 1, what to multiply its
     // brightness with
     unseen: vec4<f32>,
+    // Nothing on the negative side of this plane is drawn: what is behind a camera
+    clip: vec4<f32>,
+    // Screens that show the outside, see feeds.rs. x: number of `panes`, y: which feed is being drawn, or
+    // -1 for what the player sees by themselves, z: how much the space of this feed is turned
+    feed: vec4<f32>,
+    // The ends of every straight part of a screen
+    panes: array<vec4<f32>, MAX_PANES>,
+    // x: the feed that it shows
+    pane_feeds: array<vec4<f32>, MAX_PANES>,
     lamps: array<Light, MAX_LIGHTS>,
     ceiling_lights: array<Light, MAX_LIGHTS>,
     frames: array<Frame, MAX_FRAMES>,
@@ -157,6 +167,41 @@ fn pixel_ray(at: vec2<f32>) -> vec3<f32> {
     let ndc = vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.5, 1.0);
     let point = globals.inverse_view_proj * ndc;
     return normalize(point.xyz / point.w - globals.camera.xyz);
+}
+
+// Which feed the player sees when they look towards a point, or -1. `margin` is how far behind the
+// screen it has to be.
+fn feed_towards(p: vec2<f32>, margin: f32) -> f32 {
+    let eye = globals.viewer.xy;
+    for (var i = 0; i < i32(globals.feed.x); i++) {
+        let a = globals.panes[i].xy;
+        let along = globals.panes[i].zw - a;
+        let size = length(along);
+        let normal = vec2<f32>(-along.y, along.x) / size;
+        let before = dot(eye - a, normal);
+        let after = dot(p - a, normal);
+        if before * after >= 0.0 || abs(after) < margin {
+            continue;
+        }
+        let crossing = mix(eye, p, before / (before - after));
+        let part = dot(crossing - a, along) / (size * size);
+        if part < 0.0 || part > 1.0 || unblocked(crossing - eye, 0, globals.feed.z, 0.06) < 0.5 {
+            continue;
+        }
+        return globals.pane_feeds[i].x;
+    }
+    return -1.0;
+}
+
+// The same for a pixel. 0..1 from the top left. What counts is where its line of sight is at the
+// height of the top of windows, as low walls hide what is below.
+fn feed_at(at: vec2<f32>) -> f32 {
+    if globals.feed.x < 0.5 {
+        return -1.0;
+    }
+    let camera = globals.camera.xyz;
+    let dir = pixel_ray(at);
+    return feed_towards(camera.xy + dir.xy * ((globals.params.z - 0.35 - camera.z) / dir.z), 0.0);
 }
 
 fn in_concrete() -> bool {

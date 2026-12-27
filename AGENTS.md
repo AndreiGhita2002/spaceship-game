@@ -35,7 +35,7 @@ The native build can run scripted input and save screenshots with no window (`cr
 cargo run -- --debug --run 'zoom:-25 wait:1' --screenshot /tmp/outside.png
 cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
 cargo run -- --pos 2.6,4.2 --run 'mouse:head 3 wait:0.5 click:1' --video /tmp/rifle.mp4
-cargo run -- --pos 0,7.2 --run 'aim:90 E 2 W:3' --screenshot /tmp/helm.png
+cargo run -- --pos -0.75,-1.6 --run 'aim:90 E 2 W:3 camera:1' --screenshot /tmp/helm.png
 cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 E wait:1.5 W+D:1' --screenshot /tmp/hatch.png
 cargo run -- --pos 5.4,-5.1 --run 'wreck:200 wait:0.3 W+D:1.2 wait:1.4' --video /tmp/fall.mp4
 ```
@@ -224,6 +224,19 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   so the renderer and the radar agree on it.
 - Outside gameplay objects move and collide on the flight plane only, as circles, but should look 3D:
   give them height and let them turn in any direction.
+
+### Screens and cameras
+- A `Screen` is a row of wall segments (`BlockKind::Screen`, made with `Gap::Monitor`) that looks like a window to the outside, although it
+  is inside the ship. Each has its own camera on the hull: a machine, `MachineKind::Camera(number)`. Only one side shows the picture.
+- To whoever is in front of it, it is as if there was nothing in between: the rest of the ship behind it isn't drawn, and the outside is
+  there instead, at its real size, but as it is around the camera. For the sim it is a wall, which nobody sees or shoots through.
+- `feeds.rs` finds the screens in sight (at most `MAX_FEEDS`). For each, the renderer draws the scene once more into the same picture,
+  with everything moved so that the camera is where the screen is (`through_camera`). `feed_at` in `common.wgsl` decides for each
+  pixel which of them it belongs to, so they never overlap. Alpha in the `about` texture tells `post.wgsl` which one it was.
+- Scanlines, fringe and static are in `through_screen` in `post.wgsl`. They get worse with damage to the camera and to the screen. Without the
+  camera there is an error message (`add_error`), and a segment of the screen that is broken is a damaged wall like others.
+- The bridge has no windows, only screens. The radar and the maps are at the bow. Damage cameras with `camera:1` in a script, or in the
+  settings in debug mode. The debug setting itself sees everything, so it looks past the screens.
 
 ### Vision
 - `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and

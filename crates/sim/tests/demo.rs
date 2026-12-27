@@ -241,6 +241,7 @@ fn npc_finds_its_way_to_another_deck_and_back() {
 #[test]
 fn helm_moves_ship_not_player() {
     let (mut world, me) = world();
+    world.entities.places[me].pos = vec2(-0.75, -2.6);
     run(&mut world, 30, walk(0.0, 1.0));
     assert_eq!(world.frame().pos.y, 0.0);
     let seat = world.entities.places[me].pos;
@@ -262,9 +263,9 @@ fn helm_moves_ship_not_player() {
 fn only_one_pilot_at_a_time() {
     let (mut world, me) = world();
     let p2 = PlayerId(2);
-    world.add_player(p2);
-    for _ in 0..30 {
-        world.step(&BTreeMap::from([(P1, walk(0.0, 1.0)), (p2, walk(0.0, 1.0))]));
+    let other = world.add_player(p2);
+    for person in [me, other] {
+        world.entities.places[person].pos = vec2(-0.75, -1.2);
     }
     world.step(&BTreeMap::from([(P1, interact()), (p2, interact())]));
     assert_eq!(world.user(StationKind::Helm), Some(me));
@@ -1668,7 +1669,7 @@ fn only_the_pistol_is_safe_to_use_indoors() {
         assert!(rifle > 0.0 && shotgun > rifle * 2.5, "rifle {rifle}, shotgun {shotgun}");
     }
     let weakest = Item::Pistol.gun().unwrap().damage;
-    for (target, armour) in [MachineKind::Engine, MachineKind::Battery]
+    for (target, armour) in [MachineKind::Engine, MachineKind::Battery, MachineKind::Camera(0)]
         .map(|kind| (format!("{kind:?}"), kind.toughness().armour))
     {
         assert!(weakest < armour, "{target}");
@@ -1690,7 +1691,7 @@ fn people_see_and_shoot_through_holes_but_walk_only_where_the_wall_is_gone() {
     let hole = segment.middle() + along * segment.holes()[0].at;
     let sees = |world: &World| {
         let level = world.deck_level(ship, 0);
-        level.raycast(hole + Vec2::Y, Vec2::NEG_Y, 4.0, BlockKind::blocks_sight) >= 4.0
+        level.raycast(hole + Vec2::Y, Vec2::NEG_Y, 3.0, BlockKind::blocks_sight) >= 3.0
     };
     let gets_through = |world: &mut World| {
         world.entities.places[me].pos = vec2(segment.middle().x, start.y);
@@ -1702,6 +1703,46 @@ fn people_see_and_shoot_through_holes_but_walk_only_where_the_wall_is_gone() {
     assert!(sees(&world) && !gets_through(&mut world));
     set_health(&mut world, wall, 0);
     assert!(sees(&world) && gets_through(&mut world));
+}
+
+#[test]
+fn the_bridge_has_screens_instead_of_windows() {
+    let (world, me) = world();
+    let layout = world.layout();
+    let helm = layout.decks[0].stations.iter().find(|s| s.kind == StationKind::Helm).unwrap();
+    let level = world.deck_level(world.ship_id(), 0);
+    let mut seen = Vec::new();
+    for i in 0..360 {
+        let dir = Vec2::from_angle((i as f32).to_radians());
+        let far = |stops: fn(BlockKind) -> bool| level.raycast(helm.pos, dir, 50.0, stops);
+        let window = far(|kind| kind == BlockKind::Window);
+        // Those of other rooms can be seen through the door.
+        let at = helm.pos + dir * window;
+        let inside = (-3.7..2.2).contains(&at.x) && (-4.2..2.7).contains(&at.y);
+        assert!(!inside, "a window at {i} degrees");
+        if far(|kind| kind == BlockKind::Screen) <= far(BlockKind::blocks_sight) {
+            seen.push(i / 90);
+        }
+    }
+    assert!(seen.len() > 260, "{}", seen.len());
+    // And people can get there.
+    let structure = &world.entities.structures[world.ship_id()];
+    let [from, to] = [world.entities.places[me].pos, helm.pos].map(|pos| NavPoint { deck: 0, pos });
+    assert!(structure.nav.path(from, to, Gates::CLOSED).is_some());
+}
+
+#[test]
+fn every_camera_is_only_for_its_own_screen() {
+    let (mut world, _) = world();
+    let ship = world.ship_id();
+    let is_camera = |machine: &Machine| machine.kind == MachineKind::Camera(1);
+    let camera = world.entities.machines.iter().find(|(_, m)| is_camera(m)).unwrap().0;
+    let works = |world: &World| [0, 1, 2, 3].map(|i| world.working(ship, MachineKind::Camera(i)));
+    assert_eq!(works(&world), [1.0; 4]);
+    world.damage(Target::Machine(camera), 45.0, None);
+    assert_eq!(works(&world), [1.0, 0.5, 1.0, 1.0]);
+    assert!(world.damage(Target::Machine(camera), 200.0, None).is_some());
+    assert_eq!(works(&world), [1.0, 0.0, 1.0, 1.0]);
 }
 
 #[test]

@@ -79,6 +79,7 @@ A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
   part:left-leg           take off this part of the body, or put it back
   respawn                 get a new body
   wreck:100               hit the closest wall or machine this hard
+  camera:1                damage this camera of the ship; the third time destroys it
   knock:180               throw the player this way, compared to where they look
   zoom:-3                 turn the mouse wheel; negative zooms out
   wait:1                  do nothing for a second
@@ -97,6 +98,7 @@ enum Step {
     Knock(f32),
     Respawn,
     Wreck(f32),
+    Blind(f32),
     Zoom(f32),
     Wait(f32),
 }
@@ -423,6 +425,7 @@ fn parse_step(step: &str) -> Result<Step, String> {
         "knock" => Step::Knock(required()?),
         "respawn" => Step::Respawn,
         "wreck" => Step::Wreck(required()?),
+        "camera" => Step::Blind(required()?),
         "wait" => Step::Wait(required()?),
         keys => {
             let keys = keys.split('+').map(key).collect::<Result<_, _>>()?;
@@ -508,6 +511,10 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
             }
             Step::Wreck(damage) => {
                 settings.wreck = Some(*damage);
+                advance(&mut input, &mut settings, 0.0)?;
+            }
+            Step::Blind(camera) => {
+                settings.blind = Some((*camera as u8).saturating_sub(1));
                 advance(&mut input, &mut settings, 0.0)?;
             }
             Step::Zoom(amount) => input.scroll += amount,

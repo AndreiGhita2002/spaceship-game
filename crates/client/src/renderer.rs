@@ -9,6 +9,7 @@ use sim::Biome;
 use wgpu::util::DeviceExt;
 
 use crate::{
+    feeds::{FeedView, MAX_FEEDS, MAX_PANES},
     game::Picture,
     hud::Unseen,
     look::{Dither, Grid, Pattern},
@@ -46,6 +47,10 @@ struct Globals {
     output: Vec4,
     outside: Vec4,
     unseen: Vec4,
+    clip: Vec4,
+    feed: Vec4,
+    panes: [Vec4; MAX_PANES],
+    pane_feeds: [Vec4; MAX_PANES],
     lamps: [GpuLight; MAX_LIGHTS],
     ceiling_lights: [GpuLight; MAX_LIGHTS],
     frames: [GpuFrame; MAX_FRAMES],
@@ -148,6 +153,7 @@ struct Post {
     bright: Vec4,
     unseen: Vec4,
     grid: Vec4,
+    feeds: Vec4,
 }
 
 /// Everything that depends on the size of the scene, which has fewer pixels than the screen if they
@@ -351,6 +357,13 @@ fn bind<const N: usize>(
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
 }
 
+/// For drawing what a camera sees.
+struct FeedGlobals {
+    buffer: wgpu::Buffer,
+    /// Like the one of the renderer, but with these globals.
+    bind_group: wgpu::BindGroup,
+}
+
 /// What differs between the pipelines.
 struct Pipeline<'a> {
     label: &'a str,
@@ -460,6 +473,9 @@ pub struct Renderer {
     dust_pipeline: wgpu::RenderPipeline,
     background_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    /// Like the ones for the scene and walls, but without blending.
+    feed_pipelines: [wgpu::RenderPipeline; 2],
+    feeds: [FeedGlobals; MAX_FEEDS],
     walls_pipeline: wgpu::RenderPipeline,
     screens_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
@@ -490,12 +506,15 @@ impl Renderer {
         format: wgpu::TextureFormat,
         size: [u32; 2],
     ) -> Self {
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("globals"),
-            size: size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let make_globals = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("globals"),
+                size: size_of::<Globals>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let globals = make_globals();
         let visibility = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("visibility"),
             // The player's map first, then one for each ceiling light.
@@ -518,14 +537,16 @@ impl Renderer {
             wgpu::ShaderStages::VERTEX_FRAGMENT,
             &[uniforms, texture_binding(wgpu::TextureViewDimension::D2, false)],
         );
-        let bind_group = bind(
-            &device,
-            &globals_layout,
-            [
-                globals.as_entire_binding(),
-                wgpu::BindingResource::TextureView(&visibility.create_view(&Default::default())),
-            ],
-        );
+        let maps = visibility.create_view(&Default::default());
+        let bind_globals = |globals: &wgpu::Buffer| {
+            let maps = wgpu::BindingResource::TextureView(&maps);
+            bind(&device, &globals_layout, [globals.as_entire_binding(), maps])
+        };
+        let bind_group = bind_globals(&globals);
+        let feeds = std::array::from_fn(|_| {
+            let buffer = make_globals();
+            FeedGlobals { bind_group: bind_globals(&buffer), buffer }
+        });
         let dust = DustResources::new(&device, &queue);
 
         let shader = |source: &str| {
@@ -615,6 +636,23 @@ impl Renderer {
         }
         .create(&device);
 
+        let feed_pipelines = [false, true].map(|hollow| {
+            Pipeline {
+                label: "feed",
+                layouts: &main_layouts,
+                shader: &scene_shader,
+                vertex: "vs_scene",
+                fragment: "fs_scene",
+                meshes: true,
+                hollow,
+                depth: true,
+                formats: &[SCENE_FORMAT; 2],
+                blend: None,
+                samples: SAMPLES,
+            }
+            .create(&device)
+        });
+
         let screens_pipeline = Pipeline {
             label: "screens",
             layouts: &[Some(&globals_layout)],
@@ -687,6 +725,8 @@ impl Renderer {
             dust_pipeline,
             background_pipeline,
             scene_pipeline,
+            feed_pipelines,
+            feeds,
             walls_pipeline,
             screens_pipeline,
             post_pipeline,
@@ -737,25 +777,33 @@ impl Renderer {
         self.upload(frame);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let targets = &self.targets;
+        // What the player sees by themselves, and through every screen. None of them overlap.
+        let feeds = &self.feeds[..feed_count(frame)];
+        let views =
+            || [&self.bind_group].into_iter().chain(feeds.iter().map(|feed| &feed.bind_group));
         {
             // Where nothing is drawn, the distance is as far as possible.
             let color = attachment(&targets.distances, None, wgpu::Color::WHITE);
             let mut pass =
                 begin(&mut encoder, "distance", &[Some(color)], Some(&targets.distances_depth));
-            pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.distance_pipeline);
-            draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
-            draw_mesh(&mut pass, &self.wall, &self.walls);
-            draw_mesh(&mut pass, &self.wedge, &self.wedges);
-            draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
+            for globals in views() {
+                pass.set_bind_group(0, globals, &[]);
+                draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
+                draw_mesh(&mut pass, &self.wall, &self.walls);
+                draw_mesh(&mut pass, &self.wedge, &self.wedges);
+                draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
+            }
         }
         {
             let color = attachment(&targets.dust, None, wgpu::Color::TRANSPARENT);
             let mut pass = begin(&mut encoder, "dust", &[Some(color)], None);
-            pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_bind_group(1, &targets.dust_input, &[]);
             pass.set_pipeline(&self.dust_pipeline);
-            pass.draw(0..3, 0..1);
+            for globals in views() {
+                pass.set_bind_group(0, globals, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         {
             let black = wgpu::Color::BLACK;
@@ -778,6 +826,19 @@ impl Renderer {
             draw_mesh(&mut pass, &self.cube, &self.cubes);
             draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
             draw_mesh(&mut pass, &self.sphere, &self.spheres);
+            for feed in feeds {
+                let [solid, hollow] = &self.feed_pipelines;
+                pass.set_bind_group(0, &feed.bind_group, &[]);
+                pass.set_pipeline(&self.background_pipeline);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(hollow);
+                draw_mesh(&mut pass, &self.wall, &self.walls);
+                pass.set_pipeline(solid);
+                draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
+                draw_mesh(&mut pass, &self.wedge, &self.wedges);
+                draw_mesh(&mut pass, &self.cube, &self.cubes);
+                draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
+            }
         }
         if let Some([screens, flat]) = &targets.screens {
             let color = attachment(screens, Some(flat), wgpu::Color::TRANSPARENT);
@@ -832,6 +893,14 @@ impl Renderer {
             * Mat4::from_scale(Vec3::new(x, y, 1.0))
             * frame.camera.view_proj;
         self.upload_post(frame, view_proj);
+        let views: Vec<FeedView> = frame.scene.feeds[..feed_count(frame)]
+            .iter()
+            .map(|feed| feed.view(&frame.frames[feed.frame]))
+            .collect();
+        let panes = views.iter().enumerate().flat_map(|(i, view)| {
+            view.panes.iter().map(move |[a, b]| (i as f32, vec4(a.x, a.y, b.x, b.y)))
+        });
+        let panes: Vec<(f32, Vec4)> = panes.collect();
         let globals = Globals {
             view_proj,
             inverse_view_proj: view_proj.inverse(),
@@ -866,6 +935,12 @@ impl Renderer {
                 };
                 color.powf(2.2).extend(dimmed)
             },
+            clip: Vec4::W,
+            feed: vec4(panes.len() as f32, -1.0, 0.0, 0.0),
+            panes: std::array::from_fn(|i| panes.get(i).map_or(Vec4::ZERO, |(_, ends)| *ends)),
+            pane_feeds: std::array::from_fn(|i| {
+                panes.get(i).map_or(Vec4::ZERO, |(feed, _)| Vec4::X * *feed)
+            }),
             lamps: gpu_lights(&frame.scene.lamps),
             ceiling_lights: gpu_lights(&frame.scene.ceiling_lights),
             frames: {
@@ -878,6 +953,10 @@ impl Renderer {
             },
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        for (i, (view, feed)) in views.iter().zip(&self.feeds).enumerate() {
+            let globals = through_camera(&globals, view, i);
+            self.queue.write_buffer(&feed.buffer, 0, bytemuck::bytes_of(&globals));
+        }
         self.queue.write_texture(
             self.visibility.as_image_copy(),
             bytemuck::cast_slice(&frame.visibility),
@@ -959,8 +1038,45 @@ impl Renderer {
             bright: colors.bright.extend(0.0),
             unseen: colors.unseen.extend(0.0),
             grid: vec4(cells[0], cells[1], 0.0, 0.0),
+            feeds: {
+                let feeds = &frame.scene.feeds;
+                let quality = |i: usize| feeds.get(i).map_or(1.0, |feed| feed.quality);
+                Vec4::from_array(std::array::from_fn(quality))
+            },
         };
         self.queue.write_buffer(&self.post, 0, bytemuck::bytes_of(&post));
+    }
+}
+
+/// Those who see everything look past the screens.
+fn feed_count(frame: &Picture) -> usize {
+    if frame.see_all { 0 } else { frame.scene.feeds.len().min(MAX_FEEDS) }
+}
+
+/// The same picture, but with everything around a camera where its screen is. The globals are in the
+/// space where nothing moved, so the player and the screens are at the camera there.
+fn through_camera(player: &Globals, view: &FeedView, number: usize) -> Globals {
+    let view_proj = player.view_proj * view.to_screen;
+    let to_camera = view.to_screen.inverse();
+    let at = |p: Vec3| to_camera.transform_point3(p);
+    let flat = |x: f32, y: f32| at(Vec3::new(x, y, 0.0)).truncate();
+    let eye = at(Vec3::new(player.viewer.x, player.viewer.y, player.params.z));
+    let facing = to_camera.transform_vector3(Vec3::new(player.viewer.z, player.viewer.w, 0.0));
+    Globals {
+        view_proj,
+        inverse_view_proj: view_proj.inverse(),
+        camera: at(player.camera.truncate()).extend(1.0),
+        viewer: vec4(eye.x, eye.y, facing.x, facing.y),
+        params: player.params.with_z(eye.z),
+        // The camera sees everything.
+        output: player.output.with_w(1.0),
+        clip: view.plane,
+        feed: vec4(player.feed.x, number as f32, -view.turn, 0.0),
+        panes: player.panes.map(|pane| {
+            let (a, b) = (flat(pane.x, pane.y), flat(pane.z, pane.w));
+            vec4(a.x, a.y, b.x, b.y)
+        }),
+        ..*player
     }
 }
 

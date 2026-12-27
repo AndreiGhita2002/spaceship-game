@@ -37,6 +37,8 @@ pub struct PlayerInput {
     pub toggle_part: Option<u8>,
     /// Hits the wall or machine closest to the player this hard. For debugging, like `noclip`.
     pub wreck: Option<f32>,
+    /// Hits the camera with this number, of the ship that the player is on. For debugging, like `noclip`.
+    pub blind: Option<u8>,
     /// Throws the player this way, as an angle from where they look. For debugging.
     pub knock: Option<f32>,
 }

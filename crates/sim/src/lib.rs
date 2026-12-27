@@ -36,7 +36,7 @@ pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
 pub use input::{Event, GunNoise, PlayerInput};
 pub use layout::{
     Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout, MachineKind,
-    MachineSpot, Segment, Stairs, StationKind, StationSpot, WALL_THICKNESS,
+    MachineSpot, Screen, Segment, Stairs, StationKind, StationSpot, WALL_THICKNESS,
 };
 pub use megastructure::{Biome, Column};
 pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};

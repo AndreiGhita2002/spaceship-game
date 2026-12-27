@@ -367,8 +367,8 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
         for spot in &floor.machines {
             let machine = entities.spawn();
             let health = spot.kind.toughness().health;
-            entities.insert(machine, Place { on: ship, deck, pos: spot.rect.center() });
-            entities.insert(machine, Machine { kind: spot.kind, shape: spot.rect.into(), health });
+            entities.insert(machine, Place { on: ship, deck, pos: spot.shape.middle });
+            entities.insert(machine, Machine { kind: spot.kind, shape: spot.shape, health });
         }
     }
     entities.insert(ship, frame);
@@ -444,7 +444,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 4;
+    const PROTOCOL: u32 = 5;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -517,6 +517,7 @@ impl Simulation for World {
             toggle_part: None,
             knock: None,
             wreck: None,
+            blind: None,
             ..*input
         }
     }
@@ -534,6 +535,7 @@ impl Simulation for World {
             toggle_part: newer.toggle_part.or(older.toggle_part),
             knock: newer.knock.or(older.knock),
             wreck: newer.wreck.or(older.wreck),
+            blind: newer.blind.or(older.blind),
             biome: newer.biome.or(older.biome),
             ..*newer
         }
@@ -545,5 +547,6 @@ impl Simulation for World {
         input.toggle_part = None;
         input.knock = None;
         input.wreck = None;
+        input.blind = None;
     }
 }

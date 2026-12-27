@@ -292,6 +292,17 @@ impl World {
         self.state(target) >= 1.0
     }
 
+    /// Damages a camera of the ship that someone is on. For debugging. The third time destroys it.
+    pub(crate) fn blind(&mut self, person: Entity, number: u8) -> Option<Event> {
+        let on = self.entities.places[person].on;
+        let kind = MachineKind::Camera(number);
+        let (camera, _) = (&self.entities.machines, &self.entities.places)
+            .join()
+            .find(|(_, (machine, place))| machine.kind == kind && place.on == on)?;
+        let Toughness { health, armour } = kind.toughness();
+        self.damage(Target::Machine(camera), armour + (health / 3.0).ceil(), Some(person))
+    }
+
     /// Damages what is closest to someone. For debugging.
     pub(crate) fn wreck(&mut self, person: Entity, damage: f32) -> Option<Event> {
         let place = self.entities.places[person];

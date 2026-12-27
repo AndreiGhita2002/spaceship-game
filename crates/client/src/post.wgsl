@@ -19,6 +19,8 @@ struct Post {
     unseen: vec4<f32>,
     // xy: how many blocks cover the screen. More than the scene has if that is scaled up smoothly
     grid: vec4<f32>,
+    // How good the picture of each feed is, 0..1. See feeds.rs
+    feeds: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> post: Post;
@@ -46,6 +48,12 @@ fn facts_at(at: vec2<f32>) -> vec3<f32> {
     let here = textureLoad(facts, inside(at), 0).rgb;
     // Displays are as flat as the floor.
     return vec3<f32>(here.x, select(here.y, 0.86, here.y > 0.998), here.z);
+}
+
+// Which feed is shown here, or -1.
+fn feed_at(at: vec2<f32>) -> i32 {
+    let marked = textureLoad(facts, inside(at), 0).a;
+    return select(-1, clamp(i32(round((marked - 0.1) / 0.15)), 0, 3), marked < 0.8 && marked > 0.05);
 }
 
 fn is_scaled() -> bool {
@@ -157,6 +165,43 @@ fn edge(at: vec2<f32>, here: vec3<f32>) -> f32 {
     return max(smoothstep(0.02, 0.05, step), smoothstep(0.1, 0.25, turn) * 0.7);
 }
 
+// What a camera sees, as its screen shows it. `cell` is the block of the picture, for patterns.
+fn through_screen(feed: i32, place: vec2<f32>, cell: vec2<f32>) -> vec3<f32> {
+    let bad = 1.0 - post.feeds[feed];
+    let time = post.anchor.z;
+    let own = smooth_color(place);
+    let size = post.scene.y / 400.0;
+    // Bad ones slip sideways in bands.
+    let band = floor(cell.y / post.grid.y * 38.0 + time * 1.7);
+    let tick = floor(time * 9.0) % 512.0;
+    let slips = step(1.0 - bad * 0.75, random(vec3<f32>(band, tick, 1.0)));
+    let slip = (random(vec3<f32>(band, tick, 2.0)) - 0.5) * slips * bad * 90.0 * size;
+    let there = place + vec2<f32>(slip, 0.0);
+    // The colours don't quite line up.
+    let fringe = vec2<f32>((1.1 + 5.0 * bad) * size, 0.0);
+    var color = own;
+    if feed_at(there) == feed {
+        color = smooth_color(there);
+    }
+    if feed_at(there - fringe) == feed {
+        color.r = smooth_color(there - fringe).r;
+    }
+    if feed_at(there + fringe) == feed {
+        color.b = smooth_color(there + fringe).b;
+    }
+    color = mix(color, vec3<f32>(brightness(color)), bad * 0.7);
+    // Screens are never quite black.
+    color = color * 1.1 + vec3<f32>(0.010, 0.016, 0.024);
+    // Now and then the picture is lost.
+    let lost = step(1.0 - bad * bad * 0.5, random(vec3<f32>(floor(time * 5.0) % 512.0, f32(feed), 3.0)));
+    let snow = random(vec3<f32>(floor(cell / 2.0), floor(time * 24.0) % 64.0));
+    color = mix(color, vec3<f32>(snow * 0.5), clamp(bad * bad * 0.6 + lost * 0.6, 0.0, 0.9));
+    let period = 4.0;
+    color *= 1.0 - 0.3 * step(period * 0.5, cell.y % period);
+    let bar = fract(time * 0.11 - cell.y / post.grid.y);
+    return color * (1.0 + (0.12 + 0.4 * bad) * smoothstep(0.9, 0.99, bar));
+}
+
 fn decode(color: vec3<f32>) -> vec3<f32> {
     return select(pow((color + 0.055) / 1.055, vec3<f32>(2.4)), color / 12.92, color <= vec3<f32>(0.04045));
 }
@@ -174,7 +219,10 @@ fn fs_post(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let corner = dot(from_center, from_center) * 0.5;
 
     var color = smooth_color(place);
-    if post.second.z > 0.0 {
+    let feed = feed_at(at);
+    if feed >= 0 {
+        color = through_screen(feed, place, cell);
+    } else if post.second.z > 0.0 {
         let shift = from_center * corner * post.second.z * post.scene.y * 0.008;
         color.r = smooth_color(place + shift).r;
         color.b = smooth_color(place - shift).b;

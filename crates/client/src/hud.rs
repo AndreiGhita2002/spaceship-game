@@ -53,6 +53,8 @@ pub struct Settings {
     pub knock: Option<f32>,
     /// The same, but hits the closest wall or machine this hard.
     pub wreck: Option<f32>,
+    /// The same, but damages the camera with this number.
+    pub blind: Option<u8>,
     /// Get a new body in the next tick.
     pub respawn: bool,
     /// 0..100
@@ -77,6 +79,7 @@ impl Default for Settings {
             toggle_part: None,
             knock: None,
             wreck: None,
+            blind: None,
             respawn: false,
             volume: 60.0,
             restart: false,
@@ -212,6 +215,15 @@ fn settings_window(
                     settings.wreck = Some(90.0);
                 }
                 ui.horizontal(|ui| {
+                    ui.label("Damage camera");
+                    let on = &world.entities.structures[world.entities.places[me].on].layout;
+                    for number in (0..).take_while(|number| on.camera(*number).is_some()) {
+                        if ui.button((number + 1).to_string()).clicked() {
+                            settings.blind = Some(number);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
                     ui.label("Blast from");
                     for (name, push) in [("ahead", PI), ("behind", 0.0)] {
                         if ui.button(name).clicked() {
@@ -258,12 +270,14 @@ fn repair_prompt(game: &Game) -> Option<String> {
             let mut segments = world.entities.structures[on].layout.segments();
             match segments.nth(number)?.1.kind {
                 BlockKind::Window => "window",
+                BlockKind::Screen => "screen",
                 _ => "wall",
             }
         }
         Target::Machine(machine) => match world.entities.machines.get(machine)?.kind {
             MachineKind::Engine => "engine",
             MachineKind::Battery => "battery",
+            MachineKind::Camera(_) => "camera",
         },
     };
     Some(format!("[Hold click] Repair {name}: {:.0}%", world.state(target) * 100.0))

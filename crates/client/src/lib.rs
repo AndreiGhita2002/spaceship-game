@@ -6,6 +6,7 @@ mod bodies;
 mod cli;
 mod displays;
 mod effects;
+mod feeds;
 mod game;
 mod gpu;
 mod held;

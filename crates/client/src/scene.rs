@@ -8,11 +8,12 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
     Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, Machine,
-    MachineKind, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, WALL_THICKNESS, World,
-    megastructure,
+    MachineKind, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
+    WALL_THICKNESS, World, megastructure,
 };
 
 use crate::displays;
+use crate::feeds::Feed;
 
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
 #[derive(Clone, Copy, PartialEq)]
@@ -190,6 +191,8 @@ pub struct Scene {
     pub spheres: Vec<Instance>,
     /// Can be bent and have holes.
     pub walls: Vec<Instance>,
+    /// What the player sees through screens.
+    pub feeds: Vec<Feed>,
     /// Halves of boxes, for floors of any shape.
     pub wedges: Vec<Instance>,
     /// On the megastructure.
@@ -250,6 +253,9 @@ pub struct Viewer {
     pub deck: usize,
     /// Height of the floor they stand on, which is between decks when on stairs.
     pub floor_z: f32,
+    /// Where they look from, and the camera, relative to it.
+    pub eye: Vec3,
+    pub camera: Vec3,
 }
 
 impl Viewer {
@@ -262,7 +268,14 @@ impl Viewer {
 }
 
 /// Around its middle, wherever that is after bending it.
-fn wall(segment: &Segment, z: f32, height: f32, color: Vec3, wear: f32, layer: Layer) -> Instance {
+pub fn wall(
+    segment: &Segment,
+    z: f32,
+    height: f32,
+    color: Vec3,
+    wear: f32,
+    layer: Layer,
+) -> Instance {
     let shape = segment.shape();
     let (mut middle, mut length) = (shape.middle, shape.half.x * 2.0);
     if segment.bend != 0.0 {
@@ -319,10 +332,12 @@ impl Scene {
     /// Everything that `add` adds is placed in one of the frames of the `Picture`, and moves with it.
     pub fn within(&mut self, frame: usize, add: impl FnOnce(&mut Self)) {
         let first = self.instances().map(|instances| instances.len());
+        let first_feed = self.feeds.len();
         add(self);
         for (instances, first) in self.instances().into_iter().zip(first) {
             instances[first..].iter_mut().for_each(|instance| instance.frame = frame as f32);
         }
+        self.feeds[first_feed..].iter_mut().for_each(|feed| feed.frame = frame);
     }
 
     /// Everything that `add` adds is partly dissolved.
@@ -380,7 +395,7 @@ impl Scene {
         self.solid_cubes.push(worn(0.8, on_deck(layout.hull, -DEPTH, DEPTH, color, layer)));
         for (index, deck) in layout.decks.iter().enumerate() {
             let z = Layout::deck_z(index);
-            self.add_walls(world, platform, index, layer, None);
+            self.add_walls(world, platform, index, layer, None, &[]);
             for block in deck.fixed() {
                 self.solid_cubes.push(clutter(block.shape, block.kind, z, layer));
             }
@@ -430,7 +445,8 @@ impl Scene {
         }
         // Seen from above, a deck is closed off by the ceiling its walls reach up to.
         let closed = (index > viewer.deck).then_some(DECK_HEIGHT - FLOOR_DEPTH);
-        self.add_walls(world, ship, index, layer, closed);
+        let clear = if index == viewer.deck { self.add_feeds(world, ship, viewer) } else { vec![] };
+        self.add_walls(world, ship, index, layer, closed, &clear);
         for rect in &deck.furniture {
             self.solid_cubes.push(clutter((*rect).into(), BlockKind::Furniture, z, layer));
         }
@@ -454,6 +470,17 @@ impl Scene {
             let color = if in_use { vec3(0.2, 0.9, 0.3) } else { vec3(0.9, 0.7, 0.1) };
             let pad = Rect::new(place.pos - 0.35, place.pos + 0.35);
             self.solid_cubes.push(on_deck(pad, z, 0.04, color, layer));
+            if station.kind == StationKind::Helm {
+                // A seat, facing the bow. Placeholder.
+                let mut part = |at: Vec3, size: Vec3| {
+                    let at = place.pos.extend(z) + at;
+                    let color = vec3(0.32, 0.22, 0.16);
+                    self.solid_cubes.push(worn(0.4, instance(at, size, 0.0, color, layer)));
+                };
+                part(vec3(0.0, -0.45, 0.0), vec3(0.8, 0.16, 1.15));
+                part(vec3(-0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
+                part(vec3(0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
+            }
             if index == viewer.deck {
                 self.add_station_label(station.kind, place.pos, z);
             }
@@ -500,7 +527,7 @@ impl Scene {
         }
     }
 
-    /// `height` is for those that aren't cut off.
+    /// `height` is for those that aren't cut off, and `clear` are the screens that people see through.
     fn add_walls(
         &mut self,
         world: &World,
@@ -508,6 +535,7 @@ impl Scene {
         deck: usize,
         layer: Layer,
         height: Option<f32>,
+        clear: &[usize],
     ) {
         let (layout, walls) = (&world.entities.structures[on].layout, &world.entities.walls[on]);
         let z = Layout::deck_z(deck);
@@ -515,7 +543,11 @@ impl Scene {
         let conditions: Vec<Condition> = conditions.collect();
         let segments = &layout.decks[deck].segments;
         for (i, (segment, condition)) in segments.iter().zip(&conditions).enumerate() {
-            let (shown, color, wear) = look(segment.kind);
+            let (mut shown, mut color, wear) = look(segment.kind);
+            if clear.contains(&i) {
+                // As low as windows, to look over it.
+                (shown, color) = (BlockKind::Window.shown_height(), vec3(0.45, 0.36, 0.85));
+            }
             let size = height.unwrap_or(shown);
             // Whole walls hold on to pieces of those that are gone.
             let held = |end: Vec2| {
@@ -583,6 +615,17 @@ impl Scene {
                     let flame = vec3(size.x * 0.5, 0.15 + 2.4 * power, 0.7);
                     let color = vec3(1.0, 0.55, 0.2) * (0.35 + 1.4 * power);
                     add(vec3(0.0, back - 0.3 - flame.y * 0.5, 0.5), flame, color, Layer::Glow);
+                }
+            }
+            MachineKind::Camera(_) => {
+                let color = vec3(0.4, 0.41, 0.44) * shade;
+                add(vec3(0.0, -size.y * 0.3, 0.9), vec3(0.1, 0.1, 0.35), color * 0.6, layer);
+                add(Vec3::Z * 1.2, vec3(size.x * 0.7, size.y, 0.26), color, layer);
+                let lens = vec3(0.16, 0.06, 0.16);
+                add(vec3(0.0, size.y * 0.5, 1.25), lens, Vec3::splat(0.03), layer);
+                if works > 0.0 && (time * 0.8).fract() < 0.5 {
+                    let color = condition_color(state) * works;
+                    add(Vec3::Z * 1.46, Vec3::splat(0.07), color, Layer::Glow);
                 }
             }
             MachineKind::Battery => {
@@ -823,6 +866,8 @@ fn look(kind: BlockKind) -> (f32, Vec3, f32) {
     let (color, wear) = match kind {
         BlockKind::Wall | BlockKind::Hatch => (WALL_COLOR, WALL_WEAR),
         BlockKind::Window => (vec3(0.2, 0.75, 0.9), 0.0),
+        // Without a picture.
+        BlockKind::Screen => (vec3(0.17, 0.18, 0.21), 0.4),
         BlockKind::Furniture | BlockKind::Machine | BlockKind::Breach => {
             (vec3(0.45, 0.33, 0.2), 0.36)
         }
@@ -922,7 +967,12 @@ mod tests {
 
     #[test]
     fn decks_above_hide_and_decks_below_do_not() {
-        let on = |deck| Viewer { deck, floor_z: Layout::deck_z(deck) };
+        let on = |deck| Viewer {
+            deck,
+            floor_z: Layout::deck_z(deck),
+            eye: Vec3::ZERO,
+            camera: Vec3::ZERO,
+        };
         assert_eq!([0, 1].map(|d| on(0).deck_opacity(d)), [1.0, 1.0]);
         assert_eq!([0, 1].map(|d| on(1).deck_opacity(d)), [0.0, 1.0]);
     }

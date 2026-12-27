@@ -75,7 +75,7 @@ impl Canvas<'_> {
 }
 
 /// The middle of every pixel of some text, in pixels to the right of and above its top left corner.
-fn text_cells(text: &str) -> impl Iterator<Item = Vec2> + '_ {
+pub fn text_cells(text: &str) -> impl Iterator<Item = Vec2> + '_ {
     text.chars().enumerate().flat_map(|(i, c)| {
         let bits = glyph(c);
         (0..15)
@@ -217,6 +217,7 @@ fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display)
         {
             let color = match condition {
                 Condition::Whole if segment.kind == BlockKind::Window => vec3(0.2, 0.6, 0.8),
+                Condition::Whole if segment.kind == BlockKind::Screen => vec3(0.55, 0.4, 0.9),
                 Condition::Whole => GREEN * 0.75,
                 Condition::Damaged => AMBER,
                 Condition::Destroyed => RED * blink,

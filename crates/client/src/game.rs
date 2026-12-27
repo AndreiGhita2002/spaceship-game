@@ -385,6 +385,7 @@ impl Game {
             biome: (settings.biome != biome).then_some(settings.biome),
             knock: settings.knock.take(),
             wreck: settings.wreck.take(),
+            blind: settings.blind.take(),
             respawn: std::mem::take(&mut settings.respawn),
             toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });
@@ -603,7 +604,8 @@ impl Game {
             let layout = &entities.structures[*on].layout;
             // Those who fell off aren't really on a deck.
             let on_deck = *on == place.on && !entities.bodies[me].is_lost();
-            let viewer = viewer(layout, on_deck.then_some(place.deck), frame, floor_z);
+            let looks = [eye, self.camera(eye, screen).eye];
+            let viewer = viewer(layout, on_deck.then_some(place.deck), frame, floor_z, looks);
             scene.within(i + 1, |scene| match entities.ships.has(*on) {
                 true => scene.add_ship(view, *on, viewer),
                 false => scene.add_platform(view, *on, viewer),
@@ -1001,12 +1003,20 @@ fn shows(view: &World, me: Place, there: Place, at: Vec3) -> bool {
 
 /// How the player looks at something with decks. `on_deck` is where they are, if they are on it. `floor_z` is the height of their floor
 /// in the world.
-fn viewer(layout: &Layout, on_deck: Option<usize>, frame: &Frame, floor_z: f32) -> Viewer {
+/// `looks` are the eye and the camera.
+fn viewer(
+    layout: &Layout,
+    on_deck: Option<usize>,
+    frame: &Frame,
+    floor_z: f32,
+    looks: [Vec3; 2],
+) -> Viewer {
     let floor_z = floor_z - frame.pos.z;
     let off = |deck: &usize| (Layout::deck_z(*deck) - floor_z).abs();
     let closest = (0..layout.decks.len()).min_by(|a, b| off(a).total_cmp(&off(b)));
     let deck = on_deck.or(closest).unwrap_or(0);
-    Viewer { deck, floor_z }
+    let [eye, camera] = looks.map(|at| frame.to_local(at));
+    Viewer { deck, floor_z, eye, camera }
 }
 
 #[cfg(test)]

@@ -329,6 +329,9 @@ fn outside_visibility(p: vec3<f32>) -> f32 {
     if p.z <= globals.params.z {
         return seen(on_deck);
     }
+    if globals.feed.y >= 0.0 {
+        return 1.0;
+    }
     // Tall things must not cover the ship when they are between it and the camera.
     let margin = 0.2;
     let on_ship = to_hull(vec3<f32>(on_deck, 0.0)).xy;
@@ -366,6 +369,31 @@ fn thing_visibility(p: vec3<f32>) -> f32 {
 // The camera can look at the far side of a wall that the player can't.
 fn is_hidden_side(p: vec3<f32>, normal: vec3<f32>) -> bool {
     return normal.z < 0.5 && dot(normal.xy, globals.viewer.xy - p.xy) < 0.0 && globals.output.w < 0.5;
+}
+
+// Is something else drawn here? Behind screens that is the outside instead of the ship. When drawing that,
+// it is everything else, and what is behind the camera.
+fn is_replaced(p: vec3<f32>, layer: i32) -> bool {
+    if globals.feed.x < 0.5 {
+        return false;
+    }
+    let clip = globals.view_proj * vec4<f32>(p, 1.0);
+    let feed = feed_at(vec2<f32>(clip.x, -clip.y) / clip.w * 0.5 + 0.5);
+    if globals.feed.y < 0.0 {
+        // The wall itself stays, and so does the floor, but nothing below it.
+        return feed >= 0.0 && (p.z < globals.params.z - 1.0 || feed_towards(p.xy, 0.31) >= 0.0);
+    }
+    // The ship that the camera is on is behind it.
+    if feed != globals.feed.y || (!is_outside(layer) && dot(globals.clip, vec4<f32>(p, 1.0)) < 0.0) {
+        return true;
+    }
+    // Tall things must not cover the room.
+    return p.z > globals.params.z && feed_towards(p.xy, 0.0) != feed;
+}
+
+// Messages on the backs of screens, see `add_error` in feeds.rs.
+fn shows_through(layer: i32, wear: f32) -> bool {
+    return (layer == GLOW || layer == SCREEN) && wear > 1.5;
 }
 
 fn is_outside(layer: i32) -> bool {
@@ -415,7 +443,7 @@ fn behind_dust(color: vec3<f32>, pixel: vec2<f32>, far: f32) -> vec3<f32> {
 // Distance to the outside for dust.wgsl, drawn before everything else.
 @fragment
 fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
-    if in.color.a < 0.5 || in.layer == HEARD || tear(in.torn, in.on_wall) < 0.0 {
+    if is_replaced(in.world, in.layer) || in.color.a < 0.5 || in.layer == HEARD || tear(in.torn, in.on_wall) < 0.0 {
         discard;
     }
     if !is_outside(in.layer) {
@@ -459,15 +487,21 @@ fn about(visible: f32, normal: vec3<f32>, far: f32) -> vec4<f32> {
     // Most precise around the player.
     let offset = far - distance(globals.camera.xyz, vec3<f32>(globals.viewer.xy, globals.params.z));
     let depth = 0.5 + 0.5 * offset / (4.0 + abs(offset));
-    // Blended by the same rules as the colour, so w has to be 1.
-    return vec4<f32>(clamp(visible, 0.0, 1.0), side, depth, 1.0);
+    // Blended by the same rules as the colour, so w has to be 1. Only feeds aren't blended, and say which
+    // they are.
+    let feed = select(1.0, 0.1 + 0.15 * globals.feed.y, globals.feed.y >= 0.0);
+    return vec4<f32>(clamp(visible, 0.0, 1.0), side, depth, feed);
 }
 
 // The gaps between everything outside.
 @fragment
 fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
     let camera = globals.camera.xyz;
-    let dir = pixel_ray(clip.xy / globals.output.yz);
+    let at = clip.xy / globals.output.yz;
+    if feed_at(at) != globals.feed.y {
+        discard;
+    }
+    let dir = pixel_ray(at);
     let visible = seen(camera.xy + dir.xy * ((globals.params.z - camera.z) / dir.z));
     var color = vec3<f32>(0.0);
     if in_space() {
@@ -481,7 +515,7 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
 @fragment
 fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     let edge = tear(in.torn, in.on_wall);
-    if edge < 0.0 {
+    if edge < 0.0 || is_replaced(in.world, in.layer) {
         discard;
     }
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
@@ -561,7 +595,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         }
         color = outside_color(color, visible);
     } else if in.layer == CREATURE || in.layer == GLOW {
-        alpha = thing_visibility(in.world);
+        alpha = select(thing_visibility(in.world), 1.0, shows_through(in.layer, in.material.y));
         visible = alpha;
         if alpha < 0.02 {
             discard;
@@ -582,6 +616,9 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         if is_hidden_side(in.world, outer) || (in.layer == OTHER_DECK && globals.output.w < 0.5) {
             visible = 0.0;
         }
+        if shows_through(in.layer, in.material.y) {
+            visible = 1.0;
+        }
         color = mix(remembered, color, visible);
     }
     var facts = about(visible, outer, distance(in.world, camera));
@@ -595,6 +632,6 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
 // What is on the displays, for post.wgsl to put on them. Multiplied by alpha already.
 @fragment
 fn fs_screens(in: VsOut) -> @location(0) vec4<f32> {
-    let alpha = thing_visibility(in.world);
+    let alpha = select(thing_visibility(in.world), 1.0, shows_through(in.layer, in.material.y));
     return vec4<f32>(encode(in.color.rgb) * alpha, alpha);
 }

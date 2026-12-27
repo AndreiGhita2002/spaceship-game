@@ -44,12 +44,15 @@ fn density(p: vec3<f32>, detailed: bool) -> f32 {
 
 @fragment
 fn fs_dust(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(distances));
+    if feed_at(clip.xy / size) != globals.feed.y {
+        discard;
+    }
     let camera = globals.camera.xyz;
     let end = unpack_distance(textureLoad(distances, vec2<i32>(clip.xy), 0));
     if end <= 0.0 || in_space() {
         return vec4<f32>(0.0);
     }
-    let size = vec2<f32>(textureDimensions(distances));
     let dir = pixel_ray(clip.xy / size);
     // Not skipped where the player can't see, or the edges of their view would get dark outlines.
     if dir.z > -0.05 {

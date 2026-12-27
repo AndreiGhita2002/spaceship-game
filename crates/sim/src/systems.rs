@@ -96,6 +96,9 @@ fn players(
         if let Some(damage) = input.wreck.filter(|damage| damage.is_finite()) {
             events.extend(world.wreck(person, damage));
         }
+        if let Some(number) = input.blind {
+            events.extend(world.blind(person, number));
+        }
         if !world.in_control(person) {
             continue;
         }
