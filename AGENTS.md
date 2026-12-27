@@ -218,7 +218,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   outside surfaces only, then the style (`post.wgsl`), then the HUD, which has no effects. Dust is raymarched through noise made at startup (`noise.rs`), and
   stays below the flight plane so that it never hides gameplay objects. It is only visual.
 - `look.rs` has the `Style`s (`--style ink`), which are presets for the numbers of a `Look`. Try others with
-  `--effect grain=0.5` or in the settings. For large pixels the scene is drawn with fewer (`Look::block`), so in scene shaders
+  `--effect grain=0.5` or in the shader settings, where each can be switched off (`Look::off`; draw only with `Look::shown`). For large pixels the scene is drawn with fewer (`Look::block`), so in scene shaders
   `globals.output` is the size of the scene and not of the screen. Besides its colour, the scene writes `about`: how visible each
   pixel is, which way it faces and how far away it is, which dithering and outlines use. Strong colours are dithered and tinted
   less, so people, displays and warnings stay clear. Patterns move along with the floor.

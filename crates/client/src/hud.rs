@@ -95,9 +95,10 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     let (world, me) = (game.world(), game.me());
     let ctx = ui.ctx().clone();
 
-    egui::Window::new("Settings").anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0)).resizable(false).show(
-        &ctx,
-        |ui| {
+    let window = egui::Window::new("Settings")
+        .anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0))
+        .resizable(false)
+        .show(&ctx, |ui| {
             ui.label("Camera angle");
             ui.add(
                 egui::Slider::new(&mut settings.camera_angle, 30.0..=90.0).integer().suffix("°"),
@@ -154,7 +155,6 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                     }
                 },
             );
-            style(ui, &mut settings.look);
             ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
             if game.is_alone() && ui.button("Restart").clicked() {
                 settings.restart = true;
@@ -162,8 +162,11 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             if world.players.len() > 1 {
                 ui.label(format!("{} players", world.players.len()));
             }
-        },
-    );
+        });
+
+    if let Some(window) = window {
+        shader_settings(&ctx, window.response.rect, &mut settings.look);
+    }
 
     let using = world.station_used_by(me);
     if let Some(message) = game.message() {
@@ -242,25 +245,80 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     }
 }
 
-fn style(ui: &mut Ui, look: &mut Look) {
-    let now = Style::ALL.iter().find(|style| Look::new(**style) == *look);
-    let name = now.map_or("Custom".into(), |style| format!("{style:?}"));
-    egui::ComboBox::from_label("Style").selected_text(name).show_ui(ui, |ui| {
-        for style in Style::ALL {
-            if ui.selectable_label(Some(style) == now, format!("{style:?}")).clicked() {
-                *look = Look::new(*style);
+/// A menu of its own, below the other one.
+fn shader_settings(ctx: &egui::Context, below: egui::Rect, look: &mut Look) {
+    let at = below.left_bottom() + vec2(0.0, 8.0);
+    let height = ctx.content_rect().bottom() - at.y - 10.0;
+    egui::Window::new("Shader settings")
+        .default_open(false)
+        .fixed_pos(at)
+        .resizable(false)
+        .vscroll(true)
+        .default_height(height.min(445.0))
+        .max_height(height)
+        .show(ctx, |ui| {
+            let now = Style::ALL.iter().find(|style| Look::new(**style) == *look);
+            let name = now.map_or("Custom".into(), |style| format!("{style:?}"));
+            egui::ComboBox::from_label("Style").selected_text(name).show_ui(ui, |ui| {
+                for style in Style::ALL {
+                    if ui.selectable_label(Some(style) == now, format!("{style:?}")).clicked() {
+                        *look = Look::new(*style);
+                    }
+                }
+            });
+            ui.separator();
+            let mut dithered = look.is_dithered();
+            if ui.checkbox(&mut dithered, "Dither").changed() {
+                look.turn_dither(dithered);
             }
+            ui.add_enabled_ui(dithered, |ui| {
+                ui.indent("dither", |ui| {
+                    choose(ui, "Where", &mut look.dither);
+                    choose(ui, "Pattern", &mut look.pattern);
+                });
+            });
+            choose(ui, "Palette", &mut look.palette);
+            egui::Grid::new("effects").num_columns(2).show(ui, |ui| {
+                for i in 0..look.numbers().len() {
+                    effect(ui, look, i);
+                    ui.end_row();
+                }
+            });
+        });
+}
+
+/// A switch and a slider for one of `Look::numbers`.
+fn effect(ui: &mut Ui, look: &mut Look, i: usize) {
+    let on = look.is_on(i);
+    let (name, ..) = look.numbers()[i];
+    let (title, help) = match name {
+        "pixels" => ("Pixels", "How large they are"),
+        "shades" => ("Shades", "How many dithering leaves"),
+        "tint" => ("Tint", "How much of the palette to use"),
+        "contrast" => ("Contrast", "Darker shadows and brighter lights"),
+        "outline" => ("Outline", "Lines around things"),
+        "glow" => ("Glow", "Light spills over from bright things"),
+        "grain" => ("Grain", "Noise, like on film"),
+        "scanlines" => ("Scanlines", "Like an old screen"),
+        "fringe" => ("Fringe", "Colours come apart towards the edges"),
+        "vignette" => ("Vignette", "Dark corners"),
+        "aboard" => ("Calm aboard", "How strong the effects are on ships, compared to outside"),
+        other => (other, ""),
+    };
+    if let Some(mut on) = on {
+        if ui.checkbox(&mut on, title).on_hover_text(help).changed() {
+            look.turn(i, on);
         }
-    });
-    ui.collapsing("Effects", |ui| {
-        choose(ui, "dither", &mut look.dither);
-        choose(ui, "pattern", &mut look.pattern);
-        choose(ui, "palette", &mut look.palette);
-        for (name, value, range) in look.numbers() {
-            let slider = egui::Slider::new(value, range).text(name);
-            ui.add(if name == "shades" { slider.integer() } else { slider.max_decimals(2) });
-        }
-    });
+    } else {
+        ui.label(title).on_hover_text(help);
+    }
+    let (_, value, range) = &mut look.numbers()[i];
+    let slider = egui::Slider::new(*value, range.clone());
+    let slider = if name == "shades" { slider.integer() } else { slider.max_decimals(2) };
+    // Moving it is a clear enough sign that it should do something.
+    if ui.add(slider).changed() {
+        look.off[i] = false;
+    }
 }
 
 fn choose<T: Choice>(ui: &mut Ui, name: &str, value: &mut T) {
@@ -399,5 +457,74 @@ fn item_name(item: Item) -> &'static str {
         Item::Pistol => "Pistol",
         Item::Rifle => "Rifle",
         Item::Shotgun => "Shotgun",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shows one frame, and returns where all texts are.
+    fn frame(
+        ctx: &egui::Context,
+        game: &Game,
+        settings: &mut Settings,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| show(ui, game, settings));
+        output.textures_delta.clear();
+        let text = |shape: egui::epaint::ClippedShape| match shape.shape {
+            egui::Shape::Text(text) => {
+                Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+            }
+            _ => None,
+        };
+        output.shapes.into_iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn effects_can_be_switched_in_their_own_menu() {
+        let (ctx, game, mut settings) =
+            (egui::Context::default(), Game::new(), Settings::default());
+        settings.look = Look::new(Style::Nostromo);
+        let run = |settings: &mut Settings, events| {
+            let mut texts = frame(&ctx, &game, settings, events);
+            // Menus take a few frames to open.
+            for _ in 0..30 {
+                texts = frame(&ctx, &game, settings, Vec::new());
+            }
+            texts
+        };
+        let find = |texts: &[(String, egui::Rect)], name: &str| {
+            texts.iter().find(|(text, _)| text == name).map(|(_, rect)| rect.center())
+        };
+        let click = |settings: &mut Settings, at: egui::Pos2| {
+            run(settings, vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let modifiers = Default::default();
+                run(
+                    settings,
+                    vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers }],
+                );
+            }
+        };
+        let texts = run(&mut settings, Vec::new());
+        assert_eq!(find(&texts, "Grain"), None, "it should start collapsed");
+        let title = find(&texts, "Shader settings").expect("there is a menu");
+        for pressed in [true, false, true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = Default::default();
+            let event = egui::Event::PointerButton { pos: title, button, pressed, modifiers };
+            frame(&ctx, &game, &mut settings, vec![egui::Event::PointerMoved(title), event]);
+        }
+        let texts = run(&mut settings, Vec::new());
+        let grain = find(&texts, "Grain").expect("double clicking the title opens it");
+        click(&mut settings, grain);
+        assert_eq!(settings.look.shown().grain, 0.0);
+        click(&mut settings, grain);
+        assert_eq!(settings.look, Look::new(Style::Nostromo));
     }
 }

@@ -105,7 +105,13 @@ pub struct Look {
     pub vignette: f32,
     /// How strong the effects are where it is safe, compared to elsewhere.
     pub aboard: f32,
+    /// Effects that are switched off but keep their strength for later. Numbered like `numbers`,
+    /// and then `DITHER`.
+    pub off: [bool; DITHER + 1],
 }
+
+/// Where dithering is in `Look::off`.
+const DITHER: usize = 11;
 
 impl Default for Look {
     fn default() -> Self {
@@ -130,6 +136,7 @@ impl Look {
             fringe: 0.0,
             vignette: 0.0,
             aboard: 0.4,
+            off: [false; DITHER + 1],
         };
         match style {
             Style::Clean => clean,
@@ -197,7 +204,7 @@ impl Look {
     }
 
     /// All numbers, with their names and what they can be.
-    pub fn numbers(&mut self) -> [(&'static str, &mut f32, std::ops::RangeInclusive<f32>); 11] {
+    pub fn numbers(&mut self) -> [(&'static str, &mut f32, std::ops::RangeInclusive<f32>); DITHER] {
         [
             ("pixels", &mut self.pixels, 1.0..=8.0),
             ("shades", &mut self.shades, 2.0..=16.0),
@@ -211,6 +218,61 @@ impl Look {
             ("vignette", &mut self.vignette, 0.0..=1.0),
             ("aboard", &mut self.aboard, 0.0..=1.0),
         ]
+    }
+
+    /// The value that does nothing, and a good one to start with. Not everything is an effect.
+    fn switch(name: &str) -> Option<(f32, f32)> {
+        match name {
+            "shades" => None,
+            "pixels" => Some((1.0, 3.0)),
+            "aboard" => Some((1.0, 0.4)),
+            _ => Some((0.0, 0.5)),
+        }
+    }
+
+    /// Is this one of `numbers` switched on? `None` if it can't be switched.
+    pub fn is_on(&self, i: usize) -> Option<bool> {
+        let mut copy = *self;
+        let (name, value, _) = &copy.numbers()[i];
+        Self::switch(name).map(|(nothing, _)| **value != nothing && !self.off[i])
+    }
+
+    pub fn turn(&mut self, i: usize, on: bool) {
+        self.off[i] = !on;
+        let (name, value, _) = &mut self.numbers()[i];
+        if let Some((nothing, usual)) = Self::switch(name)
+            && on
+            && **value == nothing
+        {
+            **value = usual;
+        }
+    }
+
+    pub fn is_dithered(&self) -> bool {
+        self.dither != Dither::Off && !self.off[DITHER]
+    }
+
+    pub fn turn_dither(&mut self, on: bool) {
+        self.off[DITHER] = !on;
+        if on && self.dither == Dither::Off {
+            self.dither = Dither::Unseen;
+        }
+    }
+
+    /// What to draw: without the effects that are switched off.
+    pub fn shown(mut self) -> Self {
+        let off = std::mem::take(&mut self.off);
+        for ((name, value, _), off) in self.numbers().into_iter().zip(off) {
+            if let Some((nothing, _)) = Self::switch(name)
+                && off
+            {
+                *value = nothing;
+            }
+        }
+        if off[DITHER] {
+            self.dither = Dither::Off;
+        }
+        self
     }
 
     /// Changes something by its name. Only for the command line.
@@ -310,6 +372,37 @@ mod tests {
         for (name, value) in [("grain", "2"), ("grain", "NaN"), ("dither", "x"), ("sparkle", "1")] {
             assert!(look.set(name, value).is_err(), "{name}={value} should not work");
         }
+    }
+
+    #[test]
+    fn switches_remember_the_strength() {
+        let ink = Look::new(Style::Ink);
+        let mut look = ink;
+        for i in 0..DITHER {
+            look.turn(i, false);
+            assert_ne!(look.is_on(i), Some(true));
+        }
+        look.turn_dither(false);
+        // `shades` and the kinds of pattern and palette do nothing on their own.
+        let nothing = Look { shades: ink.shades, aboard: 1.0, ..Look::default() };
+        let shown = Look { pattern: nothing.pattern, palette: nothing.palette, ..look.shown() };
+        assert_eq!(shown, nothing);
+        for i in (0..DITHER).filter(|i| ink.is_on(*i) == Some(true)) {
+            look.turn(i, true);
+        }
+        look.turn_dither(true);
+        assert_eq!(look.shown(), ink);
+    }
+
+    #[test]
+    fn switching_on_does_something() {
+        let mut look = Look::default();
+        for i in 0..DITHER {
+            look.turn(i, true);
+            assert_ne!(look.is_on(i), Some(false));
+        }
+        look.turn_dither(true);
+        assert!(look.is_dithered());
     }
 
     #[test]

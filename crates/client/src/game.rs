@@ -667,7 +667,7 @@ impl Game {
             biome: view.biome,
             unseen: settings.unseen,
             cos_half_view: settings.vision.cos_half(danger),
-            look: settings.look,
+            look: settings.look.shown(),
             danger,
             background_light: settings.background_light / 100.0,
             scene,
