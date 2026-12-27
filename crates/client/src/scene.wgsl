@@ -53,6 +53,9 @@ fn vs_scene(
     if arc >= 0.0 {
         out.surface = vec2<f32>(arc * size_opacity.x, pos.z * size_opacity.z + pos_layer.z);
     }
+    if out.layer == HEARD {
+        out.attached = pos * 2.0;
+    }
     if out.layer == SAMPLE {
         // Turns together with its material.
         out.attached = (pos - vec3<f32>(0.0, 0.0, 0.5)) * size_opacity.xyz;
@@ -350,7 +353,7 @@ fn behind_dust(color: vec3<f32>, pixel: vec2<f32>, far: f32) -> vec3<f32> {
 // Distance to the outside for dust.wgsl, drawn before everything else.
 @fragment
 fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
-    if in.color.a < 0.5 {
+    if in.color.a < 0.5 || in.layer == HEARD {
         discard;
     }
     if !is_outside(in.layer) {
@@ -369,6 +372,16 @@ fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
 @vertex
 fn vs_background(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return fullscreen(index);
+}
+
+// How strong a sound is drawn, by how far from the middle it is: 1 is the edge. It is a soft spot, or
+// if `hollow` is above 0, a wave that is sharp outside and fades inwards up to there.
+fn heard_shape(out: f32, hollow: f32) -> f32 {
+    if hollow > 0.0 {
+        let wave = clamp((out - hollow) / (0.95 - hollow), 0.0, 1.0);
+        return wave * wave * smoothstep(1.0, 0.95, out);
+    }
+    return smoothstep(1.0, 0.1, out);
 }
 
 struct Pixel {
@@ -405,7 +418,7 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
 
 @fragment
 fn fs_scene(in: VsOut) -> Pixel {
-    if in.color.a <= dither(floor(in.clip.xy)) {
+    if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
         discard;
     }
     let camera = globals.camera.xyz;
@@ -445,7 +458,7 @@ fn fs_scene(in: VsOut) -> Pixel {
         color *= concrete_ambient() * (1.0 + 0.5 * normal.z) + CONCRETE_SUNLIGHT * sun;
     } else if outdoors {
         color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);
-    } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW && in.layer != HEARD_GLOW {
+    } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW && in.layer != HEARD {
         let light = ceiling_light(in.world, normal, surface.gloss);
         color = color * (sunlight * 0.3 + light.diffuse) + surface.reflection * light.reflected + surface.glow;
     }
@@ -477,12 +490,12 @@ fn fs_scene(in: VsOut) -> Pixel {
         if alpha < 0.02 {
             discard;
         }
-    } else if in.layer == HEARD || in.layer == HEARD_GLOW {
-        visible = seen(in.world.xy);
-        // There is no light to see it by, so it has its own.
-        color = mix(max(color, in.color.rgb * 1.8), color, visible);
-        alpha = max(visible, 0.8);
+    } else if in.layer == HEARD {
+        alpha = in.color.a * heard_shape(length(in.attached.xy), in.material.y) * (1.0 - seen(in.world.xy));
         visible = alpha;
+        if alpha < 0.02 {
+            discard;
+        }
     } else if in.layer == SHIP || in.layer == OTHER_DECK {
         // Remembered without its lighting, which may have changed.
         // Wear is fainter too, so that the walls stay easy to make out.

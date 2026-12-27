@@ -166,8 +166,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   origin. Guns snap to the path of the bullet when they shoot.
 - Randomness comes from the number of shots someone made, not from the tick, so that clients predict it correctly.
 - There is no limit yet to how often guns can be reloaded.
-- Flashes and impacts are also drawn where players can't see, on their level, as if heard (`Layer::Heard`). Tracers, holes and who did
-  it stay hidden.
+- Where players can't see, but on their level, shots are drawn as a round burst and impacts as growing rings, as if heard
+  (`Layer::Heard`, which is only drawn out of sight). Everything else about them stays hidden.
 - Holes, sparks, blood and flashes are only in the client (`effects.rs`). Flashes are real lights with shadows for a moment.
 
 ### Sounds
