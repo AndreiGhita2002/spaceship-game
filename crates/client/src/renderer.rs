@@ -840,7 +840,7 @@ impl Renderer {
         let anchor = vec2((middle.x + 1.0) * size[0], (1.0 - middle.y) * size[1]) * 0.5;
         // Patterns repeat, and large numbers would make them imprecise.
         let anchor = anchor.round().rem_euclid(Vec2::splat(1000.0));
-        let colors = look.palette.colors();
+        let colors = look.palette.colors(frame.biome);
         let post = Post {
             scene: vec4(size[0], size[1], block as f32, f32::from(u8::from(self.format.is_srgb()))),
             anchor: vec4(anchor.x, anchor.y, frame.time, 0.0),
@@ -854,8 +854,18 @@ impl Renderer {
                 },
                 look.shades.round(),
             ),
-            first: vec4(look.tint, look.contrast, look.outline, look.glow) * strength,
-            second: vec4(look.grain, look.scanlines, look.fringe, look.vignette) * strength,
+            first: vec4(
+                look.tint * strength,
+                look.contrast * frame.danger,
+                look.outline * strength,
+                look.glow * strength,
+            ),
+            second: vec4(
+                look.grain * strength,
+                look.scanlines * strength,
+                look.fringe * frame.danger,
+                look.vignette * strength,
+            ),
             dark: colors.dark.extend(0.0),
             middle: colors.middle.extend(0.0),
             bright: colors.bright.extend(0.0),

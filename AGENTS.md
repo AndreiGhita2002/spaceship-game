@@ -217,13 +217,15 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Passes: distance to the outside (small), dust (small), then the scene, which lays the dust over
   outside surfaces only, then the style (`post.wgsl`), then the HUD, which has no effects. Dust is raymarched through noise made at startup (`noise.rs`), and
   stays below the flight plane so that it never hides gameplay objects. It is only visual.
-- `look.rs` has the `Style`s (`--style ink`), which are presets for the numbers of a `Look`. Try others with
+- `look.rs` has the `Style`s (`--style ink`), which are presets for the numbers of a `Look`. `Standard` is what Iulia chose for the
+  game: only what is out of sight is dithered. Keep all effects in the shader settings, also those it has switched off. The tint is off
+  until the biomes are finished; each has its own (`Palette::of`, placeholders for now). Try others with
   `--effect grain=0.5` or in the shader settings, where each can be switched off (`Look::off`; draw only with `Look::shown`). For large pixels the scene is drawn with fewer (`Look::block`), so in scene shaders
   `globals.output` is the size of the scene and not of the screen. Besides its colour, the scene writes `about`: how visible each
   pixel is, which way it faces and how far away it is, which dithering and outlines use. Strong colours are dithered and tinted
   less, so people, displays and warnings stay clear. Patterns move along with the floor.
 - `Game::danger` goes from 0 to 1 when the player leaves a ship, over `DANGER_TIME`. Effects are weaker where it is safe
-  (`Look::aboard`). Only ships are safe for now; other safe places belong in `danger` in `game.rs`.
+  (`Look::aboard`), and there is no fringe or contrast at all. Only ships are safe for now; other safe places belong in `danger` in `game.rs`.
 - `Material` (`scene.rs`, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a
   function that takes a `Spot` or parts of it and returns a `Surface`: colour, normal, reflection and glow. Add new ones to `SAMPLES`
   too: debug mode shows a sphere of each to port of the ship, all in the same light in every biome

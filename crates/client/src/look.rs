@@ -1,6 +1,7 @@
 //! The style of the picture: effects put over the finished scene by `post.wgsl`. Only visual.
 
 use glam::{Vec3, vec3};
+use sim::Biome;
 
 /// Where to draw with few shades and a pattern in between.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,6 +25,8 @@ pub enum Pattern {
 /// Which colours the picture is pulled towards.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Palette {
+    /// Whatever belongs to the biome.
+    Biome,
     Plain,
     Ink,
     Phosphor,
@@ -42,6 +45,8 @@ pub struct Colors {
 /// Starting points, which can then be changed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Style {
+    /// What the game normally looks like.
+    Standard,
     /// No effects at all.
     Clean,
     /// The game's own colours, but pixelated, with a pattern over what is out of sight.
@@ -75,12 +80,20 @@ impl Choice for Pattern {
 }
 
 impl Choice for Palette {
-    const ALL: &'static [Self] = &[Self::Plain, Self::Ink, Self::Phosphor, Self::Rust, Self::Spice];
+    const ALL: &'static [Self] =
+        &[Self::Biome, Self::Plain, Self::Ink, Self::Phosphor, Self::Rust, Self::Spice];
 }
 
 impl Choice for Style {
-    const ALL: &'static [Self] =
-        &[Self::Clean, Self::Pixels, Self::Salvage, Self::Ink, Self::Nostromo, Self::Spice];
+    const ALL: &'static [Self] = &[
+        Self::Standard,
+        Self::Clean,
+        Self::Pixels,
+        Self::Salvage,
+        Self::Ink,
+        Self::Nostromo,
+        Self::Spice,
+    ];
 }
 
 /// Everything about the style. Effects go from 0 to 1.
@@ -95,12 +108,13 @@ pub struct Look {
     pub palette: Palette,
     /// How much of the palette to use.
     pub tint: f32,
+    /// Never where it is safe.
     pub contrast: f32,
     pub outline: f32,
     pub glow: f32,
     pub grain: f32,
     pub scanlines: f32,
-    /// Colours come apart towards the edges, as in cheap lenses.
+    /// Colours come apart towards the edges, as in cheap lenses. Never where it is safe.
     pub fringe: f32,
     pub vignette: f32,
     /// How strong the effects are where it is safe, compared to elsewhere.
@@ -115,7 +129,7 @@ const DITHER: usize = 11;
 
 impl Default for Look {
     fn default() -> Self {
-        Self::new(Style::Clean)
+        Self::new(Style::Standard)
     }
 }
 
@@ -126,7 +140,7 @@ impl Look {
             dither: Dither::Off,
             pattern: Pattern::Grid,
             shades: 8.0,
-            palette: Palette::Plain,
+            palette: Palette::Biome,
             tint: 0.0,
             contrast: 0.0,
             outline: 0.0,
@@ -139,6 +153,28 @@ impl Look {
             off: [false; DITHER + 1],
         };
         match style {
+            Style::Standard => {
+                let mut look = Self {
+                    pixels: 2.0,
+                    dither: Dither::Unseen,
+                    pattern: Pattern::Noise,
+                    tint: 0.3,
+                    contrast: 0.25,
+                    outline: 0.3,
+                    glow: 0.13,
+                    grain: 0.13,
+                    scanlines: 0.72,
+                    fringe: 0.1,
+                    vignette: 0.5,
+                    ..clean
+                };
+                // Ready to be switched on. The tint waits for the biomes to be finished.
+                let off = ["tint", "outline", "glow", "scanlines"];
+                look.off = std::array::from_fn(|i| {
+                    look.numbers().get(i).is_some_and(|(name, ..)| off.contains(name))
+                });
+                look
+            }
             Style::Clean => clean,
             Style::Pixels => Self {
                 pixels: 3.0,
@@ -283,21 +319,26 @@ impl Look {
             Ok(())
         }
         match name {
-            "dither" => return choose(&mut self.dither, value),
+            "dither" => {
+                self.off[DITHER] = false;
+                return choose(&mut self.dither, value);
+            }
             "pattern" => return choose(&mut self.pattern, value),
             "palette" => return choose(&mut self.palette, value),
             _ => {}
         }
         let mut numbers = self.numbers();
-        let (_, slot, range) = numbers
-            .iter_mut()
-            .find(|(other, ..)| *other == name)
+        let i = numbers
+            .iter()
+            .position(|(other, ..)| *other == name)
             .ok_or(format!("there is no effect called '{name}'"))?;
+        let (_, slot, range) = &mut numbers[i];
         let value: f32 = value.parse().map_err(|_| format!("'{value}' is not a number"))?;
         if !range.contains(&value) {
             return Err(format!("{name} must be from {} to {}", range.start(), range.end()));
         }
         **slot = value;
+        self.off[i] = false;
         Ok(())
     }
 
@@ -317,10 +358,20 @@ impl Look {
 }
 
 impl Palette {
+    /// The tint of a biome. Placeholders, until the biomes are finished.
+    fn of(biome: Biome) -> Self {
+        match biome {
+            Biome::Towers => Self::Ink,
+            Biome::Concrete => Self::Rust,
+            Biome::Space => Self::Phosphor,
+        }
+    }
+
     /// As they look on screen.
-    pub fn colors(self) -> Colors {
+    pub fn colors(self, biome: Biome) -> Colors {
         let colors = |dark, middle, bright, unseen| Colors { dark, middle, bright, unseen };
         match self {
+            Self::Biome => Self::of(biome).colors(biome),
             Self::Plain => colors(Vec3::ZERO, Vec3::splat(0.5), Vec3::ONE, Vec3::ONE),
             Self::Ink => colors(
                 vec3(0.02, 0.02, 0.03),
@@ -369,6 +420,9 @@ mod tests {
         look.set("grain", "0.5").unwrap();
         look.set("dither", "unseen").unwrap();
         assert_eq!((look.grain, look.dither), (0.5, Dither::Unseen));
+        assert_eq!(look.shown().scanlines, 0.0);
+        look.set("scanlines", "0.2").unwrap();
+        assert_eq!(look.shown().scanlines, 0.2, "setting it also switches it on");
         for (name, value) in [("grain", "2"), ("grain", "NaN"), ("dither", "x"), ("sparkle", "1")] {
             assert!(look.set(name, value).is_err(), "{name}={value} should not work");
         }
@@ -384,7 +438,7 @@ mod tests {
         }
         look.turn_dither(false);
         // `shades` and the kinds of pattern and palette do nothing on their own.
-        let nothing = Look { shades: ink.shades, aboard: 1.0, ..Look::default() };
+        let nothing = Look { shades: ink.shades, aboard: 1.0, ..Look::new(Style::Clean) };
         let shown = Look { pattern: nothing.pattern, palette: nothing.palette, ..look.shown() };
         assert_eq!(shown, nothing);
         for i in (0..DITHER).filter(|i| ink.is_on(*i) == Some(true)) {
@@ -396,13 +450,21 @@ mod tests {
 
     #[test]
     fn switching_on_does_something() {
-        let mut look = Look::default();
+        let mut look = Look::new(Style::Clean);
         for i in 0..DITHER {
             look.turn(i, true);
             assert_ne!(look.is_on(i), Some(false));
         }
         look.turn_dither(true);
         assert!(look.is_dithered());
+    }
+
+    #[test]
+    fn the_standard_style_keeps_the_seen_clear() {
+        let look = Look::default().shown();
+        assert_eq!((look.dither, look.palette, look.tint), (Dither::Unseen, Palette::Biome, 0.0));
+        assert_eq!((look.contrast, look.outline, look.glow, look.scanlines), (0.25, 0.0, 0.0, 0.0));
+        assert_eq!((look.pixels, look.grain, look.vignette), (2.0, 0.13, 0.5));
     }
 
     #[test]

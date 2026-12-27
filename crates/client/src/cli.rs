@@ -43,7 +43,8 @@ Starting point:
   --light PERCENT     background light outside the ship, 0 to 100
   --vision WHERE      around: see in every direction; cone: only in a cone; outside: only in a
                       cone when not on a ship
-  --style NAME        clean, pixels, salvage, ink, nostromo or spice: effects over the picture
+  --style NAME        standard, clean, pixels, salvage, ink, nostromo or spice: effects over
+                      the picture
   --effect NAME=VALUE change one of them afterwards, named as in the settings, like grain=0.5 or
                       dither=unseen. Can be repeated
   --nav               draw the navmesh that crew walk on
