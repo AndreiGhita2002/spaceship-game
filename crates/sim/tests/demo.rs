@@ -350,7 +350,11 @@ fn stairs_can_only_be_entered_at_their_ends() {
         run(&mut world, 120, walk(dir.x, dir.y));
         let entity = world.entities.places[me];
         assert_eq!(entity.deck, deck);
-        assert!(!stairs.rect.contains(entity.pos), "got in from {start} on deck {deck}");
+        // Nothing stops people from standing right at the edge.
+        let inside = stairs.rect.grow(-0.01);
+        assert!(!inside.contains(entity.pos), "got in from {start} on deck {deck}: {}", entity.pos);
+        let floor = world.floor_z(entity);
+        assert_eq!(floor, Layout::deck_z(deck), "went down from {start}");
     }
 }
 

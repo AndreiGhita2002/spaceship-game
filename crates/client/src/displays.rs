@@ -190,7 +190,7 @@ fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display)
             let color = match block.kind {
                 BlockKind::Wall | BlockKind::Hatch => GREEN * 0.75,
                 BlockKind::Window => vec3(0.2, 0.6, 0.8),
-                BlockKind::Furniture | BlockKind::Railing => DIM_GREEN,
+                BlockKind::Furniture => DIM_GREEN,
             };
             let size = (block.rect.size() * scale).max(Vec2::splat(0.03));
             canvas.rect(on_map(block.rect.center()), size, 0.0, 1, color);

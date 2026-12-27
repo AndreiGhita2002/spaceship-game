@@ -618,7 +618,6 @@ fn look(kind: BlockKind) -> (f32, Vec3, f32) {
         BlockKind::Wall | BlockKind::Hatch => (WALL_COLOR, WALL_WEAR),
         BlockKind::Window => (vec3(0.2, 0.75, 0.9), 0.0),
         BlockKind::Furniture => (vec3(0.45, 0.33, 0.2), 0.36),
-        BlockKind::Railing => (vec3(0.75, 0.6, 0.15), 0.38),
     };
     (kind.shown_height(), color, wear)
 }

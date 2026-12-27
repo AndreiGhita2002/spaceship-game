@@ -113,8 +113,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Hatches are polygons with a `gate`, which can only be walked on while it is open.
   Sight, shots and the visuals still use the rectangles (`Block`), so curved walls need more there.
 - `Stairs` are a slope covering the same area on two decks. Height comes from the navmesh, never from
-  stored state, and the deck changes at the halfway point. Add them with `add_stairs`, which places
-  the railings that stop people entering from the side.
+  stored state, and the deck changes at the halfway point. There are no railings:
+  the navmesh stops people from entering at the side, and those above can stand right at the edge of the hole.
 - Space is 3D (`Frame::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 

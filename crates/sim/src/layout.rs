@@ -10,8 +10,6 @@ pub enum BlockKind {
     Window,
     /// Low clutter: blocks bodies, and bullets that fly low.
     Furniture,
-    /// Around stairwells: the same.
-    Railing,
     /// A closed hatch. Only `World::level` makes these, as hatches can open.
     Hatch,
 }
@@ -26,7 +24,6 @@ impl BlockKind {
         match self {
             Self::Wall | Self::Window | Self::Hatch => DECK_HEIGHT,
             Self::Furniture => 0.6,
-            Self::Railing => 0.55,
         }
     }
 
@@ -36,7 +33,7 @@ impl BlockKind {
         match self {
             Self::Wall | Self::Hatch => 1.3,
             Self::Window => 0.35,
-            Self::Furniture | Self::Railing => self.height(),
+            Self::Furniture => self.height(),
         }
     }
 }
@@ -151,7 +148,6 @@ pub struct Layout {
 pub const DECK_HEIGHT: f32 = 2.5;
 
 const WALL_THICKNESS: f32 = 0.3;
-const RAILING_THICKNESS: f32 = 0.1;
 /// How far an open hatch reaches out of the hull.
 const RAMP_LENGTH: f32 = 2.0;
 
@@ -169,7 +165,8 @@ impl Layout {
             stairs: Vec::new(),
         };
         // Along the starboard side of the hall, going down towards the stern.
-        ship.add_stairs(0, Rect::new(vec2(4.4, -3.2), vec2(5.85, 0.8)), Vec2::NEG_Y);
+        let rect = Rect::new(vec2(4.4, -3.2), vec2(5.85, 0.8));
+        ship.stairs.push(Stairs { upper_deck: 0, rect, down: Vec2::NEG_Y });
         ship
     }
 
@@ -190,22 +187,6 @@ impl Layout {
             decks: vec![deck],
             stairs: Vec::new(),
         }
-    }
-
-    /// Adds stairs down from `upper_deck`, with railings so they can only be entered at the ends.
-    fn add_stairs(&mut self, upper_deck: usize, rect: Rect, down: Vec2) {
-        let side = down.perp().abs();
-        let half = rect.size() * 0.5;
-        // A railing along the edge of the stairs that faces `towards`.
-        let railing = |towards: Vec2| {
-            let edge = rect.center() + towards * half;
-            let along = towards.perp().abs() * (half + RAILING_THICKNESS);
-            let rect = Rect::new(edge - along, edge + along + towards * RAILING_THICKNESS);
-            Block { rect, kind: BlockKind::Railing }
-        };
-        self.decks[upper_deck].blocks.extend([railing(side), railing(-side), railing(down)]);
-        self.decks[upper_deck + 1].blocks.extend([railing(side), railing(-side), railing(-down)]);
-        self.stairs.push(Stairs { upper_deck, rect, down });
     }
 
     /// The stairs under someone standing at `pos` on `deck`.
@@ -242,10 +223,26 @@ impl Layout {
             let on_deck = |s: &&Stairs| s.upper_deck == index || s.upper_deck + 1 == index;
             let mut not_flat = solid.clone();
             for stairs in self.stairs.iter().filter(on_deck) {
-                not_flat.push(stairs.rect);
-                let end = if stairs.upper_deck == index { -stairs.down } else { stairs.down };
+                let above = stairs.upper_deck == index;
+                let end = if above { -stairs.down } else { stairs.down };
                 let middle = stairs.rect.center();
                 let half = stairs.rect.size() * 0.5;
+                // Bodies don't fit through the sides of the stairs, and from below also not through
+                // the high end. From above there is nothing in the way, so people can stand right at
+                // the edge of the hole.
+                let edge = |towards: Vec2| {
+                    let along = towards.perp().abs() * half;
+                    let at = middle + towards * half;
+                    Rect::new(at - along, at + along).grow(AGENT_RADIUS)
+                };
+                let across = end.perp();
+                let sides = [edge(across), edge(-across)];
+                not_flat.push(stairs.rect);
+                if !above {
+                    not_flat.extend(sides);
+                    not_flat.push(edge(-end));
+                }
+                let solid = [&solid[..], &sides].concat();
                 let side = end.perp().abs() * half;
                 let area = Rect::new(middle - side, middle + side + end * half);
                 add(area, &solid, None, &|pos| {
