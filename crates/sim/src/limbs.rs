@@ -9,10 +9,10 @@ use engine::{Entity, Join};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    AGENT_RADIUS, Body, DT, Feet, Foot, Frame, Parts, Phase, Piece, Place, Role, Tumble, World,
+    AGENT_RADIUS, Body, DT, Feet, Foot, Frame, GRAVITY, Parts, Phase, Piece, Place, Role, Tumble,
+    World,
 };
 
-const GRAVITY: f32 = 9.8;
 /// How quickly pieces on the floor stop sliding, in metres per second squared.
 const FRICTION: f32 = 9.0;
 /// How far from where it belongs a limb may be before it is put there without a step.
@@ -465,7 +465,7 @@ impl World {
         }
     }
 
-    /// Takes a part off, with everything attached to it.
+    /// Takes a part off, with everything attached to it. Nothing is left of it in the abyss.
     pub fn sever(&mut self, person: Entity, part: usize, push: Vec2) -> Option<Entity> {
         if part == 0 || !self.entities.parts[person].has(part) {
             return None;
@@ -483,6 +483,9 @@ impl World {
         let mut off = Parts(vec![None; parts.0.len()]);
         for i in anatomy.branch(part) {
             off.0[i] = parts.0[i].take();
+        }
+        if entities.bodies[person].is_lost() {
+            return None;
         }
         // The same way as it is now, so that it doesn't jump.
         let yaw = Quat::from_rotation_z(entities.bodies[person].facing);
@@ -571,10 +574,14 @@ impl World {
         true
     }
 
-    /// Lets go of whatever someone is carrying.
+    /// Lets go of whatever someone is carrying. In the abyss it is gone.
     pub fn drop_carried(&mut self, person: Entity) {
         let Some(crew) = self.entities.crews.get_mut(person) else { return };
         let Some(piece) = crew.carrying.take() else { return };
+        if self.entities.bodies[person].is_lost() {
+            self.entities.despawn(piece);
+            return;
+        }
         let from = self.entities.places[person];
         let Body { facing, vel, .. } = self.entities.bodies[person];
         let ahead = Vec2::from_angle(facing);

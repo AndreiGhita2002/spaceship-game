@@ -5,7 +5,7 @@ use engine::Entity;
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    BodyPlan, DT, Foot, NavPoint, PartPlan, Parts, Phase, Piece, Posture, Role, World,
+    BodyPlan, DT, Foot, GRAVITY, NavPoint, PartPlan, Parts, Phase, Piece, Posture, Role, World,
     geom::ray_capsule,
 };
 
@@ -15,7 +15,6 @@ const DEEPEST: f32 = 0.6;
 const FALL_TIME: f32 = 0.22;
 /// In radians, however fast it goes.
 const MOST_LEAN: f32 = 0.25;
-const GRAVITY: f32 = 9.8;
 /// Shots that miss by less than this still hit, in metres.
 const EASY_HITS: f32 = 0.04;
 

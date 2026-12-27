@@ -429,6 +429,23 @@ fn the_abyss_kills_and_the_dead_can_start_again() {
 }
 
 #[test]
+fn what_falls_into_the_abyss_does_not_come_back() {
+    let (mut world, me, _) = outside();
+    let arm = world.entities.anatomies[me].part("left arm").unwrap();
+    let carried = world.sever(me, arm, Vec2::ZERO).unwrap();
+    world.entities.places.remove(carried);
+    world.entities.crews[me].carrying = Some(carried);
+    world.entities.places[me].pos = vec2(9.0, 0.0);
+    run(&mut world, 60, walk(1.0, 0.0));
+    assert!(!world.in_control(me));
+    let leg = world.entities.anatomies[me].part("left leg").unwrap();
+    world.sever(me, leg, Vec2::ZERO);
+    run(&mut world, 5 * TICK_RATE, PlayerInput::default());
+    assert!(!world.alive(me));
+    assert_eq!(world.entities.pieces.iter().count(), 0, "nothing lies on the platform");
+}
+
+#[test]
 fn people_on_the_platform_do_not_fall_into_ships_or_huts() {
     let (mut world, me, on) = outside();
     // Right against the hull.

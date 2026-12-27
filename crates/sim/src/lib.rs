@@ -47,3 +47,5 @@ pub use world::*;
 pub const TICK_RATE: u32 = 60;
 /// Seconds per simulation step.
 pub const DT: f32 = 1.0 / TICK_RATE as f32;
+/// In metres per second squared.
+pub const GRAVITY: f32 = 9.8;

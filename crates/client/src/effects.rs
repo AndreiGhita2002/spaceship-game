@@ -3,14 +3,13 @@
 use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3, vec3};
-use sim::{Bullet, Entity, Item, Place, Rng};
+use sim::{Bullet, Entity, GRAVITY, Item, Place, Rng};
 
 use crate::{
     held::{Held, MEET, Muzzle},
     scene::{Instance, Layer, instance, tumbling},
 };
 
-const GRAVITY: f32 = 9.8;
 /// Without a gun to be seen, bullets appear this far from where they start.
 const BARREL: f32 = 0.75;
 /// How much of the way of a bullet is seen at once, in metres.
