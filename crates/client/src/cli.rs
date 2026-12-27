@@ -41,6 +41,7 @@ Starting point:
   --biome NAME        towers, concrete or space
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
+  --scale PERCENT     render the scene with fewer pixels, 25 to 100
   --vision WHERE      around: see in every direction; cone: only in a cone; outside: only in a
                       cone when not on a ship
   --style NAME        standard, clean, pixels, salvage, ink, nostromo or spice: effects over
@@ -109,6 +110,7 @@ struct Options {
     camera: Option<f32>,
     look: Option<Vec2>,
     light: Option<f32>,
+    scale: Option<f32>,
     biome: Biome,
     unseen: Unseen,
     vision: Vision,
@@ -155,6 +157,9 @@ pub fn run() {
     }
     if let Some(light) = options.light {
         settings.background_light = light;
+    }
+    if let Some(scale) = options.scale {
+        settings.render_scale = scale;
     }
     if options.script.is_none()
         && options.screenshot.is_none()
@@ -254,6 +259,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         camera: None,
         look: None,
         light: None,
+        scale: None,
         biome: Biome::default(),
         unseen: Unseen::default(),
         vision: Vision::default(),
@@ -353,6 +359,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                     return Err("--light must be from 0 to 100".into());
                 }
                 options.light = Some(light);
+            }
+            "--scale" => {
+                let scale = number(&value()?)?;
+                if !(25.0..=100.0).contains(&scale) {
+                    return Err("--scale must be from 25 to 100".into());
+                }
+                options.scale = Some(scale);
             }
             "--run" => options.script = Some(parse_script(&value()?)?),
             "--screenshot" => options.screenshot = Some(value()?.into()),

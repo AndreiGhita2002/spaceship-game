@@ -103,12 +103,15 @@ impl Scene {
         display: &Display,
         floor_z: f32,
     ) {
-        let mut canvas = Canvas { out: &mut self.cubes, z: floor_z + SURFACE };
+        let first = self.screens.len();
+        let mut canvas = Canvas { out: &mut self.screens, z: floor_z + SURFACE };
         match display.kind {
             DisplayKind::Telemetry => telemetry(&mut canvas, world, ship, display),
             DisplayKind::ShipMap => ship_map(&mut canvas, world, ship, display),
             DisplayKind::EnvironmentMap => environment_map(&mut canvas, world, ship, display),
         }
+        // They can be drawn without a depth buffer.
+        self.screens[first..].sort_by(|a, b| a.pos.z.total_cmp(&b.pos.z));
     }
 
     /// Names the station on the floor, on the side away from the bow.

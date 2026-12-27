@@ -53,6 +53,8 @@ pub struct Picture {
     /// 0 where it is safe, 1 where it is not.
     pub danger: f32,
     /// 0..1
+    /// 0..1, see `Look::grid`.
+    pub render_scale: f32,
     pub background_light: f32,
     /// What the player stands on, but at height 0. Everything is drawn relative to it.
     pub base: Frame,
@@ -611,6 +613,7 @@ impl Game {
             cos_half_view: settings.vision.cos_half(danger),
             look: settings.look.shown(),
             danger,
+            render_scale: settings.render_scale / 100.0,
             background_light: settings.background_light / 100.0,
             scene,
         }

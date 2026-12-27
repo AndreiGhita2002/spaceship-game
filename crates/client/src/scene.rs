@@ -43,6 +43,8 @@ pub enum Layer {
     /// Only drawn where the player can't see: what they hear from there. Flat and round, whatever
     /// the shape of the instance, and `wear` makes it a ring. See `heard_shape`.
     Heard = 12,
+    /// Like `Ship`, but `Scene::screens` can be put on it later, see `post.wgsl`.
+    Screen = 13,
 }
 
 /// What a surface is made of. The shader draws them: values match `materials.wgsl`.
@@ -178,6 +180,8 @@ pub struct Scene {
     /// Drawn after everything solid, because creatures fade at the edge of vision.
     pub cubes: Vec<Instance>,
     pub cylinders: Vec<Instance>,
+    /// What is on the displays, lowest first. Drawn as sharp as the screen is, even if the scene isn't.
+    pub screens: Vec<Instance>,
     pub spheres: Vec<Instance>,
     /// On the megastructure.
     pub lamps: Vec<Light>,
@@ -271,8 +275,14 @@ impl Scene {
         }
     }
 
-    fn instances(&mut self) -> [&mut Vec<Instance>; 4] {
-        [&mut self.solid_cubes, &mut self.cubes, &mut self.cylinders, &mut self.spheres]
+    fn instances(&mut self) -> [&mut Vec<Instance>; 5] {
+        [
+            &mut self.solid_cubes,
+            &mut self.cubes,
+            &mut self.cylinders,
+            &mut self.screens,
+            &mut self.spheres,
+        ]
     }
 
     /// In the ship's own frame.
@@ -388,6 +398,8 @@ impl Scene {
             }
         }
         for display in &deck.displays {
+            // Only those on this deck have contents.
+            let layer = if index == viewer.deck { Layer::Screen } else { layer };
             self.solid_cubes
                 .push(Instance { layer: layer as u8 as f32, ..displays::background(display, z) });
             if index == viewer.deck {

@@ -235,6 +235,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `globals.output` is the size of the scene and not of the screen. Besides its colour, the scene writes `about`: how visible each
   pixel is, which way it faces and how far away it is, which dithering and outlines use. Strong colours are dithered and tinted
   less, so people, displays and warnings stay clear. Patterns move along with the floor.
+- The scene can have fewer pixels than the screen (`Look::grid`): large pixels are always whole, and the render scale setting
+  (`--scale 50`) is scaled up smoothly in `post.wgsl`, for slow computers. What is on displays (`Scene::screens`) must stay
+  readable, so then it is drawn apart, as sharp as the screen, and `post.wgsl` puts it on wherever `Layer::Screen` is not covered.
+  Look at both when changing effects.
 - `Game::danger` goes from 0 to 1 when the player leaves a ship, over `DANGER_TIME`. Effects are weaker where it is safe
   (`Look::aboard`), and there is no fringe or contrast at all. Only ships are safe for now; other safe places belong in `danger` in `game.rs`.
 - `Material` (`scene.rs`, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a

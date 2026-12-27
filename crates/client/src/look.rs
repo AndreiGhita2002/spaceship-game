@@ -355,6 +355,43 @@ impl Look {
         }
         ((self.pixels * height as f32 / 800.0).round() as u32).max(1)
     }
+
+    /// How to fill a screen with a scene that has at most `scale` (0..1) as many pixels each way.
+    /// Pixelated scenes always have whole pixels, so there the scale can only make them larger.
+    pub fn grid(&self, screen: [u32; 2], scale: f32) -> Grid {
+        let scale = scale.clamp(0.1, 1.0);
+        let block = self.block(screen[1]);
+        if block == 1 {
+            let scene = screen.map(|side| ((side as f32 * scale).round() as u32).max(1));
+            return Grid { block, scene, cells: screen };
+        }
+        let block = block.max((1.0 / scale).round() as u32);
+        let scene = screen.map(|side| side.div_ceil(block));
+        Grid { block, scene, cells: scene }
+    }
+}
+
+/// See `Look::grid`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    /// Side of the pixels that the player sees, in those of the screen.
+    pub block: u32,
+    /// Size of the scene.
+    pub scene: [u32; 2],
+    /// How many blocks cover the screen. More than the scene has if that is scaled up smoothly.
+    pub cells: [u32; 2],
+}
+
+impl Grid {
+    /// Is the scene as sharp as the screen?
+    pub fn is_sharp(&self) -> bool {
+        self.block == 1 && self.scene == self.cells
+    }
+
+    /// Size of everything that is as sharp as the screen. The last blocks can stick out of it.
+    pub fn covered(&self) -> [u32; 2] {
+        self.cells.map(|side| side * self.block)
+    }
 }
 
 impl Palette {
@@ -410,6 +447,25 @@ mod tests {
         for style in Style::ALL {
             for (name, value, range) in Look::new(*style).numbers() {
                 assert!(range.contains(value), "{name} of {style:?} is {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn scenes_fill_the_screen_at_any_scale() {
+        let screen = [1283, 801];
+        let clear = Look::new(Style::Clean);
+        assert!(clear.grid(screen, 1.0).is_sharp());
+        assert_eq!(clear.grid(screen, 1.0).scene, screen);
+        let half = clear.grid(screen, 0.5);
+        assert_eq!((half.block, half.scene, half.cells), (1, [642, 401], screen));
+        let large = Look { pixels: 3.0, ..clear };
+        assert_eq!(large.grid(screen, 1.0), large.grid(screen, 0.5), "already smaller");
+        assert_eq!(large.grid(screen, 0.25).block, 4);
+        for look in [clear, large] {
+            for scale in [0.25, 0.6, 1.0] {
+                let covered = look.grid(screen, scale).covered();
+                assert!(covered[0] >= screen[0] && covered[1] >= screen[1]);
             }
         }
     }

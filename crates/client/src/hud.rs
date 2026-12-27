@@ -33,6 +33,8 @@ pub struct Settings {
     pub camera_angle: f32,
     /// Percent. Light outside the ship that doesn't come from lamps.
     pub background_light: f32,
+    /// Percent of the pixels of the screen, each way. The HUD and screens in the game stay sharp.
+    pub render_scale: f32,
     /// For looking at the different biomes.
     pub biome: Biome,
     pub unseen: Unseen,
@@ -60,6 +62,7 @@ impl Default for Settings {
             hidden: false,
             camera_angle: 50.0,
             background_light: 10.0,
+            render_scale: 100.0,
             biome: Biome::default(),
             unseen: Unseen::default(),
             vision: Vision::default(),
@@ -168,6 +171,12 @@ fn settings_window(
             ui.add(
                 egui::Slider::new(&mut settings.background_light, 0.0..=100.0)
                     .integer()
+                    .suffix("%"),
+            );
+            ui.label("Render scale").on_hover_text("Lower is faster, but less sharp");
+            ui.add(
+                egui::Slider::new(&mut settings.render_scale, 25.0..=100.0)
+                    .step_by(5.0)
                     .suffix("%"),
             );
             ui.label("Volume");

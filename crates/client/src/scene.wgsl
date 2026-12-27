@@ -509,7 +509,7 @@ fn fs_scene(in: VsOut) -> Pixel {
         if alpha < 0.02 {
             discard;
         }
-    } else if in.layer == SHIP || in.layer == OTHER_DECK {
+    } else if in.layer == SHIP || in.layer == SCREEN || in.layer == OTHER_DECK {
         // Remembered without its lighting, which may have changed.
         // Wear is fainter too, so that the walls stay easy to make out.
         let plain = mix(in.color.rgb, surface.color, 0.55);
@@ -521,5 +521,17 @@ fn fs_scene(in: VsOut) -> Pixel {
         }
         color = mix(remembered, color, visible);
     }
-    return Pixel(vec4<f32>(encode(color), alpha), about(visible, normalize(in.normal), distance(in.world, camera)));
+    var facts = about(visible, normalize(in.normal), distance(in.world, camera));
+    if in.layer == SCREEN {
+        // No direction gets this far, so post.wgsl knows where nothing covers the display.
+        facts.y = 1.0;
+    }
+    return Pixel(vec4<f32>(encode(color), alpha), facts);
+}
+
+// What is on the displays, for post.wgsl to put on them. Multiplied by alpha already.
+@fragment
+fn fs_screens(in: VsOut) -> @location(0) vec4<f32> {
+    let alpha = thing_visibility(in.world);
+    return vec4<f32>(encode(in.color.rgb) * alpha, alpha);
 }

@@ -11,7 +11,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     game::Picture,
     hud::Unseen,
-    look::{Dither, Pattern},
+    look::{Dither, Grid, Pattern},
     mesh::{self, Vertex},
     noise,
     scene::{self, Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
@@ -147,12 +147,13 @@ struct Post {
     middle: Vec4,
     bright: Vec4,
     unseen: Vec4,
+    grid: Vec4,
 }
 
 /// Everything that depends on the size of the scene, which has fewer pixels than the screen if they
 /// are meant to be large.
 struct Targets {
-    size: [u32; 2],
+    grid: Grid,
     color: wgpu::TextureView,
     /// Where things are and if they are seen, for the effects.
     facts: wgpu::TextureView,
@@ -167,12 +168,15 @@ struct Targets {
     dust: wgpu::TextureView,
     dust_input: wgpu::BindGroup,
     dust_output: wgpu::BindGroup,
+    /// What is on the displays, before and after smoothing the edges. Only if the scene is less sharp
+    /// than the screen.
+    screens: Option<[wgpu::TextureView; 2]>,
 }
 
 impl Targets {
     fn new(
         device: &wgpu::Device,
-        size: [u32; 2],
+        grid: Grid,
         dust: &DustResources,
         post_layout: &wgpu::BindGroupLayout,
         post: &wgpu::Buffer,
@@ -190,6 +194,7 @@ impl Targets {
             });
             texture.create_view(&Default::default())
         };
+        let size = grid.scene;
         let shrink = size[1].div_ceil(DUST_HEIGHT);
         let small = size.map(|side| side.div_ceil(shrink));
         let unused = wgpu::TextureUsages::empty();
@@ -199,6 +204,13 @@ impl Targets {
         let texture = wgpu::BindingResource::TextureView;
         let flat_color = make(SCENE_FORMAT, size, 1, read);
         let flat_facts = make(SCENE_FORMAT, size, 1, read);
+        let screens = (!grid.is_sharp()).then(|| {
+            let make = |samples, usage| make(SCENE_FORMAT, grid.covered(), samples, usage);
+            [make(SAMPLES, unused), make(1, read)]
+        });
+        // Textures start out empty.
+        let nothing = make(SCENE_FORMAT, [1, 1], 1, read);
+        let flat_screens = screens.as_ref().map_or(&nothing, |[_, flat]| flat);
         let post_input = bind(
             device,
             post_layout,
@@ -206,10 +218,12 @@ impl Targets {
                 post.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&flat_color),
                 wgpu::BindingResource::TextureView(&flat_facts),
+                wgpu::BindingResource::TextureView(flat_screens),
             ],
         );
         Self {
-            size,
+            grid,
+            screens,
             color: make(SCENE_FORMAT, size, SAMPLES, unused),
             facts: make(SCENE_FORMAT, size, SAMPLES, unused),
             post_input,
@@ -444,6 +458,7 @@ pub struct Renderer {
     dust_pipeline: wgpu::RenderPipeline,
     background_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    screens_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
     post_layout: wgpu::BindGroupLayout,
     post: wgpu::Buffer,
@@ -455,6 +470,7 @@ pub struct Renderer {
     solid_cubes: DynamicBuffer,
     cubes: DynamicBuffer,
     cylinders: DynamicBuffer,
+    screens: DynamicBuffer,
     spheres: DynamicBuffer,
     egui: egui_wgpu::Renderer,
 }
@@ -573,6 +589,20 @@ impl Renderer {
         }
         .create(&device);
 
+        let screens_pipeline = Pipeline {
+            label: "screens",
+            layouts: &[Some(&globals_layout)],
+            shader: &scene_shader,
+            vertex: "vs_scene",
+            fragment: "fs_screens",
+            meshes: true,
+            depth: false,
+            formats: &[SCENE_FORMAT],
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            samples: SAMPLES,
+        }
+        .create(&device);
+
         let post = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
             size: size_of::<Post>() as u64,
@@ -581,7 +611,7 @@ impl Renderer {
         });
         let flat = texture_binding(wgpu::TextureViewDimension::D2, false);
         let post_layout =
-            bind_layout(&device, wgpu::ShaderStages::FRAGMENT, &[uniforms, flat, flat]);
+            bind_layout(&device, wgpu::ShaderStages::FRAGMENT, &[uniforms, flat, flat, flat]);
         let post_pipeline = Pipeline {
             label: "post",
             layouts: &[Some(&post_layout)],
@@ -597,13 +627,20 @@ impl Renderer {
         .create(&device);
 
         Self {
-            targets: Targets::new(&device, size, &dust, &post_layout, &post),
+            targets: Targets::new(
+                &device,
+                Grid { block: 1, scene: size, cells: size },
+                &dust,
+                &post_layout,
+                &post,
+            ),
             cube: Mesh::new(&device, mesh::cube()),
             cylinder: Mesh::new(&device, mesh::cylinder()),
             sphere: Mesh::new(&device, mesh::sphere()),
             solid_cubes: DynamicBuffer::new(&device),
             cubes: DynamicBuffer::new(&device),
             cylinders: DynamicBuffer::new(&device),
+            screens: DynamicBuffer::new(&device),
             spheres: DynamicBuffer::new(&device),
             egui: egui_wgpu::Renderer::new(&device, format, Default::default()),
             device,
@@ -618,6 +655,7 @@ impl Renderer {
             dust_pipeline,
             background_pipeline,
             scene_pipeline,
+            screens_pipeline,
             post_pipeline,
             post_layout,
             post,
@@ -658,13 +696,12 @@ impl Renderer {
     }
 
     fn draw(&mut self, view: &wgpu::TextureView, frame: &Picture, ui: &UiFrame) {
-        let block = frame.look.block(self.size[1]);
-        let size = self.size.map(|side| side.div_ceil(block));
-        if size != self.targets.size {
+        let grid = frame.look.grid(self.size, frame.render_scale);
+        if grid != self.targets.grid {
             self.targets =
-                Targets::new(&self.device, size, &self.dust, &self.post_layout, &self.post);
+                Targets::new(&self.device, grid, &self.dust, &self.post_layout, &self.post);
         }
-        self.upload(frame, block);
+        self.upload(frame);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let targets = &self.targets;
         {
@@ -697,9 +734,19 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.scene_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
+            if targets.screens.is_none() {
+                draw_mesh(&mut pass, &self.cube, &self.screens);
+            }
             draw_mesh(&mut pass, &self.cube, &self.cubes);
             draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
             draw_mesh(&mut pass, &self.sphere, &self.spheres);
+        }
+        if let Some([screens, flat]) = &targets.screens {
+            let color = attachment(screens, Some(flat), wgpu::Color::TRANSPARENT);
+            let mut pass = begin(&mut encoder, "screens", &[Some(color)], None);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_pipeline(&self.screens_pipeline);
+            draw_mesh(&mut pass, &self.cube, &self.screens);
         }
         {
             let color = attachment(view, None, wgpu::Color::BLACK);
@@ -737,17 +784,16 @@ impl Renderer {
         self.egui.render(&mut pass.forget_lifetime(), &ui.primitives, &screen);
     }
 
-    /// Each pixel of the scene covers `block` by `block` of the screen.
-    fn upload(&mut self, frame: &Picture, block: u32) {
-        let size = self.targets.size.map(|side| side as f32);
+    fn upload(&mut self, frame: &Picture) {
+        let size = self.targets.grid.scene.map(|side| side as f32);
         // The last pixels can stick out of the screen. Everything must still be where the HUD and
         // the mouse think it is.
-        let fit = self.size().to_array();
-        let [x, y] = [0, 1].map(|i| fit[i] / (size[i] * block as f32));
+        let covered = self.targets.grid.covered();
+        let [x, y] = [0, 1].map(|i| self.size[i] as f32 / covered[i] as f32);
         let view_proj = Mat4::from_translation(Vec3::new(x - 1.0, 1.0 - y, 0.0))
             * Mat4::from_scale(Vec3::new(x, y, 1.0))
             * frame.camera.view_proj;
-        self.upload_post(frame, block, view_proj);
+        self.upload_post(frame, view_proj);
         let globals = Globals {
             view_proj,
             inverse_view_proj: view_proj.inverse(),
@@ -827,17 +873,19 @@ impl Renderer {
         self.solid_cubes.write(device, queue, &frame.scene.solid_cubes);
         self.cubes.write(device, queue, &frame.scene.cubes);
         self.cylinders.write(device, queue, &frame.scene.cylinders);
+        self.screens.write(device, queue, &frame.scene.screens);
         self.spheres.write(device, queue, &frame.scene.spheres);
     }
 
     /// The style, by how dangerous it is here.
-    fn upload_post(&self, frame: &Picture, block: u32, view_proj: Mat4) {
+    fn upload_post(&self, frame: &Picture, view_proj: Mat4) {
         let look = &frame.look;
         let strength = look.strength(frame.danger);
-        let size = self.targets.size.map(|side| side as f32);
+        let Grid { block, scene, cells } = self.targets.grid;
+        let [size, cells] = [scene, cells].map(|size| size.map(|side| side as f32));
         // Where the middle of what the player stands on is on the screen, at the height of their eyes.
         let middle = view_proj.project_point3(Vec3::new(0.0, 0.0, frame.eye.z));
-        let anchor = vec2((middle.x + 1.0) * size[0], (1.0 - middle.y) * size[1]) * 0.5;
+        let anchor = vec2((middle.x + 1.0) * cells[0], (1.0 - middle.y) * cells[1]) * 0.5;
         // Patterns repeat, and large numbers would make them imprecise.
         let anchor = anchor.round().rem_euclid(Vec2::splat(1000.0));
         let colors = look.palette.colors(frame.biome);
@@ -870,6 +918,7 @@ impl Renderer {
             middle: colors.middle.extend(0.0),
             bright: colors.bright.extend(0.0),
             unseen: colors.unseen.extend(0.0),
+            grid: vec4(cells[0], cells[1], 0.0, 0.0),
         };
         self.queue.write_buffer(&self.post, 0, bytemuck::bytes_of(&post));
     }

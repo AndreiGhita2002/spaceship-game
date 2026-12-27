@@ -17,12 +17,16 @@ struct Post {
     middle: vec4<f32>,
     bright: vec4<f32>,
     unseen: vec4<f32>,
+    // xy: how many blocks cover the screen. More than the scene has if that is scaled up smoothly
+    grid: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> post: Post;
 @group(0) @binding(1) var scene: texture_2d<f32>;
 // x: how visible it is to the player, y: which way it faces, z: how far away it is. See `about`
 @group(0) @binding(2) var facts: texture_2d<f32>;
+// What is on the displays, always as sharp as the screen. Empty if the scene is too, and has them itself.
+@group(0) @binding(3) var screens: texture_2d<f32>;
 
 @vertex
 fn vs_post(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -39,7 +43,58 @@ fn color_at(at: vec2<f32>) -> vec3<f32> {
 }
 
 fn facts_at(at: vec2<f32>) -> vec3<f32> {
-    return textureLoad(facts, inside(at), 0).rgb;
+    let here = textureLoad(facts, inside(at), 0).rgb;
+    // Displays are as flat as the floor.
+    return vec3<f32>(here.x, select(here.y, 0.86, here.y > 0.998), here.z);
+}
+
+fn is_scaled() -> bool {
+    return any(post.scene.xy != post.grid.xy);
+}
+
+// How to mix the four pixels around a place in the scene.
+struct Between {
+    corner: vec2<f32>,
+    part: vec2<f32>,
+}
+
+fn between(at: vec2<f32>) -> Between {
+    return Between(floor(at), at - floor(at));
+}
+
+// Smooth, if the scene is scaled up.
+fn smooth_color(at: vec2<f32>) -> vec3<f32> {
+    if !is_scaled() {
+        return color_at(at);
+    }
+    let b = between(at);
+    let x = vec2<f32>(1.0, 0.0);
+    let above = mix(color_at(b.corner), color_at(b.corner + x), b.part.x);
+    let below = mix(color_at(b.corner + x.yx), color_at(b.corner + 1.0), b.part.x);
+    return mix(above, below, b.part.y);
+}
+
+// 0..1: is there a display here, with nothing in front of it?
+fn uncovered(at: vec2<f32>) -> f32 {
+    let b = between(at);
+    let x = vec2<f32>(1.0, 0.0);
+    let above = mix(textureLoad(facts, inside(b.corner), 0).y, textureLoad(facts, inside(b.corner + x), 0).y, b.part.x);
+    let below = mix(textureLoad(facts, inside(b.corner + x.yx), 0).y, textureLoad(facts, inside(b.corner + 1.0), 0).y, b.part.x);
+    return smoothstep(0.9, 0.99, mix(above, below, b.part.y));
+}
+
+// What is on a display at this pixel of the screen.
+fn screen_at(clip: vec2<f32>, at: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(screens));
+    let pixel = vec2<i32>(clip);
+    if any(pixel < vec2<i32>(0)) || any(pixel >= size) {
+        return vec4<f32>(0.0);
+    }
+    let here = textureLoad(screens, pixel, 0);
+    if here.a == 0.0 {
+        return here;
+    }
+    return here * uncovered(at);
 }
 
 fn brightness(color: vec3<f32>) -> f32 {
@@ -77,7 +132,9 @@ fn glow(at: vec2<f32>) -> vec3<f32> {
         let radius = (1.5 + 3.5 * f32(ring * ring)) * scale;
         for (var i = 0; i < 8; i++) {
             let angle = (f32(i) + f32(ring) * 0.33) * 0.7854;
-            let color = color_at(at + vec2<f32>(cos(angle), sin(angle)) * radius);
+            let there = at + vec2<f32>(cos(angle), sin(angle)) * radius;
+            let screen = screen_at((there + 0.5) / post.scene.xy * post.grid.xy * post.scene.z, there);
+            let color = color_at(there) * (1.0 - screen.a) + screen.rgb;
             let most = max(color.r, max(color.g, color.b));
             sum += color * smoothstep(0.45, 0.95, most) / f32(ring + 1);
         }
@@ -107,18 +164,23 @@ fn decode(color: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_post(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     let block = post.scene.z;
-    let at = floor(clip.xy / block);
+    // In blocks, for patterns, and then in pixels of the scene.
+    let cell = floor(clip.xy / block);
+    let place = (cell + 0.5) * (post.scene.xy / post.grid.xy) - 0.5;
+    let at = floor(place + 0.5);
     let here = facts_at(at);
     let visible = here.x;
-    let from_center = at / post.scene.xy * 2.0 - 1.0;
+    let from_center = cell / post.grid.xy * 2.0 - 1.0;
     let corner = dot(from_center, from_center) * 0.5;
 
-    var color = color_at(at);
+    var color = smooth_color(place);
     if post.second.z > 0.0 {
         let shift = from_center * corner * post.second.z * post.scene.y * 0.008;
-        color.r = color_at(at + shift).r;
-        color.b = color_at(at - shift).b;
+        color.r = smooth_color(place + shift).r;
+        color.b = smooth_color(place - shift).b;
     }
+    let screen = screen_at(clip.xy, place);
+    color = color * (1.0 - screen.a) + screen.rgb;
     if post.first.w > 0.0 {
         color += glow(at) * post.first.w * 1.6;
     }
@@ -146,15 +208,16 @@ fn fs_post(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     if post.second.x > 0.0 {
         // 24 frames per second, like film.
         let frame = floor(post.anchor.z * 24.0) % 64.0;
-        color += (random(vec3<f32>(at, frame)) - 0.5) * post.second.x * 0.16;
+        color += (random(vec3<f32>(cell, frame)) - 0.5) * post.second.x * 0.16;
     }
 
-    let dither = mix(post.dither.y, post.dither.x * (1.0 - 0.8 * strong), visible);
+    // Displays have to stay readable.
+    let dither = mix(post.dither.y, post.dither.x * (1.0 - 0.8 * strong), visible) * (1.0 - screen.a);
     if dither > 0.0 {
         // By brightness, so that colours stay the same.
         let light = clamp(brightness(color), 0.0, 1.0);
         let steps = post.dither.w - 1.0;
-        let shade = floor(light * steps + threshold(at - post.anchor.xy)) / steps;
+        let shade = floor(light * steps + threshold(cell - post.anchor.xy)) / steps;
         color = mix(color, color * shade / max(light, 0.004), dither);
     }
     if post.second.y > 0.0 {
