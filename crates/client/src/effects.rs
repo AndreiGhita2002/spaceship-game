@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3, vec3};
-use sim::{Bullet, Entity, Item, Place, Rng, World};
+use sim::{Bullet, Entity, Item, Place, Rng};
 
 use crate::{
     held::{Held, MEET, Muzzle},
@@ -189,11 +189,15 @@ impl Effects {
         })
     }
 
-    /// Everything on one thing, at the level of the player.
-    pub fn draw(&self, view: &World, on: Entity, me: Place) -> Vec<Instance> {
+    /// Everything on one thing that is at a place that `shows`.
+    pub fn draw(&self, on: Entity, shows: impl Fn(Place, Vec3) -> bool) -> Vec<Instance> {
         let here = |effect: &&Effect| {
-            let deck = effect.deck;
-            effect.on == on && view.same_level(me, Place { on, deck, pos: effect.at.truncate() })
+            let place = |at: Vec3| Place { on, deck: effect.deck, pos: at.truncate() };
+            let end = match effect.kind {
+                Kind::Trail { to, .. } => to,
+                _ => effect.at,
+            };
+            effect.on == on && [effect.at, end].into_iter().any(|at| shows(place(at), at))
         };
         let mut boxes = Vec::new();
         for effect in self.all.iter().filter(here) {

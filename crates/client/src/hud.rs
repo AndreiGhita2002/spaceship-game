@@ -46,6 +46,8 @@ pub struct Settings {
     pub toggle_part: Option<usize>,
     /// The same, but throws the player this way, as an angle from where they look.
     pub knock: Option<f32>,
+    /// Get a new body in the next tick.
+    pub respawn: bool,
     /// 0..100
     pub volume: f32,
     /// Start over in the next frame. Only when playing alone.
@@ -66,6 +68,7 @@ impl Default for Settings {
             show_nav: false,
             toggle_part: None,
             knock: None,
+            respawn: false,
             volume: 60.0,
             restart: false,
         }
@@ -156,6 +159,9 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                 },
             );
             ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
+            if ui.button("Respawn").on_hover_text("Start again with a new body").clicked() {
+                settings.respawn = true;
+            }
             if game.is_alone() && ui.button("Restart").clicked() {
                 settings.restart = true;
             }

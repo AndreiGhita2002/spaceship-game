@@ -1,7 +1,7 @@
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{AGENT_RADIUS, NavMesh, NavPolygon, Rect};
+use crate::{AGENT_RADIUS, Ledge, NavMesh, NavPolygon, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockKind {
@@ -148,6 +148,8 @@ pub struct Layout {
 pub const DECK_HEIGHT: f32 = 2.5;
 
 const WALL_THICKNESS: f32 = 0.3;
+/// Between stairs and the edge of the floor above them.
+const EDGE: f32 = 0.01;
 /// How far an open hatch reaches out of the hull.
 const RAMP_LENGTH: f32 = 2.0;
 
@@ -204,7 +206,7 @@ impl Layout {
     /// The floor of this layout. Nothing else should care which shapes it was made from: a curved
     /// ship would make its polygons in another way.
     pub fn nav_mesh(&self) -> NavMesh {
-        let mut polygons = Vec::new();
+        let (mut polygons, mut ledges) = (Vec::new(), Vec::new());
         let mut gates = 0_u8..;
         for (index, deck) in self.decks.iter().enumerate() {
             let solid: Vec<Rect> = deck.blocks.iter().map(|b| b.rect.grow(AGENT_RADIUS)).collect();
@@ -219,6 +221,13 @@ impl Layout {
                     }
                 }));
             };
+            let mut ledge = |area: Rect, solid: &[Rect], outside| {
+                ledges.extend(free_space(area, solid).into_iter().map(|Rect { min, max }| {
+                    let corners = [min, vec2(max.x, min.y), max, vec2(min.x, max.y)];
+                    let corners = corners.map(|c| c.extend(Self::deck_z(index))).to_vec();
+                    Ledge { area: NavPolygon { deck: index, gate: None, corners }, outside }
+                }));
+            };
             // Stairs belong to the upper deck down to halfway, and to the lower one from there.
             let on_deck = |s: &&Stairs| s.upper_deck == index || s.upper_deck + 1 == index;
             let mut not_flat = solid.clone();
@@ -227,23 +236,22 @@ impl Layout {
                 let end = if above { -stairs.down } else { stairs.down };
                 let middle = stairs.rect.center();
                 let half = stairs.rect.size() * 0.5;
-                // Bodies don't fit through the sides of the stairs, and from below also not through
-                // the high end. From above there is nothing in the way, so people can stand right at
-                // the edge of the hole.
+                // From below, bodies don't fit through the sides of the stairs, and also not through
+                // the high end. From above there is nothing in the way, so people can fall in.
                 let edge = |towards: Vec2| {
                     let along = towards.perp().abs() * half;
                     let at = middle + towards * half;
                     Rect::new(at - along, at + along).grow(AGENT_RADIUS)
                 };
                 let across = end.perp();
-                let sides = [edge(across), edge(-across)];
                 not_flat.push(stairs.rect);
-                if !above {
-                    not_flat.extend(sides);
-                    not_flat.push(edge(-end));
+                if above {
+                    ledge(stairs.rect, &solid, false);
+                } else {
+                    not_flat.extend([edge(across), edge(-across), edge(-end)]);
                 }
-                let solid = [&solid[..], &sides].concat();
-                let side = end.perp().abs() * half;
+                // A bit narrower than the hole: nobody at its edge should be on both floors.
+                let side = end.perp().abs() * (half - EDGE);
                 let area = Rect::new(middle - side, middle + side + end * half);
                 add(area, &solid, None, &|pos| {
                     Self::deck_z(stairs.upper_deck) - stairs.progress(pos) * DECK_HEIGHT
@@ -254,9 +262,12 @@ impl Layout {
                 add(hatch.passage(), &solid, gate, &|_| Self::deck_z(index));
                 not_flat.push(hatch.passage());
             }
-            add(self.hull.grow(-AGENT_RADIUS), &not_flat, None, &|_| Self::deck_z(index));
+            // Usually there are walls along the edge, but not everywhere.
+            let around = [&solid[..], &[self.hull]].concat();
+            ledge(self.hull.grow(RAMP_LENGTH + 1.0), &around, true);
+            add(self.hull, &not_flat, None, &|_| Self::deck_z(index));
         }
-        NavMesh::new(polygons)
+        NavMesh { ledges, ..NavMesh::new(polygons) }
     }
 }
 

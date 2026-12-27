@@ -36,7 +36,7 @@ pub use layout::{
     StationSpot,
 };
 pub use megastructure::{Biome, Column};
-pub use nav::{AGENT_RADIUS, Gates, NavLink, NavMesh, NavPoint, NavPolygon};
+pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;

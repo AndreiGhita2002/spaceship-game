@@ -283,6 +283,8 @@ pub enum Phase {
     /// Also sliding over the floor.
     Lying,
     Rising,
+    /// Falling into the abyss. Nobody comes back from there.
+    Lost,
 }
 
 impl Body {
@@ -291,7 +293,12 @@ impl Body {
     }
 
     pub fn in_air(&self) -> bool {
-        self.height > 0.0 || self.rise > 0.0
+        self.height > 0.0 || self.rise > 0.0 || self.is_lost()
+    }
+
+    /// Falling where there is no floor. The height then goes below 0.
+    pub fn is_lost(&self) -> bool {
+        self.tumble.is_some_and(|tumble| tumble.phase == Phase::Lost)
     }
 }
 

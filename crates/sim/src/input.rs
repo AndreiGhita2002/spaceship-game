@@ -27,6 +27,8 @@ pub struct PlayerInput {
     pub reload: bool,
     /// Picks an item, or the mode of the station being used.
     pub slot: Option<usize>,
+    /// Start again with a new body.
+    pub respawn: bool,
     /// Walk through walls. For debugging: servers ignore this from others.
     pub noclip: bool,
     /// Go to another biome. For debugging, like `noclip`.

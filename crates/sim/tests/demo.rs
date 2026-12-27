@@ -337,24 +337,110 @@ fn stairs_lead_down_and_back_up() {
 }
 
 #[test]
-fn stairs_can_only_be_entered_at_their_ends() {
+fn stairs_can_only_be_entered_at_their_ends_from_below() {
     let (mut world, me, stairs) = at_stairs();
     let center = stairs.rect.center();
-    let beyond_bottom = center + stairs.down * 3.0;
-    let beyond_top = center - stairs.down * 3.0;
-    let port = center - glam::Vec2::X * 2.0;
-    for (deck, start) in [(0, beyond_bottom), (1, beyond_top), (0, port), (1, port)] {
+    for start in [center - stairs.down * 3.0, center - glam::Vec2::X * 2.0] {
         let entity = &mut world.entities.places[me];
-        (entity.deck, entity.pos) = (deck, start);
+        (entity.deck, entity.pos) = (1, start);
         let dir = (center - start).normalize();
         run(&mut world, 120, walk(dir.x, dir.y));
         let entity = world.entities.places[me];
-        assert_eq!(entity.deck, deck);
-        // Nothing stops people from standing right at the edge.
-        let inside = stairs.rect.grow(-0.01);
-        assert!(!inside.contains(entity.pos), "got in from {start} on deck {deck}: {}", entity.pos);
-        let floor = world.floor_z(entity);
-        assert_eq!(floor, Layout::deck_z(deck), "went down from {start}");
+        assert_eq!(world.floor_z(entity), Layout::deck_z(1), "went up from {start}");
+        assert!(!stairs.rect.contains(entity.pos), "got in from {start}: {}", entity.pos);
+    }
+}
+
+/// How high someone's feet are in the world, also in the air.
+fn feet(world: &World, person: Entity) -> f32 {
+    world.floor_z(world.entities.places[person]) + world.entities.bodies[person].height
+}
+
+#[test]
+fn people_fall_into_the_stairwell_without_jumping_around() {
+    let (_, _, stairs) = at_stairs();
+    let center = stairs.rect.center();
+    let port = center - glam::Vec2::X * 2.0;
+    let near_the_top = port - stairs.down * 1.5;
+    for (start, knocked) in [(port, false), (near_the_top, false), (port, true)] {
+        let (mut world, me, _) = at_stairs();
+        world.entities.places[me].pos = start;
+        let aim = if knocked { 0.0 } else { (center - start).to_angle() };
+        let dir = glam::Vec2::from_angle(aim);
+        let push = PlayerInput { knock: Some(0.0), aim, ..Default::default() };
+        run(&mut world, 1, PlayerInput { aim, ..Default::default() });
+        run(&mut world, 1, if knocked { push } else { walk(dir.x, dir.y) });
+        let (mut fell, mut tumbled) = (false, false);
+        let place = |w: &World| w.entities.places[me].pos.extend(feet(w, me));
+        let mut last = place(&world);
+        for _ in 0..240 {
+            let input = if fell { PlayerInput::default() } else { walk(dir.x, dir.y) };
+            run(&mut world, 1, PlayerInput { aim, ..input });
+            let now = place(&world);
+            assert!(now.distance(last) < 0.2, "from {start}: jumped from {last} to {now}");
+            last = now;
+            fell |= now.z < -0.05;
+            tumbled |= world.entities.bodies[me].tumble.is_some();
+        }
+        let place = world.entities.places[me];
+        assert!(fell && stairs.rect.contains(place.pos), "from {start}: {}", place.pos);
+        assert_eq!(tumbled, start != near_the_top, "only long falls hurt: {start}");
+        assert!(world.in_control(me) && !world.entities.bodies[me].in_air());
+        let floor = world.floor_z(place);
+        // And they can walk on from there.
+        run(&mut world, 180, walk(stairs.down.x, stairs.down.y));
+        assert_eq!(world.floor_z(world.entities.places[me]), -DECK_HEIGHT, "stuck at {floor}");
+    }
+}
+
+#[test]
+fn walking_along_the_edge_is_safe() {
+    let (mut world, me, stairs) = at_stairs();
+    let edge = vec2(stairs.rect.min.x, stairs.rect.max.y - 0.5);
+    world.entities.places[me].pos = edge;
+    for _ in 0..50 {
+        run(&mut world, 1, walk(0.1, -1.0));
+        assert_eq!(feet(&world, me), 0.0);
+    }
+}
+
+#[test]
+fn the_abyss_kills_and_the_dead_can_start_again() {
+    // Off the far side of the platform, and into the gap between it and the ship.
+    for (start, dir) in [(vec2(9.0, 0.0), 1.0), (vec2(-9.0, -14.5), -1.0)] {
+        let (mut world, me, on) = outside();
+        world.entities.places[me].pos = start;
+        run(&mut world, 30, walk(dir, 0.0));
+        assert!(world.alive(me) && !world.in_control(me), "still falling from {start}");
+        assert!(feet(&world, me) < world.entities.frames[on].pos.z);
+        run(&mut world, 5 * TICK_RATE, walk(-dir, 0.0));
+        assert!(!world.alive(me));
+        let deep = feet(&world, me);
+        assert!(deep < -30.0, "stays down there: {deep}");
+        run(&mut world, 20 * TICK_RATE, walk(-dir, 0.0));
+        assert!(feet(&world, me) > -100.0, "but not forever");
+
+        run(&mut world, 1, PlayerInput { respawn: true, ..Default::default() });
+        let me = world.player(P1).unwrap();
+        assert!(world.in_control(me));
+        assert_eq!(world.entities.places[me].on, world.spawn.on);
+        assert_eq!(world.entities.bodies.iter().count(), 3, "the old body is gone");
+    }
+}
+
+#[test]
+fn people_on_the_platform_do_not_fall_into_ships_or_huts() {
+    let (mut world, me, on) = outside();
+    // Right against the hull.
+    let gap = 7.0 - 6.1;
+    world.entities.frames[on].pos.x -= gap;
+    world.entities.places[me].pos = vec2(-9.0, -2.0);
+    run(&mut world, 120, walk(-1.0, 0.0));
+    assert!(world.in_control(me));
+    for dir in [vec2(1.0, 0.0), vec2(0.0, 1.0)] {
+        world.entities.places[me].pos = vec2(5.5, 7.0) - dir * 5.0;
+        run(&mut world, 180, walk(dir.x, dir.y));
+        assert!(world.in_control(me));
     }
 }
 
@@ -716,14 +802,19 @@ fn the_hatch_leads_onto_the_platform_and_back() {
 }
 
 #[test]
-fn an_open_hatch_leads_nowhere_when_the_ship_is_away_from_the_platform() {
+fn an_open_hatch_leads_into_the_abyss_when_the_ship_is_away_from_the_platform() {
     let (mut world, me, _) = at_hatch();
     world.frame_mut().pos.x -= 20.0;
     open_hatch(&mut world);
-    run(&mut world, 120, walk(1.0, 0.0));
-    let place = world.entities.places[me];
-    assert_eq!(place.on, world.ship_id());
-    assert!(place.pos.x < 8.2, "stops at the end of the ramp");
+    run(&mut world, 50, PlayerInput::default());
+    let mut last = 0.0;
+    while world.in_control(me) && last < 9.0 {
+        last = world.entities.places[me].pos.x;
+        run(&mut world, 1, walk(1.0, 0.0));
+    }
+    assert!((7.9..8.2).contains(&last), "falls off the end of the ramp, not at {last}");
+    run(&mut world, 5 * TICK_RATE, PlayerInput::default());
+    assert!(!world.alive(me));
 }
 
 #[test]

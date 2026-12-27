@@ -99,6 +99,12 @@ impl World {
         npc
     }
 
+    /// Gives a player a new body where they started. The old one disappears.
+    pub fn respawn(&mut self, player: PlayerId) {
+        self.leave(player);
+        self.join(player);
+    }
+
     /// Another ship, with nobody aboard.
     pub fn add_ship(&mut self, layout: Layout, frame: Frame) -> Entity {
         spawn_ship(&mut self.entities, layout, frame)
@@ -478,6 +484,7 @@ impl Simulation for World {
             interact: false,
             jump: false,
             reload: false,
+            respawn: false,
             slot: None,
             biome: None,
             toggle_part: None,
@@ -494,6 +501,7 @@ impl Simulation for World {
             jump: older.jump || newer.jump,
             crouch: older.crouch || newer.crouch,
             reload: older.reload || newer.reload,
+            respawn: older.respawn || newer.respawn,
             slot: newer.slot.or(older.slot),
             toggle_part: newer.toggle_part.or(older.toggle_part),
             knock: newer.knock.or(older.knock),

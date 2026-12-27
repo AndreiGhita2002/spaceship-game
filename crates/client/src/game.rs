@@ -30,6 +30,8 @@ const HURT_TIME: f32 = 0.15;
 /// Corrections from the server that are bigger than this are not smoothed out, in metres.
 const MAX_CORRECTION: f32 = 3.0;
 
+/// Those who fall into the abyss can't be seen anymore this far down, in metres.
+const DARK: f32 = 25.0;
 /// Seconds until the picture has changed after going somewhere dangerous, or back.
 const DANGER_TIME: f32 = 1.5;
 
@@ -177,6 +179,9 @@ pub struct Game {
     danger: f32,
     /// Look here instead of at the player. Only for testing.
     pub focus: Option<Vec2>,
+    /// How far the camera is above the floor after falling, and which floor that was: what it
+    /// belongs to, and its height in the world.
+    fallen: (f32, Option<(Entity, f32)>),
     zoom: Zoom,
     shake: f32,
     light_maps: LightMaps,
@@ -224,6 +229,7 @@ impl Game {
             turning: 0.0,
             danger,
             focus: None,
+            fallen: (0.0, None),
             zoom: Zoom { target: 7.5, current: 7.5 },
             shake: 0.0,
             light_maps: LightMaps::default(),
@@ -337,6 +343,7 @@ impl Game {
         }
 
         self.follow_turn();
+        self.follow_fall();
         let change = danger(self.world(), self.me()) - self.danger;
         self.danger += change.clamp(-dt / DANGER_TIME, dt / DANGER_TIME);
         let mut view = self.interpolated();
@@ -370,6 +377,7 @@ impl Game {
             noclip: settings.debug,
             biome: (settings.biome != biome).then_some(settings.biome),
             knock: settings.knock.take(),
+            respawn: std::mem::take(&mut settings.respawn),
             toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });
         self.show(events);
@@ -504,6 +512,21 @@ impl Game {
         self.stood_on = Some((on, heading));
     }
 
+    /// Keeps the camera from jumping to another floor before the player lands there.
+    fn follow_fall(&mut self) {
+        let me = self.me();
+        let floor = self.world().floor_z(self.my_place());
+        let (mut above, before) = self.fallen;
+        if let Some((who, old)) = before
+            && who == me
+            && old - floor > 0.3
+        {
+            above += old - floor;
+        }
+        above = above.min(self.world().entities.bodies[me].height).max(0.0);
+        self.fallen = (above, Some((me, floor)));
+    }
+
     fn picture(
         &mut self,
         view: &World,
@@ -559,9 +582,9 @@ impl Game {
             let stairs = entities.structures[there.on].layout.stairs_at(there.deck, there.pos);
             let on_shared_stairs = there.on == place.on
                 && stairs.is_some_and(|s| (s.upper_deck..=s.upper_deck + 1).contains(&place.deck));
-            let below = view.floor_z(*there) < floor_z;
-            let visible = below && (settings.debug || !entities.ships.has(there.on));
-            if !view.same_level(place, *there) && !on_shared_stairs && !visible {
+            let at = there.pos.extend(entities.structures[there.on].nav.height(there.point()));
+            let below = settings.debug && view.floor_z(*there) < floor_z;
+            if !shows(view, place, *there, at) && !on_shared_stairs && !below {
                 continue;
             }
             let layer = if entity == me { Layer::Always } else { Layer::Creature };
@@ -577,7 +600,13 @@ impl Game {
             let life = entities.parts[entity].life(plan);
             let above = pose.at(plan, plan.root().tip).z.max(pose.pivot.z) + 0.5;
             let yaw = CAMERA_YAW + self.turning - frames[frame].heading;
-            let boxes = bodies::person(view, entity, &pose, look, &mut self.held);
+            let mut boxes = bodies::person(view, entity, &pose, look, &mut self.held);
+            // The abyss is dark.
+            let depth = -entities.bodies[entity].height / DARK;
+            if depth >= 1.0 {
+                continue;
+            }
+            boxes.iter_mut().for_each(|part| part.opacity *= 1.0 - depth.max(0.0));
             scene.within(frame, |scene| {
                 scene.add_boxes(boxes);
                 if life > 0.0 && life < 1.0 {
@@ -595,10 +624,11 @@ impl Game {
         }
         self.effects.follow(&self.held);
         for (i, (on, _)) in structures.iter().enumerate() {
-            let mut boxes = self.effects.draw(view, *on, place);
+            let mut boxes = self.effects.draw(*on, |there, at| shows(view, place, there, at));
             let bullets = entities.bullets.values().filter(|bullet| {
-                let there = Place { on: bullet.on, deck: bullet.deck, pos: Vec2::ZERO };
-                bullet.on == *on && view.same_level(place, there)
+                let at = bullet.at(view.tick, now);
+                let there = Place { on: bullet.on, deck: bullet.deck, pos: at.truncate() };
+                bullet.on == *on && shows(view, place, there, at)
             });
             boxes.extend(bullets.filter_map(|bullet| {
                 let muzzle = self.held.shot_from(bullet.shooter);
@@ -628,7 +658,7 @@ impl Game {
         let mut flashes = self.effects.flashes().filter_map(|(on, deck, at, strength)| {
             let there = Place { on, deck, pos: at.truncate() };
             let frame = structures.iter().find(|(other, _)| *other == on)?.1;
-            view.same_level(place, there).then_some((there, frame, at, strength))
+            shows(view, place, there, at).then_some((there, frame, at, strength))
         });
         if let Some((there, frame, at, strength)) = flashes.next() {
             // The furthest one has to make space.
@@ -730,7 +760,7 @@ impl Game {
     /// The local player's eyes, relative to `base`.
     fn eye(&self, world: &World, base: &Frame) -> Vec3 {
         let feet = world.position(world.entities.places[self.me()]);
-        base.to_local(feet) + Vec3::Z * EYE_HEIGHT
+        base.to_local(feet) + Vec3::Z * (EYE_HEIGHT + self.fallen.0)
     }
 
     fn camera(&self, focus: Vec3, screen: Vec2) -> Camera {
@@ -822,6 +852,22 @@ impl Game {
     }
 }
 
+/// Can someone at `me` see what is `at` this point, or hear it? It is relative to what `there` is on.
+/// Not if it is on another deck, but they can look down at what is outside.
+fn shows(view: &World, me: Place, there: Place, at: Vec3) -> bool {
+    if view.same_level(me, there) {
+        return true;
+    }
+    let entities = &view.entities;
+    let at = entities.frames[there.on].to_world(at);
+    let mut ships = (&entities.ships, &entities.frames, &entities.structures).join();
+    let aboard = ships.any(|(_, (_, frame, structure))| {
+        structure.layout.hull.contains(frame.to_local(at).truncate())
+    });
+    // From above.
+    !aboard && view.floor_z(there) < view.floor_z(me)
+}
+
 /// How the player at `place` looks at something with decks. `floor_z` is the height of their floor
 /// in the world.
 fn viewer(layout: &Layout, on: Entity, frame: &Frame, place: Place, floor_z: f32) -> Viewer {
@@ -840,6 +886,23 @@ mod tests {
 
     fn impact(ship: Entity) -> Vec<Event> {
         vec![Event::Impact { ship, pos: Vec2::ZERO, severity: 1.0 }]
+    }
+
+    #[test]
+    fn people_upstairs_see_what_happens_outside_but_not_below_deck() {
+        let world = World::demo(1);
+        let (ship, platform) = (world.spawn.on, world.surfaces().next().unwrap());
+        let me = Place { on: ship, deck: 0, pos: Vec2::ZERO };
+        let sees = |me: Place, on: Entity, deck: usize, pos: Vec2| {
+            shows(&world, me, Place { on, deck, pos }, pos.extend(Layout::deck_z(deck) + 1.0))
+        };
+        assert!(sees(me, platform, 0, vec2(2.0, 0.0)));
+        assert!(!sees(me, ship, 1, vec2(2.0, 0.0)));
+        // Bullets shot out of the hatch belong to the ship.
+        assert!(sees(me, ship, 1, vec2(8.0, 4.3)));
+        assert!(sees(Place { deck: 1, ..me }, platform, 0, vec2(2.0, 0.0)));
+        let outside = Place { on: platform, deck: 0, pos: Vec2::ZERO };
+        assert!(!sees(outside, ship, 0, vec2(2.0, 0.0)), "not up");
     }
 
     #[test]

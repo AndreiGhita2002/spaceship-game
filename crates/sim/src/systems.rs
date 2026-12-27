@@ -36,8 +36,7 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     let controls = players(world, inputs, &speeds, &mut events);
     npcs(world);
     for (person, vel) in limbs::tumbles(world) {
-        let place = world.entities.places[person];
-        move_to(world, person, world.walk(place, vel * DT));
+        go(world, person, vel * DT);
     }
     limbs::jumps(world);
     events.extend(guns::steady(world));
@@ -78,6 +77,10 @@ fn players(
         let Some(input) = inputs.get(&player).map(|input| input.sanitised()) else { continue };
         if let Some(part) = input.toggle_part {
             toggle_part(world, person, part.into());
+        }
+        if input.respawn {
+            world.respawn(player);
+            continue;
         }
         if !world.alive(person) {
             continue;
@@ -216,7 +219,27 @@ fn walk(world: &mut World, person: Entity, input: &PlayerInput, vel: Vec2) {
         }
         move_to(world, person, to);
     } else {
-        move_to(world, person, world.walk(from, step));
+        go(world, person, step);
+    }
+}
+
+/// Moves someone along the floor, or over its edge.
+fn go(world: &mut World, person: Entity, step: Vec2) {
+    let from = world.entities.places[person];
+    let (to, fall) = world.advance(person, step);
+    let before = world.floor_z(from);
+    move_to(world, person, to);
+    world.drop_off(person, fall);
+    if to.on == from.on && fall == limbs::Fall::None {
+        // Sloping floors don't take those along who are in the air.
+        let up = world.floor_z(to) - before;
+        let body = &mut world.entities.bodies[person];
+        if body.in_air() && !body.is_lost() && up.abs() > 1e-4 {
+            body.height -= up;
+            if body.height <= 0.0 {
+                (body.height, body.rise) = (0.0, body.rise.max(0.0));
+            }
+        }
     }
 }
 

@@ -114,7 +114,13 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Sight, shots and the visuals still use the rectangles (`Block`), so curved walls need more there.
 - `Stairs` are a slope covering the same area on two decks. Height comes from the navmesh, never from
   stored state, and the deck changes at the halfway point. There are no railings:
-  the navmesh stops people from entering at the side, and those above can stand right at the edge of the hole.
+  from below nobody gets in at the side, and from above people fall in.
+- `NavMesh::ledges` are where a floor ends with nothing in the way: holes, and all around the outside. Whoever moves over one falls
+  (`World::advance`), onto the highest floor below, or into the abyss if there is none (`Phase::Lost`), which kills them. Falling more
+  than `HARD_LANDING` knocks them down. Walking along an edge is safe, and NPCs only fall when they are thrown. Severed parts
+  don't fall yet. While falling, `Place` is already on the floor below, and `Body::height` is how far it still is; the camera
+  follows that (`Game::follow_fall`).
+- `PlayerInput::respawn` gives a player a new body, dead or not. It is in the settings, and `respawn` in scripts.
 - Space is 3D (`Frame::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 
@@ -166,7 +172,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   origin. Guns snap to the path of the bullet when they shoot.
 - Randomness comes from the number of shots someone made, not from the tick, so that clients predict it correctly.
 - There is no limit yet to how often guns can be reloaded.
-- Where players can't see, but on their level, shots are drawn as a round burst and impacts as growing rings, as if heard
+- Where players can't see, but on their level or outside below them (`shows` in `game.rs`), shots are drawn as a round burst and impacts as growing rings, as if heard
   (`Layer::Heard`, which is only drawn out of sight). Everything else about them stays hidden.
 - Holes, sparks, blood and flashes are only in the client (`effects.rs`). Flashes are real lights with shadows for a moment.
 

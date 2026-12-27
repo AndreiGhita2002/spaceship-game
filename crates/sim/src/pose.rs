@@ -186,14 +186,14 @@ impl World {
         let prone = plan.prone;
         let side = if tumble.back { -1.0 } else { 1.0 };
         // Off the floor, they fly with their body a bit higher.
-        let low = prone.height + (body.height * 0.7).min(0.35);
+        let low = prone.height + (body.height * 0.7).clamp(0.0, 0.35);
         let mix = |up: f32, straight: f32| Posture {
             height: low + (stand.height - low) * up,
             pitch: prone.pitch * side * (1.0 - straight) + stand.pitch * straight,
         };
         Some(match tumble.phase {
-            Phase::Falling | Phase::Lying => {
-                let down = if tumble.phase == Phase::Falling {
+            Phase::Falling | Phase::Lost | Phase::Lying => {
+                let down = if tumble.phase != Phase::Lying {
                     between(0.0, FALL_TIME, seconds)
                 } else {
                     1.0
@@ -303,7 +303,7 @@ impl World {
             count => arms().map(|arm| pose.at(plan, arm.joint)).sum::<Vec3>() / count as f32,
         };
         pose.hold = shoulders + forward * 0.42 - Vec3::Z * 0.22;
-        pose.hold.z = pose.hold.z.max(floor + 0.2);
+        pose.hold.z = pose.hold.z.max(floor.min(ground) + 0.2);
 
         let holding = self.holding_arms(person);
         pose.ends = (0..plan.parts.len())

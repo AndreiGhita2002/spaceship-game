@@ -5,10 +5,12 @@ use std::{
     f32::consts::{PI, TAU},
 };
 
-use engine::Entity;
+use engine::{Entity, Join};
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Body, DT, Feet, Foot, Frame, Parts, Phase, Piece, Place, Role, Tumble, World};
+use crate::{
+    AGENT_RADIUS, Body, DT, Feet, Foot, Frame, Parts, Phase, Piece, Place, Role, Tumble, World,
+};
 
 const GRAVITY: f32 = 9.8;
 /// How quickly pieces on the floor stop sliding, in metres per second squared.
@@ -34,17 +36,47 @@ const DAZED: f32 = 0.2;
 const SURGE: f32 = 0.25;
 /// Of the health of a part, after putting it back on.
 const REATTACHED: f32 = 0.5;
+/// People who fall further than this don't land on their feet, in metres.
+const HARD_LANDING: f32 = 1.0;
+/// Those who move over an edge slower than this don't fall, in metres per tick. So nobody falls by
+/// walking along it.
+const CARELESS: f32 = 0.01;
+/// Falling this far into the abyss is deadly.
+const ABYSS: f32 = 30.0;
+/// And there is no need to follow the corpse any further than this.
+const FORGOTTEN: f32 = 60.0;
 /// The oldest ones disappear.
 const MAX_PIECES: usize = 40;
 
+/// What happens to someone who goes over an edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Fall {
+    None,
+    /// How far below the floor is, in metres.
+    Onto(f32),
+    Abyss,
+}
+
 /// Jumps that have started, and falling.
 pub(crate) fn jumps(world: &mut World) {
-    for body in world.entities.bodies.values_mut().filter(|body| body.in_air()) {
+    let mut dying = Vec::new();
+    for (person, body) in world.entities.bodies.iter_mut().filter(|(_, body)| body.in_air()) {
+        if body.height < -FORGOTTEN {
+            continue;
+        }
         body.rise -= GRAVITY * DT;
         body.height += body.rise * DT;
-        if body.height <= 0.0 {
+        if body.is_lost() {
+            if body.height < -ABYSS {
+                dying.push(person);
+            }
+        } else if body.height <= 0.0 {
             (body.height, body.rise) = (0.0, 0.0);
         }
+    }
+    for person in dying {
+        // The root is always vital.
+        world.entities.parts[person].0[0] = Some(0.0);
     }
 }
 
@@ -61,6 +93,7 @@ pub(crate) fn tumbles(world: &mut World) -> Vec<(Entity, Vec2)> {
         let body = &mut world.entities.bodies[person];
         let phase = |phase| Some(Tumble { phase, since: world.tick, ..tumble });
         match tumble.phase {
+            Phase::Lost => {}
             _ if !alive => body.tumble = None,
             Phase::Falling if body.in_air() => {}
             Phase::Falling => body.tumble = phase(Phase::Lying),
@@ -323,6 +356,71 @@ impl World {
         let back = push.dot(Vec2::from_angle(body.facing)) < 0.0;
         body.tumble = Some(Tumble { phase: Phase::Falling, since, back });
         (body.vel, body.rise, body.crouching) = (push, up, false);
+    }
+
+    /// Moves someone who may fall over an edge.
+    pub(crate) fn advance(&self, person: Entity, step: Vec2) -> (Place, Fall) {
+        let (body, from) = (&self.entities.bodies[person], self.entities.places[person]);
+        let goal = Place { pos: from.pos + step, ..from };
+        if body.is_lost() {
+            return (goal, Fall::None);
+        }
+        let to = self.walk(from, step);
+        if to.on == from.on
+            && to.pos.distance(goal.pos) > CARELESS
+            && let Some(below) = self.fall(to, goal)
+        {
+            return below;
+        }
+        (to, Fall::None)
+    }
+
+    /// What happens to someone at `edge` who moves on to `goal`, where there is no floor.
+    fn fall(&self, edge: Place, goal: Place) -> Option<(Place, Fall)> {
+        let (frames, structures) = (&self.entities.frames, &self.entities.structures);
+        let (frame, nav) = (&frames[edge.on], &structures[edge.on].nav);
+        let ledge = nav.ledge_at(goal.point(), nav.height(edge.point()))?;
+        // Something else may be in the way, like the hull of a ship.
+        let ahead = (goal.pos - edge.pos).normalize_or_zero();
+        let room = AGENT_RADIUS * 0.95;
+        if self.level(edge, frame).raycast(edge.pos, ahead, room, |_| true) < room {
+            return None;
+        }
+        let height = self.floor_z(edge);
+        let at = frame.to_world(goal.pos.extend(0.0)).truncate().extend(height);
+        let below = (frames, structures).join().filter_map(|(on, (frame, structure))| {
+            let (point, z) = structure.nav.floor_below(frame.to_local(at), self.gates(on))?;
+            Some((Place { on, deck: point.deck, pos: point.pos }, height - z - frame.pos.z))
+        });
+        match below.min_by(|a, b| a.1.total_cmp(&b.1)) {
+            Some((place, drop)) => Some((place, Fall::Onto(drop))),
+            None => ledge.outside.then_some((goal, Fall::Abyss)),
+        }
+    }
+
+    /// Lets go of someone who went over an edge.
+    pub(crate) fn drop_off(&mut self, person: Entity, fall: Fall) {
+        let body = &mut self.entities.bodies[person];
+        let (vel, rise, tumbles) = (body.vel, body.rise, body.tumble.is_some());
+        let Fall::Onto(drop) = fall else {
+            if fall == Fall::Abyss {
+                self.knock_down(person, vel, rise);
+                if let Some(tumble) = &mut self.entities.bodies[person].tumble {
+                    tumble.phase = Phase::Lost;
+                }
+            }
+            return;
+        };
+        body.height += drop;
+        if tumbles {
+            let tumble = Tumble { phase: Phase::Falling, since: self.tick, back: false };
+            body.tumble = body.tumble.map(|now| match now.phase {
+                Phase::Falling => now,
+                _ => Tumble { back: now.back, ..tumble },
+            });
+        } else if drop > HARD_LANDING {
+            self.knock_down(person, vel, rise);
+        }
     }
 
     /// Alive, and not flying, lying down or getting up.

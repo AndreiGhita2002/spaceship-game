@@ -59,11 +59,21 @@ impl Gates {
     }
 }
 
+/// Where the floor has ended and nothing is in the way, so people can fall.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ledge {
+    /// At the height of the floor it is beside.
+    pub area: NavPolygon,
+    /// There may be nothing below. Otherwise it is a hole above another floor.
+    pub outside: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NavMesh {
     pub polygons: Vec<NavPolygon>,
     /// For each polygon, the ways out of it.
     pub links: Vec<Vec<NavLink>>,
+    pub ledges: Vec<Ledge>,
 }
 
 impl NavPolygon {
@@ -103,7 +113,7 @@ impl NavMesh {
                 others.flat_map(|to| find_links(&polygons, from, to)).collect()
             })
             .collect();
-        Self { polygons, links }
+        Self { polygons, links, ledges: Vec::new() }
     }
 
     /// The polygon under a place, or else the closest one on that deck, and the closest point on it.
@@ -133,6 +143,27 @@ impl NavMesh {
                 && (polygon.height(pos.xy()) - pos.z).abs() <= tolerance
         })?;
         Some(NavPoint { deck: found.deck, pos: pos.xy() })
+    }
+
+    /// The ledge at this place, for someone at this height.
+    pub fn ledge_at(&self, at: NavPoint, height: f32) -> Option<&Ledge> {
+        self.ledges.iter().find(|Ledge { area, .. }| {
+            area.deck == at.deck
+                && area.contains(at.pos)
+                && (area.height(at.pos) - height).abs() <= MAX_STEP
+        })
+    }
+
+    /// The highest floor under a point, and its height.
+    pub fn floor_below(&self, pos: Vec3, gates: Gates) -> Option<(NavPoint, f32)> {
+        self.polygons
+            .iter()
+            .filter(|polygon| gates.lets_into(polygon) && polygon.contains(pos.xy()))
+            .map(|polygon| {
+                (NavPoint { deck: polygon.deck, pos: pos.xy() }, polygon.height(pos.xy()))
+            })
+            .filter(|(_, height)| *height < pos.z - MAX_STEP)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// Moves along the floor, sliding along its edges. Anyone not on the floor is first put back.
@@ -171,7 +202,12 @@ impl NavMesh {
             let link = ways().find(|link| {
                 let [a, b] = link.ends;
                 let reach = (pos - a).dot(along);
-                link.edge == edge && reach > -TOLERANCE && reach < a.distance(b) + TOLERANCE
+                // Around a corner, not back to where it came from.
+                let at_end = reach < TOLERANCE || reach > a.distance(b) - TOLERANCE;
+                link.edge == edge
+                    && reach > -TOLERANCE
+                    && reach < a.distance(b) + TOLERANCE
+                    && !(at_end && tried.contains(&link.to))
             });
             if let Some(link) = link {
                 current = link.to;
