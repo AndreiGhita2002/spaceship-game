@@ -169,7 +169,7 @@ impl Look {
                     ..clean
                 };
                 // Ready to be switched on. The tint waits for the biomes to be finished.
-                let off = ["pixels", "tint", "outline", "glow", "scanlines"];
+                let off = ["tint", "outline", "glow", "scanlines"];
                 look.off = std::array::from_fn(|i| {
                     look.numbers().get(i).is_some_and(|(name, ..)| off.contains(name))
                 });
@@ -520,7 +520,7 @@ mod tests {
         let look = Look::default().shown();
         assert_eq!((look.dither, look.palette, look.tint), (Dither::Unseen, Palette::Biome, 0.0));
         assert_eq!((look.contrast, look.outline, look.glow, look.scanlines), (0.25, 0.0, 0.0, 0.0));
-        assert_eq!((look.pixels, look.grain, look.vignette), (1.0, 0.13, 0.5));
+        assert_eq!((look.pixels, look.grain, look.vignette), (2.0, 0.13, 0.5));
     }
 
     #[test]

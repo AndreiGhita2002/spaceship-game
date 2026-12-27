@@ -15,10 +15,10 @@ const HALF_CONE: f32 = PI / 3.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Vision {
     /// In every direction. Walls still block it.
-    #[default]
     AllAround,
     Cone,
     /// In every direction aboard ships, and in a cone elsewhere.
+    #[default]
     ConeOutside,
 }
 

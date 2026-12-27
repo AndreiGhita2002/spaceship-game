@@ -234,9 +234,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   creatures disappear, and the outside depends on the `Unseen` setting: a flat colour, or dimmed like
   the ship, with moving things (`Layer::Drifting`) hidden. The colours belong to the biome (`palette`
   in `scene.rs`).
-- Players see in every direction, so that they can follow what the rest of the crew is doing, but not
+- On ships players see in every direction, so that they can follow what the rest of the crew is doing, but not
   through walls. The outside is dimmed where they can't see. The older versions are still settings
-  (`--vision cone`, `--unseen flat`). `--vision outside` is a cone only when not on a ship, which narrows while stepping off.
+  (`--vision around`, `--vision cone`, `--unseen flat`). Elsewhere they only see in a cone, which narrows while stepping off (`--vision outside`, the default).
 - Decks above the player are not drawn; they dissolve as you go down the stairs. Decks below are
   drawn dimmed and creatures on them are hidden.
 - Hiding is only visual for now. A real server should avoid sending clients things they can't see.
@@ -251,7 +251,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   outside surfaces only, then the style (`post.wgsl`), then the HUD, which has no effects. Dust is raymarched through noise made at startup (`noise.rs`), and
   stays below the flight plane so that it never hides gameplay objects. It is only visual.
 - `look.rs` has the `Style`s (`--style ink`), which are presets for the numbers of a `Look`. `Standard` is what Iulia chose for the
-  game: only what is out of sight is dithered. Keep all effects in the shader settings, also those it has switched off, like the large pixels. The tint is off
+  game: only what is out of sight is dithered. Keep all effects in the shader settings, also those it has switched off. The tint is off
   until the biomes are finished; each has its own (`Palette::of`, placeholders for now). Try others with
   `--effect grain=0.5` or in the shader settings, where each can be switched off (`Look::off`; draw only with `Look::shown`). For large pixels the scene is drawn with fewer (`Look::block`), so in scene shaders
   `globals.output` is the size of the scene and not of the screen. Besides its colour, the scene writes `about`: how visible each
