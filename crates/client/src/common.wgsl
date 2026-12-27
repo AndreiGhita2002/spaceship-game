@@ -68,6 +68,8 @@ const DRIFTING: i32 = 8;
 const WALL: i32 = 9;
 const SAMPLE: i32 = 10;
 const PLATFORM: i32 = 11;
+const HEARD: i32 = 12;
+const HEARD_GLOW: i32 = 13;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;

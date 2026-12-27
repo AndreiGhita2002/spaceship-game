@@ -445,7 +445,7 @@ fn fs_scene(in: VsOut) -> Pixel {
         color *= concrete_ambient() * (1.0 + 0.5 * normal.z) + CONCRETE_SUNLIGHT * sun;
     } else if outdoors {
         color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);
-    } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW {
+    } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW && in.layer != HEARD_GLOW {
         let light = ceiling_light(in.world, normal, surface.gloss);
         color = color * (sunlight * 0.3 + light.diffuse) + surface.reflection * light.reflected + surface.glow;
     }
@@ -477,6 +477,12 @@ fn fs_scene(in: VsOut) -> Pixel {
         if alpha < 0.02 {
             discard;
         }
+    } else if in.layer == HEARD || in.layer == HEARD_GLOW {
+        visible = seen(in.world.xy);
+        // There is no light to see it by, so it has its own.
+        color = mix(max(color, in.color.rgb * 1.8), color, visible);
+        alpha = max(visible, 0.8);
+        visible = alpha;
     } else if in.layer == SHIP || in.layer == OTHER_DECK {
         // Remembered without its lighting, which may have changed.
         // Wear is fainter too, so that the walls stay easy to make out.

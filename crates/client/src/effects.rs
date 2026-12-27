@@ -194,17 +194,17 @@ impl Effects {
                     {
                         let dir = Quat::from_rotation_z(turn) * dir;
                         let to = at + dir * long * size * left.sqrt();
-                        boxes.push(line(at, to, wide * size, color, Layer::Glow));
+                        boxes.push(line(at, to, wide * size, color, Layer::HeardGlow));
                     }
                 }
                 Kind::Bit { vel, size, color, glows, .. } => {
                     let size = size * left.sqrt();
                     if glows {
                         let tail = at - vel * 0.025;
-                        boxes.push(line(tail, at, size, color, Layer::Glow));
+                        boxes.push(line(tail, at, size, color, Layer::HeardGlow));
                     } else {
                         let color = color * 0.8;
-                        boxes.push(instance(at, Vec3::splat(size), 0.0, color, Layer::Creature));
+                        boxes.push(instance(at, Vec3::splat(size), 0.0, color, Layer::Heard));
                     }
                 }
                 Kind::Stain { size, color } => {

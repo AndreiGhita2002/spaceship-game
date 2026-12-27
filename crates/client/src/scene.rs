@@ -40,6 +40,10 @@ pub enum Layer {
     Sample = 10,
     /// Like `Outside`, but for walking on: lit by lamp posts, and seen like the ship from up close.
     Platform = 11,
+    /// Like `Creature`, but loud, so players notice it even where they can't see.
+    Heard = 12,
+    /// Like `Heard`, but gives off its own light.
+    HeardGlow = 13,
 }
 
 /// What a surface is made of. The shader draws them: values match `materials.wgsl`.
