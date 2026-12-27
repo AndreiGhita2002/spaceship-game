@@ -30,6 +30,9 @@ const HURT_TIME: f32 = 0.15;
 /// Corrections from the server that are bigger than this are not smoothed out, in metres.
 const MAX_CORRECTION: f32 = 3.0;
 
+/// Seconds until the picture has changed after going somewhere dangerous, or back.
+const DANGER_TIME: f32 = 1.5;
+
 /// Everything the renderer needs for one frame.
 pub struct Picture {
     pub camera: Camera,
@@ -42,7 +45,11 @@ pub struct Picture {
     pub see_all: bool,
     pub biome: Biome,
     pub unseen: Unseen,
-    pub all_around: bool,
+    /// Cosine of half of what the player sees. See `Vision::cos_half`.
+    pub cos_half_view: f32,
+    pub look: crate::look::Look,
+    /// 0 where it is safe, 1 where it is not.
+    pub danger: f32,
     /// 0..1
     pub background_light: f32,
     /// What the player stands on, but at height 0. Everything is drawn relative to it.
@@ -56,6 +63,12 @@ pub struct Picture {
     pub time: f32,
     /// What starts to sound in this frame.
     pub noises: Vec<Noise>,
+}
+
+/// How dangerous it is where someone is, 0 or 1. For now only ships are safe.
+fn danger(world: &World, who: Entity) -> f32 {
+    let on = world.entities.places[who].on;
+    if world.entities.ships.has(on) { 0.0 } else { 1.0 }
 }
 
 /// The circle that shots go to, in pixels on the screen.
@@ -160,6 +173,8 @@ pub struct Game {
     stood_on: Option<(Entity, f32)>,
     /// How far the camera still has to turn after stepping onto something that faces elsewhere.
     turning: f32,
+    /// 0 where the player is safe, 1 elsewhere, and in between for a moment after a change.
+    danger: f32,
     /// Look here instead of at the player. Only for testing.
     pub focus: Option<Vec2>,
     zoom: Zoom,
@@ -197,7 +212,8 @@ impl Game {
 
     /// The client must have been let in.
     fn with(client: Client<World>) -> Option<Self> {
-        client.now()?.player(client.me()?)?;
+        let world = client.now()?;
+        let danger = danger(world, world.player(client.me()?)?);
         Some(Self {
             client,
             alone: None,
@@ -206,6 +222,7 @@ impl Game {
             elevation: 0.0, // set every frame
             stood_on: None,
             turning: 0.0,
+            danger,
             focus: None,
             zoom: Zoom { target: 7.5, current: 7.5 },
             shake: 0.0,
@@ -320,6 +337,8 @@ impl Game {
         }
 
         self.follow_turn();
+        let change = danger(self.world(), self.me()) - self.danger;
+        self.danger += change.clamp(-dt / DANGER_TIME, dt / DANGER_TIME);
         let mut view = self.interpolated();
         let me = self.me();
         if view.in_control(me) {
@@ -630,6 +649,8 @@ impl Game {
         let (hull, hull_place) =
             ship.map_or(nothing, |(on, frame)| (entities.structures[*on].layout.hull, *frame));
 
+        // It should ease in and out as slowly as it moves.
+        let danger = self.danger * self.danger * (3.0 - 2.0 * self.danger);
         Picture {
             camera: self.camera(eye + self.shake_offset() + self.recoil.extend(0.0), screen),
             base,
@@ -645,7 +666,9 @@ impl Game {
             see_all: settings.debug,
             biome: view.biome,
             unseen: settings.unseen,
-            all_around: settings.all_around,
+            cos_half_view: settings.vision.cos_half(danger),
+            look: settings.look,
+            danger,
             background_light: settings.background_light / 100.0,
             scene,
         }

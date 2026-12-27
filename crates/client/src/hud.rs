@@ -10,7 +10,9 @@ use crate::{
     bodies,
     game::{Crosshair, Game},
     held::Model,
+    look::{Choice, Look, Style},
     renderer::UiFrame,
+    vision::Vision,
 };
 
 /// How to draw the parts of the outside that the player can't see. The colours depend on the biome.
@@ -34,8 +36,8 @@ pub struct Settings {
     /// For looking at the different biomes.
     pub biome: Biome,
     pub unseen: Unseen,
-    /// See in every direction instead of in a cone. Walls still block it.
-    pub all_around: bool,
+    pub vision: Vision,
+    pub look: Look,
     /// See everything, walk through walls and zoom out further.
     pub debug: bool,
     /// Draw the floor that crew walk on, which is separate from the one they see.
@@ -58,7 +60,8 @@ impl Default for Settings {
             background_light: 10.0,
             biome: Biome::default(),
             unseen: Unseen::default(),
-            all_around: true,
+            vision: Vision::default(),
+            look: Look::default(),
             debug: false,
             show_nav: false,
             toggle_part: None,
@@ -143,7 +146,15 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                         ui.selectable_value(&mut settings.unseen, unseen, format!("{unseen:?}"));
                     }
                 });
-            ui.checkbox(&mut settings.all_around, "See all around");
+            egui::ComboBox::from_label("Vision").selected_text(settings.vision.name()).show_ui(
+                ui,
+                |ui| {
+                    for vision in Vision::ALL {
+                        ui.selectable_value(&mut settings.vision, vision, vision.name());
+                    }
+                },
+            );
+            style(ui, &mut settings.look);
             ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
             if game.is_alone() && ui.button("Restart").clicked() {
                 settings.restart = true;
@@ -229,6 +240,35 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             inventory(ui, crew);
         });
     }
+}
+
+fn style(ui: &mut Ui, look: &mut Look) {
+    let now = Style::ALL.iter().find(|style| Look::new(**style) == *look);
+    let name = now.map_or("Custom".into(), |style| format!("{style:?}"));
+    egui::ComboBox::from_label("Style").selected_text(name).show_ui(ui, |ui| {
+        for style in Style::ALL {
+            if ui.selectable_label(Some(style) == now, format!("{style:?}")).clicked() {
+                *look = Look::new(*style);
+            }
+        }
+    });
+    ui.collapsing("Effects", |ui| {
+        choose(ui, "dither", &mut look.dither);
+        choose(ui, "pattern", &mut look.pattern);
+        choose(ui, "palette", &mut look.palette);
+        for (name, value, range) in look.numbers() {
+            let slider = egui::Slider::new(value, range).text(name);
+            ui.add(if name == "shades" { slider.integer() } else { slider.max_decimals(2) });
+        }
+    });
+}
+
+fn choose<T: Choice>(ui: &mut Ui, name: &str, value: &mut T) {
+    egui::ComboBox::from_label(name).selected_text(format!("{value:?}")).show_ui(ui, |ui| {
+        for one in T::ALL {
+            ui.selectable_value(value, *one, format!("{one:?}"));
+        }
+    });
 }
 
 /// The circle that shots go to. It has a dark edge, to be readable on everything.

@@ -21,8 +21,10 @@ use crate::{
     gpu::request_device,
     hud::{self, Settings, Unseen},
     input::Input,
+    look::{Choice, Look, Style},
     renderer::Renderer,
     sounds::{self, Mixer, Sound},
+    vision::Vision,
 };
 
 const HELP: &str = "\
@@ -39,7 +41,11 @@ Starting point:
   --biome NAME        towers, concrete or space
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
-  --cone              see only in a cone instead of in every direction
+  --vision WHERE      around: see in every direction; cone: only in a cone; outside: only in a
+                      cone when not on a ship
+  --style NAME        clean, pixels, salvage, ink, nostromo or spice: effects over the picture
+  --effect NAME=VALUE change one of them afterwards, named as in the settings, like grain=0.5 or
+                      dither=unseen. Can be repeated
   --nav               draw the navmesh that crew walk on
   --body NAME         play as another creature: human or spider
   --tune PATH=VALUE   change a number of that body, like stances/0/stride=0.4. Can be repeated
@@ -102,7 +108,8 @@ struct Options {
     light: Option<f32>,
     biome: Biome,
     unseen: Unseen,
-    cone: bool,
+    vision: Vision,
+    style: Look,
     nav: bool,
     body: Option<BodyPlan>,
     tune: Vec<(String, f32)>,
@@ -135,7 +142,8 @@ pub fn run() {
         hidden: options.no_hud,
         biome: options.biome,
         unseen: options.unseen,
-        all_around: !options.cone,
+        vision: options.vision,
+        look: options.style,
         show_nav: options.nav,
         ..Default::default()
     };
@@ -245,7 +253,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         light: None,
         biome: Biome::default(),
         unseen: Unseen::default(),
-        cone: false,
+        vision: Vision::default(),
+        style: Look::default(),
         nav: false,
         body: None,
         tune: Vec::new(),
@@ -271,7 +280,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 let (path, to) = value.split_once('=').ok_or("--tune needs PATH=VALUE")?;
                 options.tune.push((format!("/{path}"), number(to)?));
             }
-            "--cone" => options.cone = true,
+            "--vision" => {
+                options.vision = match value()?.to_ascii_lowercase().as_str() {
+                    "around" => Vision::AllAround,
+                    "cone" => Vision::Cone,
+                    "outside" => Vision::ConeOutside,
+                    other => return Err(format!("unknown vision '{other}'")),
+                }
+            }
+            "--style" => {
+                let name = value()?;
+                let style = Style::named(&name).ok_or(format!("unknown style '{name}'"))?;
+                options.style = Look::new(style);
+            }
+            "--effect" => {
+                let value = value()?;
+                let (name, to) = value.split_once('=').ok_or("--effect needs NAME=VALUE")?;
+                options.style.set(name, to)?;
+            }
             "--nav" => options.nav = true,
             "--outside" => options.outside = true,
             "--body" => {

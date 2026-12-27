@@ -34,7 +34,7 @@ struct Globals {
     // What the player stands on, in the megastructure: the scene is drawn relative to it, but
     // heights are the same. xy: position, zw: cos and sin of its heading
     base: vec4<f32>,
-    // x: 1 if we must encode to sRGB ourselves, yz: size of the screen in pixels,
+    // x: 1 if we must encode to sRGB ourselves, yz: size of the scene in pixels,
     // w: 1 to see everything
     output: vec4<f32>,
     // x: 0..1, light outside that doesn't come from lamps

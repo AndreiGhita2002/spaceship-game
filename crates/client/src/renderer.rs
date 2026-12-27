@@ -11,6 +11,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     game::Picture,
     hud::Unseen,
+    look::{Dither, Pattern},
     mesh::{self, Vertex},
     noise,
     scene::{self, Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
@@ -21,6 +22,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 /// Distances and dust. Every browser can draw to this.
 const SMALL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Holds colours as they look on screen, whatever the screen itself wants.
+const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Dust is blurry and expensive, so it is drawn at about this height however big the screen is.
 const DUST_HEIGHT: u32 = 400;
 
@@ -131,9 +134,32 @@ impl DynamicBuffer {
     }
 }
 
-/// Everything that depends on the size of the screen.
+/// Matches `Post` in `post.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Post {
+    scene: Vec4,
+    anchor: Vec4,
+    dither: Vec4,
+    first: Vec4,
+    second: Vec4,
+    dark: Vec4,
+    middle: Vec4,
+    bright: Vec4,
+    unseen: Vec4,
+}
+
+/// Everything that depends on the size of the scene, which has fewer pixels than the screen if they
+/// are meant to be large.
 struct Targets {
+    size: [u32; 2],
     color: wgpu::TextureView,
+    /// Where things are and if they are seen, for the effects.
+    facts: wgpu::TextureView,
+    /// The two above, once they are finished.
+    flat_color: wgpu::TextureView,
+    flat_facts: wgpu::TextureView,
+    post_input: wgpu::BindGroup,
     depth: wgpu::TextureView,
     /// How far away the outside is, for the dust. Low resolution, like the next two.
     distances: wgpu::TextureView,
@@ -146,9 +172,10 @@ struct Targets {
 impl Targets {
     fn new(
         device: &wgpu::Device,
-        format: wgpu::TextureFormat,
         size: [u32; 2],
         dust: &DustResources,
+        post_layout: &wgpu::BindGroupLayout,
+        post: &wgpu::Buffer,
     ) -> Self {
         let make = |format, size: [u32; 2], sample_count, usage| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -163,15 +190,31 @@ impl Targets {
             });
             texture.create_view(&Default::default())
         };
-        let shrink = size[1].div_ceil(DUST_HEIGHT).max(2);
+        let shrink = size[1].div_ceil(DUST_HEIGHT);
         let small = size.map(|side| side.div_ceil(shrink));
         let unused = wgpu::TextureUsages::empty();
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
         let distances = make(SMALL_FORMAT, small, 1, read);
         let dust_view = make(SMALL_FORMAT, small, 1, read);
         let texture = wgpu::BindingResource::TextureView;
+        let flat_color = make(SCENE_FORMAT, size, 1, read);
+        let flat_facts = make(SCENE_FORMAT, size, 1, read);
+        let post_input = bind(
+            device,
+            post_layout,
+            [
+                post.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&flat_color),
+                wgpu::BindingResource::TextureView(&flat_facts),
+            ],
+        );
         Self {
-            color: make(format, size, SAMPLES, unused),
+            size,
+            color: make(SCENE_FORMAT, size, SAMPLES, unused),
+            facts: make(SCENE_FORMAT, size, SAMPLES, unused),
+            post_input,
+            flat_color,
+            flat_facts,
             depth: make(DEPTH_FORMAT, size, SAMPLES, unused),
             distances_depth: make(DEPTH_FORMAT, small, 1, unused),
             dust_input: bind(
@@ -304,7 +347,7 @@ struct Pipeline<'a> {
     /// Draws instanced meshes, instead of a triangle over the whole screen.
     meshes: bool,
     depth: bool,
-    format: wgpu::TextureFormat,
+    formats: &'a [wgpu::TextureFormat],
     blend: Option<wgpu::BlendState>,
     samples: u32,
 }
@@ -333,6 +376,18 @@ impl Pipeline<'_> {
             true => wgpu::CompareFunction::Less,
             false => wgpu::CompareFunction::LessEqual,
         };
+        // WebGL2 can't blend them differently.
+        let targets: Vec<_> = self
+            .formats
+            .iter()
+            .map(|format| {
+                Some(wgpu::ColorTargetState {
+                    format: *format,
+                    blend: self.blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })
+            })
+            .collect();
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),
             layout: Some(&layout),
@@ -358,11 +413,7 @@ impl Pipeline<'_> {
                 module: self.shader,
                 entry_point: Some(self.fragment),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: self.format,
-                    blend: self.blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &targets,
             }),
             multiview_mask: None,
             cache: None,
@@ -393,6 +444,9 @@ pub struct Renderer {
     dust_pipeline: wgpu::RenderPipeline,
     background_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    post_pipeline: wgpu::RenderPipeline,
+    post_layout: wgpu::BindGroupLayout,
+    post: wgpu::Buffer,
     dust: DustResources,
 
     cube: Mesh,
@@ -473,7 +527,7 @@ impl Renderer {
             fragment: "fs_distance",
             meshes: true,
             depth: true,
-            format: SMALL_FORMAT,
+            formats: &[SMALL_FORMAT],
             blend: None,
             samples: 1,
         }
@@ -486,7 +540,7 @@ impl Renderer {
             fragment: "fs_dust",
             meshes: false,
             depth: false,
-            format: SMALL_FORMAT,
+            formats: &[SMALL_FORMAT],
             blend: None,
             samples: 1,
         }
@@ -500,7 +554,7 @@ impl Renderer {
             fragment: "fs_background",
             meshes: false,
             depth: true,
-            format,
+            formats: &[SCENE_FORMAT; 2],
             blend: None,
             samples: SAMPLES,
         }
@@ -513,14 +567,37 @@ impl Renderer {
             fragment: "fs_scene",
             meshes: true,
             depth: true,
-            format,
+            formats: &[SCENE_FORMAT; 2],
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             samples: SAMPLES,
         }
         .create(&device);
 
+        let post = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post"),
+            size: size_of::<Post>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let flat = texture_binding(wgpu::TextureViewDimension::D2, false);
+        let post_layout =
+            bind_layout(&device, wgpu::ShaderStages::FRAGMENT, &[uniforms, flat, flat]);
+        let post_pipeline = Pipeline {
+            label: "post",
+            layouts: &[Some(&post_layout)],
+            shader: &shader(include_str!("post.wgsl")),
+            vertex: "vs_post",
+            fragment: "fs_post",
+            meshes: false,
+            depth: false,
+            formats: &[format],
+            blend: None,
+            samples: 1,
+        }
+        .create(&device);
+
         Self {
-            targets: Targets::new(&device, format, size, &dust),
+            targets: Targets::new(&device, size, &dust, &post_layout, &post),
             cube: Mesh::new(&device, mesh::cube()),
             cylinder: Mesh::new(&device, mesh::cylinder()),
             sphere: Mesh::new(&device, mesh::sphere()),
@@ -541,6 +618,9 @@ impl Renderer {
             dust_pipeline,
             background_pipeline,
             scene_pipeline,
+            post_pipeline,
+            post_layout,
+            post,
             dust,
         }
     }
@@ -559,7 +639,6 @@ impl Renderer {
 
     pub fn resize(&mut self, size: [u32; 2]) {
         self.size = size;
-        self.targets = Targets::new(&self.device, self.format, size, &self.dust);
     }
 
     /// `view` is `None` when there is nothing to draw on this frame.
@@ -579,13 +658,20 @@ impl Renderer {
     }
 
     fn draw(&mut self, view: &wgpu::TextureView, frame: &Picture, ui: &UiFrame) {
-        self.upload(frame);
+        let block = frame.look.block(self.size[1]);
+        let size = self.size.map(|side| side.div_ceil(block));
+        if size != self.targets.size {
+            self.targets =
+                Targets::new(&self.device, size, &self.dust, &self.post_layout, &self.post);
+        }
+        self.upload(frame, block);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let targets = &self.targets;
         {
             // Where nothing is drawn, the distance is as far as possible.
             let color = attachment(&targets.distances, None, wgpu::Color::WHITE);
-            let mut pass = begin(&mut encoder, "distance", color, Some(&targets.distances_depth));
+            let mut pass =
+                begin(&mut encoder, "distance", &[Some(color)], Some(&targets.distances_depth));
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.distance_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
@@ -593,15 +679,18 @@ impl Renderer {
         }
         {
             let color = attachment(&targets.dust, None, wgpu::Color::TRANSPARENT);
-            let mut pass = begin(&mut encoder, "dust", color, None);
+            let mut pass = begin(&mut encoder, "dust", &[Some(color)], None);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_bind_group(1, &targets.dust_input, &[]);
             pass.set_pipeline(&self.dust_pipeline);
             pass.draw(0..3, 0..1);
         }
         {
-            let color = attachment(&targets.color, Some(view), wgpu::Color::BLACK);
-            let mut pass = begin(&mut encoder, "main", color, Some(&targets.depth));
+            let black = wgpu::Color::BLACK;
+            let color = attachment(&targets.color, Some(&targets.flat_color), black);
+            let facts = attachment(&targets.facts, Some(&targets.flat_facts), black);
+            let mut pass =
+                begin(&mut encoder, "main", &[Some(color), Some(facts)], Some(&targets.depth));
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_bind_group(1, &targets.dust_output, &[]);
             pass.set_pipeline(&self.background_pipeline);
@@ -611,6 +700,13 @@ impl Renderer {
             draw_mesh(&mut pass, &self.cube, &self.cubes);
             draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
             draw_mesh(&mut pass, &self.sphere, &self.spheres);
+        }
+        {
+            let color = attachment(view, None, wgpu::Color::BLACK);
+            let mut pass = begin(&mut encoder, "post", &[Some(color)], None);
+            pass.set_bind_group(0, &targets.post_input, &[]);
+            pass.set_pipeline(&self.post_pipeline);
+            pass.draw(0..3, 0..1);
         }
         self.render_ui(&mut encoder, view, ui);
         self.queue.submit([encoder.finish()]);
@@ -641,27 +737,31 @@ impl Renderer {
         self.egui.render(&mut pass.forget_lifetime(), &ui.primitives, &screen);
     }
 
-    fn upload(&mut self, frame: &Picture) {
-        let encode_srgb = if self.format.is_srgb() { 0.0 } else { 1.0 };
+    /// Each pixel of the scene covers `block` by `block` of the screen.
+    fn upload(&mut self, frame: &Picture, block: u32) {
+        let size = self.targets.size.map(|side| side as f32);
+        // The last pixels can stick out of the screen. Everything must still be where the HUD and
+        // the mouse think it is.
+        let fit = self.size().to_array();
+        let [x, y] = [0, 1].map(|i| fit[i] / (size[i] * block as f32));
+        let view_proj = Mat4::from_translation(Vec3::new(x - 1.0, 1.0 - y, 0.0))
+            * Mat4::from_scale(Vec3::new(x, y, 1.0))
+            * frame.camera.view_proj;
+        self.upload_post(frame, block, view_proj);
         let globals = Globals {
-            view_proj: frame.camera.view_proj,
-            inverse_view_proj: frame.camera.view_proj.inverse(),
+            view_proj,
+            inverse_view_proj: view_proj.inverse(),
             camera: frame.camera.eye.extend(1.0),
             viewer: vec4(frame.eye.x, frame.eye.y, frame.facing.x, frame.facing.y),
-            params: vec4(
-                // Every direction passes the test if the cosine is below -1.
-                if frame.all_around { -2.0 } else { vision::HALF_CONE.cos() },
-                frame.time,
-                frame.eye.z,
-                VIEW_DISTANCE,
-            ),
+            params: vec4(frame.cos_half_view, frame.time, frame.eye.z, VIEW_DISTANCE),
             hull: vec4(frame.hull.min.x, frame.hull.min.y, frame.hull.max.x, frame.hull.max.y),
             hull_place: gpu_place(&frame.hull_place),
             base: gpu_place(&frame.base),
             output: vec4(
-                encode_srgb,
-                self.size[0] as f32,
-                self.size[1] as f32,
+                // `SCENE_FORMAT` doesn't do it.
+                1.0,
+                size[0],
+                size[1],
                 f32::from(u8::from(frame.see_all)),
             ),
             outside: vec4(
@@ -729,6 +829,40 @@ impl Renderer {
         self.cylinders.write(device, queue, &frame.scene.cylinders);
         self.spheres.write(device, queue, &frame.scene.spheres);
     }
+
+    /// The style, by how dangerous it is here.
+    fn upload_post(&self, frame: &Picture, block: u32, view_proj: Mat4) {
+        let look = &frame.look;
+        let strength = look.strength(frame.danger);
+        let size = self.targets.size.map(|side| side as f32);
+        // Where the middle of what the player stands on is on the screen, at the height of their eyes.
+        let middle = view_proj.project_point3(Vec3::new(0.0, 0.0, frame.eye.z));
+        let anchor = vec2((middle.x + 1.0) * size[0], (1.0 - middle.y) * size[1]) * 0.5;
+        // Patterns repeat, and large numbers would make them imprecise.
+        let anchor = anchor.round().rem_euclid(Vec2::splat(1000.0));
+        let colors = look.palette.colors();
+        let post = Post {
+            scene: vec4(size[0], size[1], block as f32, f32::from(u8::from(self.format.is_srgb()))),
+            anchor: vec4(anchor.x, anchor.y, frame.time, 0.0),
+            dither: vec4(
+                if look.dither == Dither::Everything { strength } else { 0.0 },
+                if look.dither == Dither::Off { 0.0 } else { 1.0 },
+                match look.pattern {
+                    Pattern::Grid => 0.0,
+                    Pattern::Lines => 1.0,
+                    Pattern::Noise => 2.0,
+                },
+                look.shades.round(),
+            ),
+            first: vec4(look.tint, look.contrast, look.outline, look.glow) * strength,
+            second: vec4(look.grain, look.scanlines, look.fringe, look.vignette) * strength,
+            dark: colors.dark.extend(0.0),
+            middle: colors.middle.extend(0.0),
+            bright: colors.bright.extend(0.0),
+            unseen: colors.unseen.extend(0.0),
+        };
+        self.queue.write_buffer(&self.post, 0, bytemuck::bytes_of(&post));
+    }
 }
 
 fn maps_size(count: usize) -> wgpu::Extent3d {
@@ -756,12 +890,12 @@ fn attachment<'a>(
 fn begin<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     label: &str,
-    color: wgpu::RenderPassColorAttachment,
+    colors: &[Option<wgpu::RenderPassColorAttachment>],
     depth: Option<&wgpu::TextureView>,
 ) -> wgpu::RenderPass<'a> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
-        color_attachments: &[Some(color)],
+        color_attachments: colors,
         depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
             view,
             depth_ops: Some(wgpu::Operations {

@@ -10,7 +10,41 @@ use glam::Vec2;
 use sim::{BlockKind, Entity, Join, Level, World};
 
 /// Half of the 120 degree view cone.
-pub const HALF_CONE: f32 = PI / 3.0;
+const HALF_CONE: f32 = PI / 3.0;
+/// How far to see to either side of where the player looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Vision {
+    /// In every direction. Walls still block it.
+    #[default]
+    AllAround,
+    Cone,
+    /// In every direction aboard ships, and in a cone elsewhere.
+    ConeOutside,
+}
+
+impl Vision {
+    pub const ALL: [Self; 3] = [Self::AllAround, Self::Cone, Self::ConeOutside];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AllAround => "All around",
+            Self::Cone => "Cone",
+            Self::ConeOutside => "Cone outside ships",
+        }
+    }
+
+    /// Cosine of half the angle, for the shaders. `danger` is 0 where it is safe and 1 elsewhere.
+    pub fn cos_half(self, danger: f32) -> f32 {
+        let narrow = match self {
+            Self::AllAround => 0.0,
+            Self::Cone => 1.0,
+            Self::ConeOutside => danger,
+        };
+        // The edge is soft, so it has to go below -1 to leave no gap behind the player.
+        (PI + (HALF_CONE - PI) * narrow).cos() - 0.05 * (1.0 - narrow)
+    }
+}
+
 /// Rays in the visibility map. Must match the texture width used in `common.wgsl`.
 pub const RAYS: usize = 2048;
 const FAR: f32 = 10_000.0;

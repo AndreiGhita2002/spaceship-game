@@ -11,6 +11,7 @@ mod gpu;
 mod held;
 mod hud;
 mod input;
+mod look;
 mod mesh;
 mod noise;
 mod renderer;

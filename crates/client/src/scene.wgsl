@@ -371,9 +371,26 @@ fn vs_background(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f
     return fullscreen(index);
 }
 
+struct Pixel {
+    @location(0) color: vec4<f32>,
+    // For post.wgsl
+    @location(1) about: vec4<f32>,
+}
+
+// How visible it is, which way it faces and how far away it is, to find edges with.
+fn about(visible: f32, normal: vec3<f32>, far: f32) -> vec4<f32> {
+    // Different for all sides of a box that the camera sees.
+    let side = dot(normal, vec3<f32>(0.08, 0.33, 0.36)) + 0.5;
+    // Most precise around the player.
+    let offset = far - distance(globals.camera.xyz, vec3<f32>(globals.viewer.xy, globals.params.z));
+    let depth = 0.5 + 0.5 * offset / (4.0 + abs(offset));
+    // Blended by the same rules as the colour, so w has to be 1.
+    return vec4<f32>(clamp(visible, 0.0, 1.0), side, depth, 1.0);
+}
+
 // The gaps between everything outside.
 @fragment
-fn fs_background(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
     let camera = globals.camera.xyz;
     let dir = pixel_ray(clip.xy / globals.output.yz);
     let visible = seen(camera.xy + dir.xy * ((globals.params.z - camera.z) / dir.z));
@@ -383,11 +400,11 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     } else {
         color = behind_dust(fog_color(), clip.xy, FAR);
     }
-    return vec4<f32>(encode(outside_color(color, visible)), 1.0);
+    return Pixel(vec4<f32>(encode(outside_color(color, visible)), 1.0), about(visible, vec3<f32>(0.0), FAR));
 }
 
 @fragment
-fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_scene(in: VsOut) -> Pixel {
     if in.color.a <= dither(floor(in.clip.xy)) {
         discard;
     }
@@ -409,7 +426,7 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
         surface = material_surface(material, spot, rotate(back, view), in.color.rgb, in.material.y, far);
         normal = rotate(in.turn, surface.normal);
         if in.layer == SAMPLE {
-            return vec4<f32>(encode(sample_light(surface, normal, view)), 1.0);
+            return Pixel(vec4<f32>(encode(sample_light(surface, normal, view)), 1.0), about(1.0, in.normal, far));
         }
     }
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
@@ -438,9 +455,9 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
         color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;
     }
     var alpha = 1.0;
+    var visible = 1.0;
 
     if is_outside(in.layer) {
-        var visible = 0.0;
         if in.layer == PLATFORM {
             visible = platform_visibility(in.world, in.normal);
         } else {
@@ -456,6 +473,7 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
         color = outside_color(color, visible);
     } else if in.layer == CREATURE || in.layer == GLOW {
         alpha = seen(in.world.xy);
+        visible = alpha;
         if alpha < 0.02 {
             discard;
         }
@@ -465,11 +483,11 @@ fn fs_scene(in: VsOut) -> @location(0) vec4<f32> {
         let plain = mix(in.color.rgb, surface.color, 0.55);
         let grey = dot(plain, vec3<f32>(0.3, 0.6, 0.1)) * sunlight;
         let remembered = grey * vec3<f32>(0.22, 0.26, 0.36);
-        var visible = seen(in.world.xy);
+        visible = seen(in.world.xy);
         if is_hidden_side(in.world, in.normal) || (in.layer == OTHER_DECK && globals.output.w < 0.5) {
             visible = 0.0;
         }
         color = mix(remembered, color, visible);
     }
-    return vec4<f32>(encode(color), alpha);
+    return Pixel(vec4<f32>(encode(color), alpha), about(visible, normalize(in.normal), distance(in.world, camera)));
 }
