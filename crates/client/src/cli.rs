@@ -59,12 +59,13 @@ Without opening a window (any of these):
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, E, R, C, 0-5, SPACE
+  W, A, S, D, E, R, C, 0-5, SPACE, CTRL
                           press a key. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
   aim:90                  look this way from now on: 0 is starboard, 90 is the bow
   slope:-0.5              aim this steeply, in metres up for each metre across
   part:left-leg           take off this part of the body, or put it back
+  knock:180               throw the player this way, compared to where they look
   zoom:-3                 turn the mouse wheel; negative zooms out
   wait:1                  do nothing for a second
 
@@ -77,6 +78,7 @@ enum Step {
     Aim(f32),
     Slope(f32),
     Part(String),
+    Knock(f32),
     Zoom(f32),
     Wait(f32),
 }
@@ -355,6 +357,7 @@ fn parse_step(step: &str) -> Result<Step, String> {
         "aim" => Step::Aim(required()?),
         "slope" => Step::Slope(required()?),
         "zoom" => Step::Zoom(required()?),
+        "knock" => Step::Knock(required()?),
         "wait" => Step::Wait(required()?),
         keys => {
             let keys = keys.split('+').map(key).collect::<Result<_, _>>()?;
@@ -373,6 +376,7 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "R" => KeyCode::KeyR,
         "C" => KeyCode::KeyC,
         "SPACE" => KeyCode::Space,
+        "CTRL" => KeyCode::ControlLeft,
         "0" => KeyCode::Digit0,
         "1" => KeyCode::Digit1,
         "2" => KeyCode::Digit2,
@@ -416,6 +420,10 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
             Step::Part(name) => {
                 let part = plan.part(name).ok_or(format!("there is no part called '{name}'"))?;
                 settings.toggle_part = Some(part);
+                advance(&mut input, &mut settings, 0.0)?;
+            }
+            Step::Knock(degrees) => {
+                settings.knock = Some(degrees.to_radians());
                 advance(&mut input, &mut settings, 0.0)?;
             }
             Step::Zoom(amount) => input.scroll += amount,

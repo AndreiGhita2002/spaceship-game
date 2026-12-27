@@ -8,7 +8,7 @@ use std::{
 use engine::Entity;
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Body, DT, Feet, Foot, Frame, Parts, Piece, Place, Role, World};
+use crate::{Body, DT, Feet, Foot, Frame, Parts, Phase, Piece, Place, Role, Tumble, World};
 
 const GRAVITY: f32 = 9.8;
 /// How quickly pieces on the floor stop sliding, in metres per second squared.
@@ -23,6 +23,13 @@ const STANDING: f32 = 0.2;
 const HIPS: f32 = 12.0;
 /// The middle of where crawling arms reach, ahead of the shoulders.
 const ARM_REACH: f32 = 0.03;
+/// How much of someone's speed is added to their lunge, and how fast they go up at least.
+const LUNGE_RUN_UP: f32 = 0.3;
+const LUNGE_RISE: f32 = 1.8;
+/// How quickly people stop who slide over the floor, in metres per second squared.
+const SLIDING: f32 = 16.0;
+/// Seconds that someone lies still before getting up.
+const DAZED: f32 = 0.2;
 /// How much faster pushing off makes someone at most.
 const SURGE: f32 = 0.25;
 /// Of the health of a part, after putting it back on.
@@ -39,6 +46,42 @@ pub(crate) fn jumps(world: &mut World) {
             (body.height, body.rise) = (0.0, 0.0);
         }
     }
+}
+
+/// How fast those who were knocked down move, and what they do next.
+pub(crate) fn tumbles(world: &mut World) -> Vec<(Entity, Vec2)> {
+    let mut moving = Vec::new();
+    let all: Vec<Entity> = world.entities.bodies.entities().collect();
+    for person in all {
+        let Some(tumble) = world.entities.bodies[person].tumble else { continue };
+        let seconds = world.tick.saturating_sub(tumble.since) as f32 * DT;
+        let rise_time = world.rise_time(person);
+        let (alive, plan) = (world.alive(person), &world.entities.anatomies[person]);
+        let stands = plan.stance(&world.entities.parts[person]).legs > 0;
+        let body = &mut world.entities.bodies[person];
+        let phase = |phase| Some(Tumble { phase, since: world.tick, ..tumble });
+        match tumble.phase {
+            _ if !alive => body.tumble = None,
+            Phase::Falling if body.in_air() => {}
+            Phase::Falling => body.tumble = phase(Phase::Lying),
+            Phase::Lying => {
+                let slower = (body.vel.length() - SLIDING * DT).max(0.0);
+                body.vel = body.vel.clamp_length_max(slower);
+                if slower == 0.0 && seconds >= DAZED {
+                    // Those without legs only crawl.
+                    body.tumble = phase(Phase::Rising).filter(|_| stands);
+                }
+            }
+            Phase::Rising if seconds >= rise_time || !stands => body.tumble = None,
+            Phase::Rising => {}
+        }
+        if body.tumble.is_none() {
+            body.vel = Vec2::ZERO;
+            body.hips = body.facing;
+        }
+        moving.push((person, body.vel));
+    }
+    moving
 }
 
 /// Decides which limbs take a step, and to where.
@@ -80,7 +123,7 @@ fn step(world: &World, person: Entity) -> (Feet, Option<f32>) {
     let (body, place) = (&entities.bodies[person], entities.places[person]);
     let mut feet = entities.feet[person].clone();
     let stance = plan.stance(parts);
-    let standing = parts.alive(plan) && !body.in_air();
+    let standing = parts.alive(plan) && !body.in_air() && body.tumble.is_none();
     let holding = world.holding_arms(person);
     let walks = |i: usize| {
         standing && parts.has(i) && plan.parts[i].role == stance.limbs && !holding.contains(&i)
@@ -230,9 +273,9 @@ impl World {
     pub fn jump(&mut self, person: Entity) {
         let (plan, parts) = (&self.entities.anatomies[person], &self.entities.parts[person]);
         let speed = plan.jump * plan.stance(parts).jump;
-        let alive = parts.alive(plan);
+        let control = self.in_control(person);
         let body = &mut self.entities.bodies[person];
-        if alive && !body.in_air() && speed > 0.0 {
+        if control && !body.in_air() && speed > 0.0 {
             body.rise = speed;
         }
     }
@@ -250,6 +293,47 @@ impl World {
         let speed = 1.0 + SURGE * stance.push * (cycle * groups.len() as f32 * TAU).cos();
         let on_floor = feet().filter_map(|(_, foot)| *foot).any(|foot| foot.stands(self.tick));
         (speed, if on_floor { 1.0 } else { 1.0 - stance.push })
+    }
+
+    /// Out of a jump, towards where someone looks. They land on their belly.
+    pub fn lunge(&mut self, person: Entity) {
+        let (plan, parts) = (&self.entities.anatomies[person], &self.entities.parts[person]);
+        let strength = plan.stance(parts).jump;
+        let body = &self.entities.bodies[person];
+        if !self.in_control(person) || !body.in_air() || strength <= 0.0 {
+            return;
+        }
+        let ahead = Vec2::from_angle(body.facing);
+        let running = body.vel.dot(ahead).max(0.0) * LUNGE_RUN_UP;
+        let push = ahead * (plan.lunge * strength + running);
+        self.knock_down(person, push, body.rise.max(LUNGE_RISE * strength));
+    }
+
+    /// Throws someone to the floor, for example because of a blast. They fly off with this
+    /// velocity, land on their back if it comes from ahead, and get up by themselves.
+    pub fn knock_down(&mut self, person: Entity, push: Vec2, up: f32) {
+        if !self.alive(person) {
+            return;
+        }
+        for station in self.entities.stations.values_mut() {
+            station.user.take_if(|user| *user == person);
+        }
+        let since = self.tick;
+        let body = &mut self.entities.bodies[person];
+        let back = push.dot(Vec2::from_angle(body.facing)) < 0.0;
+        body.tumble = Some(Tumble { phase: Phase::Falling, since, back });
+        (body.vel, body.rise, body.crouching) = (push, up, false);
+    }
+
+    /// Alive, and not flying, lying down or getting up.
+    pub fn in_control(&self, person: Entity) -> bool {
+        self.alive(person) && self.entities.bodies[person].tumble.is_none()
+    }
+
+    /// Seconds that someone needs to get up. More without all legs.
+    pub(crate) fn rise_time(&self, person: Entity) -> f32 {
+        let (plan, parts) = (&self.entities.anatomies[person], &self.entities.parts[person]);
+        plan.rise_time / plan.stance(parts).speed.max(0.1).sqrt()
     }
 
     pub fn alive(&self, person: Entity) -> bool {

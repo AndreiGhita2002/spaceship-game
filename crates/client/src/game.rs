@@ -295,7 +295,9 @@ impl Game {
         self.follow_turn();
         let mut view = self.interpolated();
         let me = self.me();
-        view.entities.bodies[me].facing = aim; // don't make the mouse wait for a tick
+        if view.in_control(me) {
+            view.entities.bodies[me].facing = aim; // don't make the mouse wait for a tick
+        }
         self.picture(&view, screen, settings, aim, dt)
     }
 
@@ -315,10 +317,11 @@ impl Game {
             fire: input.take_fire(),
             interact: input.take_interact(),
             jump: input.take_jump(),
-            crouch: input.crouching(),
+            crouch: input.take_crouch(),
             slot: input.take_slot(),
             noclip: settings.debug,
             biome: (settings.biome != biome).then_some(settings.biome),
+            knock: settings.knock.take(),
             toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });
         self.show(events);

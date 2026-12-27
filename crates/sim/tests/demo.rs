@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
+use std::{
+    collections::BTreeMap,
+    f32::consts::{FRAC_PI_2, PI},
+};
 
 use glam::{Vec2, Vec3, vec2};
 use sim::*;
@@ -1130,4 +1133,90 @@ fn crouching_is_lower_and_slower() {
     assert!(world.speed(me) < speed);
     run(&mut world, 1, PlayerInput::default());
     assert_eq!(world.speed(me), speed);
+}
+
+fn lunge(aim: f32) -> PlayerInput {
+    PlayerInput { aim, crouch: true, ..Default::default() }
+}
+
+#[test]
+fn crouching_in_a_jump_lunges_and_then_takes_a_while_to_get_up() {
+    let (mut world, me) = world();
+    world.entities.places[me].pos = vec2(-3.0, 6.0);
+    let start = world.entities.places[me].pos;
+    run(&mut world, 1, PlayerInput { jump: true, ..Default::default() });
+    run(&mut world, 5, PlayerInput::default());
+    run(&mut world, 1, lunge(0.0));
+    assert!(!world.in_control(me));
+
+    // No turning, walking, shooting or using things until they stand.
+    let all = PlayerInput { fire: true, interact: true, jump: true, aim: 2.0, ..walk(-1.0, 0.0) };
+    let mut ticks = 0;
+    let mut lowest = f32::MAX;
+    while !world.in_control(me) {
+        let shots = world.step(&BTreeMap::from([(P1, all)]));
+        assert!(shots.is_empty() || world.in_control(me));
+        let head = part(&world, me, "head");
+        lowest = lowest.min(
+            world
+                .pose(me, 0.0)
+                .at(&world.entities.anatomies[me], {
+                    world.entities.anatomies[me].parts[head].joint
+                })
+                .z,
+        );
+        ticks += 1;
+        assert!(ticks < 5 * TICK_RATE, "they get up in the end");
+    }
+    let moved = world.entities.places[me].pos - start;
+    assert!((2.0..5.0).contains(&moved.x) && moved.y.abs() < 0.1, "{moved}");
+    assert!(ticks > TICK_RATE, "{ticks}");
+    assert!(lowest < 0.5, "{lowest}");
+    run(&mut world, 30, walk(-1.0, 0.0));
+    assert!(world.entities.places[me].pos.x < start.x + moved.x - 1.0, "and can walk again");
+}
+
+#[test]
+fn holding_crouch_while_jumping_does_not_lunge() {
+    let (mut world, me) = world();
+    run(&mut world, 10, lunge(0.0));
+    run(&mut world, 1, PlayerInput { jump: true, ..lunge(0.0) });
+    run(&mut world, 10, lunge(0.0));
+    assert!(world.in_control(me) && world.entities.bodies[me].in_air());
+}
+
+#[test]
+fn everyone_gets_up_after_being_knocked_down() {
+    for plan in creatures::ALL.map(|plan| plan()) {
+        for angle in [0.0, 1.0, PI] {
+            for lost in 0..3 {
+                let mut world = World::demo(7);
+                let spot = Place { on: world.ship_id(), deck: 0, pos: vec2(-1.0, 7.0) };
+                let someone = world.add_body(plan.clone(), spot, 0.0);
+                let legs = (0..plan.parts.len()).filter(|i| plan.parts[*i].role == Role::Leg);
+                for leg in legs.take(lost) {
+                    world.sever(someone, leg, Vec2::ZERO);
+                }
+                run(&mut world, 10, PlayerInput::default());
+                world.knock_down(someone, Vec2::from_angle(angle) * 4.0, 2.5);
+                for _ in 0..4 * TICK_RATE {
+                    run(&mut world, 1, PlayerInput::default());
+                    for limb in
+                        world.pose(someone, 0.0).limbs(&plan, &world.entities.parts[someone])
+                    {
+                        for point in limb.points {
+                            assert!(
+                                point.z > -0.05,
+                                "{} {} {:?} under the floor: {point}",
+                                plan.name,
+                                plan.parts[limb.part].name,
+                                world.entities.bodies[someone]
+                            );
+                        }
+                    }
+                }
+                assert!(world.in_control(someone), "{} without {lost} legs", plan.name);
+            }
+        }
+    }
 }

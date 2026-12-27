@@ -130,6 +130,9 @@ pub fn human() -> BodyPlan {
         speed: 4.0,
         accel: 30.0,
         twist: 1.2,
+        prone: Posture { height: 0.13, pitch: 1.45 },
+        rise_time: 0.75,
+        lunge: 5.0,
         jump: 3.3,
     }
 }
@@ -220,6 +223,9 @@ pub fn spider() -> BodyPlan {
         speed: 2.4,
         accel: 30.0,
         twist: 0.0,
+        prone: Posture { height: 0.14, pitch: 0.0 },
+        rise_time: 0.6,
+        lunge: 4.0,
         jump: 3.0,
     }
 }

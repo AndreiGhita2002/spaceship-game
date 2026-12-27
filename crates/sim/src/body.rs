@@ -22,11 +22,16 @@ pub struct BodyPlan {
     pub dead: Posture,
     /// Metres per second.
     pub speed: f32,
-    /// How fast it leaves the floor when it jumps.
     /// How quickly it reaches that speed, and stops, in metres per second squared.
     pub accel: f32,
     /// How far the legs can turn away from where it faces, in radians.
     pub twist: f32,
+    /// How it lies when knocked down, face down. Seconds to get up from there.
+    pub prone: Posture,
+    pub rise_time: f32,
+    /// How fast it throws itself forward out of a jump, in metres per second.
+    pub lunge: f32,
+    /// How fast it leaves the floor when it jumps.
     pub jump: f32,
 }
 
@@ -258,6 +263,26 @@ pub struct Body {
     pub height: f32,
     pub rise: f32,
     pub crouching: bool,
+    /// While this lasts, they have no control.
+    pub tumble: Option<Tumble>,
+}
+
+/// Being knocked down, from flying through the air until standing again.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tumble {
+    pub phase: Phase,
+    /// The tick at which the phase started.
+    pub since: u64,
+    /// On the back instead of face down.
+    pub back: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    Falling,
+    /// Also sliding over the floor.
+    Lying,
+    Rising,
 }
 
 impl Body {

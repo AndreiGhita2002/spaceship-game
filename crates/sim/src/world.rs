@@ -452,6 +452,7 @@ impl Simulation for World {
             slot: None,
             biome: None,
             toggle_part: None,
+            knock: None,
             ..*input
         }
     }
@@ -462,8 +463,10 @@ impl Simulation for World {
             // Pressing it twice cancels out.
             interact: older.interact != newer.interact,
             jump: older.jump || newer.jump,
+            crouch: older.crouch || newer.crouch,
             slot: newer.slot.or(older.slot),
             toggle_part: newer.toggle_part.or(older.toggle_part),
+            knock: newer.knock.or(older.knock),
             biome: newer.biome.or(older.biome),
             ..*newer
         }
@@ -473,6 +476,7 @@ impl Simulation for World {
         input.noclip = false;
         input.biome = None;
         input.toggle_part = None;
+        input.knock = None;
     }
 }
 

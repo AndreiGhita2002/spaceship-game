@@ -4,6 +4,14 @@ use glam::{Vec2, vec2};
 use sim::{INVENTORY_SLOTS, SlotChange};
 use winit::keyboard::KeyCode;
 
+/// Not in browsers: together with W that closes the tab.
+pub const CTRL_CROUCHES: bool = !cfg!(target_arch = "wasm32");
+const CROUCH: &[KeyCode] = if CTRL_CROUCHES {
+    &[KeyCode::KeyC, KeyCode::ControlLeft, KeyCode::ControlRight]
+} else {
+    &[KeyCode::KeyC]
+};
+
 /// Raw input state. Presses are latched until a sim tick consumes them, so a quick tap between
 /// two ticks is never lost and never counted twice.
 #[derive(Default)]
@@ -13,6 +21,7 @@ pub struct Input {
     mouse_pressed: bool,
     interact: bool,
     jump: bool,
+    crouch: bool,
     slot: Option<SlotChange>,
     reset: bool,
     pub cursor: Vec2,
@@ -44,6 +53,7 @@ impl Input {
             KeyCode::KeyE => self.interact = true,
             KeyCode::Space => self.jump = true,
             KeyCode::KeyR => self.reset = true,
+            key if CROUCH.contains(&key) => self.crouch = true,
             KeyCode::Digit0 => self.slot = Some(SlotChange::Deselect),
             _ => {
                 if let Some(slot) = digits.iter().position(|d| *d == key) {
@@ -86,9 +96,8 @@ impl Input {
         std::mem::take(&mut self.jump)
     }
 
-    /// Not on Ctrl: together with W that closes the browser tab.
-    pub fn crouching(&self) -> bool {
-        self.held.contains(&KeyCode::KeyC)
+    pub fn take_crouch(&mut self) -> bool {
+        std::mem::take(&mut self.crouch) || CROUCH.iter().any(|key| self.held.contains(key))
     }
 
     pub fn take_slot(&mut self) -> Option<SlotChange> {
@@ -101,5 +110,20 @@ impl Input {
 
     pub fn take_scroll(&mut self) -> f32 {
         std::mem::take(&mut self.scroll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_taps_on_crouch_are_not_lost() {
+        for key in [KeyCode::KeyC, KeyCode::ControlLeft] {
+            let mut input = Input::default();
+            input.key(key, true);
+            input.key(key, false);
+            assert!(input.take_crouch() && !input.take_crouch());
+        }
     }
 }

@@ -5,11 +5,14 @@ use engine::Entity;
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    BodyPlan, DT, Foot, NavPoint, PartPlan, Parts, Piece, Posture, Role, World, geom::ray_capsule,
+    BodyPlan, DT, Foot, NavPoint, PartPlan, Parts, Phase, Piece, Posture, Role, World,
+    geom::ray_capsule,
 };
 
 /// Limits how far the knees bend to keep the feet on the floor, compared to the normal height.
 const DEEPEST: f32 = 0.6;
+/// Seconds from standing to flying flat through the air.
+const FALL_TIME: f32 = 0.22;
 /// In radians, however fast it goes.
 const MOST_LEAN: f32 = 0.25;
 const GRAVITY: f32 = 9.8;
@@ -37,6 +40,19 @@ pub struct Pose {
 pub struct Limb {
     pub part: usize,
     pub points: Vec<Vec3>,
+}
+
+/// How someone looks who was knocked down. Everything but the posture is 0..1 or an angle.
+struct Tumbling {
+    posture: Posture,
+    /// The pitch of the legs, which can still lie while the rest gets up.
+    legs: f32,
+    /// How far the arms are stretched out ahead.
+    reach: f32,
+    /// How far the feet are back under the body.
+    under: f32,
+    /// How much the hands push against the floor.
+    push: f32,
 }
 
 impl Pose {
@@ -71,8 +87,15 @@ impl Pose {
                 let joint = self.joint(plan, part);
                 let points = match part.role {
                     Role::Rigid => vec![joint, self.at(plan, part.tip)],
-                    Role::Leg => bend(part, joint, self.ends[i], self.hips * part.bend),
-                    Role::Arm => bend(part, joint, self.ends[i], self.turn * part.bend),
+                    Role::Leg => {
+                        let mut knee = self.hips * part.bend;
+                        // Face down, the floor is in the way, so they go out to the side.
+                        let down = (-knee.z).max(0.0);
+                        knee += self.hips * Vec3::Y * part.joint.y.signum() * down;
+                        knee.z += down;
+                        bend(part, joint, self.ends[i], knee, self.floor)
+                    }
+                    Role::Arm => bend(part, joint, self.ends[i], self.turn * part.bend, self.floor),
                 };
                 Limb { part: i, points }
             })
@@ -81,7 +104,7 @@ impl Pose {
 }
 
 /// Bends the bones so that they reach from `joint` to `tip`, or as far as they can (FABRIK).
-fn bend(part: &PartPlan, joint: Vec3, tip: Vec3, towards: Vec3) -> Vec<Vec3> {
+fn bend(part: &PartPlan, joint: Vec3, tip: Vec3, towards: Vec3, floor: f32) -> Vec<Vec3> {
     let count = part.bones.len();
     let length: f32 = part.bones.iter().map(|bone| bone.length).sum();
     let tip = joint + (tip - joint).clamp_length_max(length * 0.999);
@@ -91,7 +114,12 @@ fn bend(part: &PartPlan, joint: Vec3, tip: Vec3, towards: Vec3) -> Vec<Vec3> {
             joint.lerp(tip, along) + towards * length * along * (1.0 - along)
         })
         .collect();
+    // Knees and elbows stay above the floor, which can be lower where the tip is.
+    let floor = floor.min(tip.z).min(joint.z);
     for _ in 0..10 {
+        for point in &mut points[1..count] {
+            point.z = point.z.max(floor);
+        }
         points[count] = tip;
         for i in (0..count).rev() {
             points[i] = step_from(points[i + 1], points[i], part.bones[i].length);
@@ -144,6 +172,55 @@ impl World {
         Posture { height, pitch }
     }
 
+    /// How far someone who was knocked down is lying, standing up and so on.
+    fn tumbling(&self, person: Entity, now: f32) -> Option<Tumbling> {
+        let entities = &self.entities;
+        let (plan, parts) = (&entities.anatomies[person], &entities.parts[person]);
+        let body = &entities.bodies[person];
+        let tumble = body.tumble.filter(|_| parts.alive(plan))?;
+        let seconds = (self.tick.saturating_sub(tumble.since) as f32 + now).max(0.0) * DT;
+        let between = |from: f32, to: f32, time: f32| {
+            Foot::ease(((time - from) / (to - from)).clamp(0.0, 1.0))
+        };
+        let stand = plan.stance(parts).posture;
+        let prone = plan.prone;
+        let side = if tumble.back { -1.0 } else { 1.0 };
+        // Off the floor, they fly with their body a bit higher.
+        let low = prone.height + (body.height * 0.7).min(0.35);
+        let mix = |up: f32, straight: f32| Posture {
+            height: low + (stand.height - low) * up,
+            pitch: prone.pitch * side * (1.0 - straight) + stand.pitch * straight,
+        };
+        Some(match tumble.phase {
+            Phase::Falling | Phase::Lying => {
+                let down = if tumble.phase == Phase::Falling {
+                    between(0.0, FALL_TIME, seconds)
+                } else {
+                    1.0
+                };
+                Tumbling {
+                    posture: mix(1.0 - down, 1.0 - down),
+                    legs: prone.pitch * side * down,
+                    reach: if tumble.back { 0.0 } else { down },
+                    under: 0.0,
+                    push: 0.0,
+                }
+            }
+            // First the hands push the body up, then the legs go under it, then it straightens.
+            Phase::Rising => {
+                let part = seconds / self.rise_time(person);
+                let under = between(0.1, 0.5, part);
+                Tumbling {
+                    posture: mix(between(0.25, 1.0, part), between(0.05, 0.85, part)),
+                    legs: prone.pitch * side * (1.0 - under),
+                    reach: if tumble.back { 0.0 } else { 1.0 - between(0.0, 0.2, part) },
+                    under,
+                    push: between(0.0, 0.2, part) * (1.0 - between(0.5, 0.8, part)),
+                }
+            }
+        })
+    }
+
     /// `now` is how many ticks after the last one, and may be negative.
     pub fn pose(&self, person: Entity, now: f32) -> Pose {
         let entities = &self.entities;
@@ -153,7 +230,14 @@ impl World {
         let floor = nav.height(place.point());
         let alive = parts.alive(plan);
         let stance = plan.stance(parts);
-        let posture = self.posture(person);
+        let tumbling = self.tumbling(person, now);
+        let posture = tumbling.as_ref().map_or_else(|| self.posture(person), |t| t.posture);
+        // Legs hang down, unless the whole body lies down.
+        let legs = match &tumbling {
+            Some(tumbling) => tumbling.legs,
+            None if !alive => posture.pitch,
+            None => 0.0,
+        };
         let yaw = Quat::from_rotation_z(body.facing);
         let forward = yaw * Vec3::X;
 
@@ -166,10 +250,11 @@ impl World {
         }
         let sag = missing.clamp_length_max(1.0) * if alive { 0.25 } else { 0.0 };
         let sagging = Quat::from_rotation_x(-sag.y) * Quat::from_rotation_y(sag.x);
-        let lean = (body.vel * stance.lean).clamp_length_max(MOST_LEAN);
+        let lean = if tumbling.is_some() { 0.0 } else { stance.lean };
+        let lean = (body.vel * lean).clamp_length_max(MOST_LEAN);
         let lean = Quat::from_scaled_axis(Vec3::new(-lean.y, lean.x, 0.0));
         let turn = lean * yaw * sagging * Quat::from_rotation_y(posture.pitch);
-        let hips = Quat::from_rotation_z(body.hips) * sagging;
+        let hips = Quat::from_rotation_z(body.hips) * sagging * Quat::from_rotation_y(legs);
 
         let ground = floor + body.height;
         let root = plan.root().joint;
@@ -227,7 +312,10 @@ impl World {
                 if let Some(foot) = feet[i] {
                     return foot;
                 }
-                if holding.contains(&i) {
+                // Getting up takes the other hand.
+                let busy =
+                    tumbling.as_ref().is_none_or(|t| t.push == 0.0 || holding.first() == Some(&i));
+                if holding.contains(&i) && busy {
                     return pose.hold + yaw * Vec3::Y * part.tip.y.signum() * 0.05;
                 }
                 let turn = if part.role == Role::Leg { pose.hips } else { pose.turn };
@@ -242,6 +330,31 @@ impl World {
                         let ahead = (foot - pose.joint(plan, &plan.parts[leg])).dot(forward);
                         tip += forward * ahead * -0.7 + Vec3::Z * ahead.abs() * 0.25;
                     }
+                }
+                if let Some(tumbling) = &tumbling {
+                    let joint = pose.joint(plan, part);
+                    let side = yaw * Vec3::Y * (part.tip.y - part.joint.y);
+                    let along = (tip - joint).normalize_or_zero();
+                    let mut towards = |goal: Vec3, how_far: f32| tip = tip.lerp(goal, how_far);
+                    if part.role == Role::Arm {
+                        let length = part.length();
+                        towards(joint + forward * length * 0.9 + side, tumbling.reach);
+                        let hand =
+                            (joint + forward * length * 0.2 + side * 2.0).with_z(floor + 0.05);
+                        towards(hand, tumbling.push);
+                    } else if part.role == Role::Leg {
+                        let hips = Quat::from_rotation_z(body.hips);
+                        let stand = place.pos.extend(floor) + hips * part.tip;
+                        // Stretched while they lie.
+                        let lying = tumbling.legs.abs() / plan.prone.pitch.abs().max(0.1);
+                        towards(joint + along * part.length(), lying);
+                        // One after the other.
+                        let up = (tumbling.under * std::f32::consts::PI).sin();
+                        let lift = if part.group == 0 { 0.12 } else { 0.05 };
+                        towards(stand, tumbling.under);
+                        tip.z += up * lift;
+                    }
+                    return tip.with_z(tip.z.max(floor + 0.04));
                 }
                 if body.in_air() && part.role == Role::Leg {
                     tip += Vec3::Z * 0.12 - forward * 0.08;

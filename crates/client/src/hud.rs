@@ -1,8 +1,11 @@
 //! Placeholder HUD, drawn with egui.
 
+use std::f32::consts::PI;
+
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
 use sim::{Biome, Crew, Entity, FlightMode, Item, StationKind, Usable, World};
 
+use crate::input::CTRL_CROUCHES;
 use crate::{bodies, game::Game, renderer::UiFrame, scene::held_item};
 
 /// How to draw the parts of the outside that the player can't see. The colours depend on the biome.
@@ -34,6 +37,8 @@ pub struct Settings {
     pub show_nav: bool,
     /// Take off this part of the player, or put it back, in the next tick. For debugging.
     pub toggle_part: Option<usize>,
+    /// The same, but throws the player this way, as an angle from where they look.
+    pub knock: Option<f32>,
 }
 
 impl Default for Settings {
@@ -48,6 +53,7 @@ impl Default for Settings {
             debug: false,
             show_nav: false,
             toggle_part: None,
+            knock: None,
         }
     }
 }
@@ -108,6 +114,14 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                         }
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Blast from");
+                    for (name, push) in [("ahead", PI), ("behind", 0.0)] {
+                        if ui.button(name).clicked() {
+                            settings.knock = Some(push);
+                        }
+                    }
+                });
             }
             egui::ComboBox::from_label("Unseen outside")
                 .selected_text(format!("{:?}", settings.unseen))
@@ -144,7 +158,11 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                 "1: automatic\n2: manual, scans where you look\n3: off"
             }
             None => {
-                "WASD: move\nSpace: jump\nC: crouch\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+                if CTRL_CROUCHES {
+                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+                } else {
+                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1-5: item, 0: empty hands\nClick: fire\nWheel: zoom\nR: restart"
+                }
             }
         }));
     });
@@ -152,7 +170,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     let stations = &world.entities.stations;
     let carrying = world.entities.crews.get(me).is_some_and(|crew| crew.carrying.is_some());
     let prompt = match (using, world.in_reach(me)) {
-        _ if !world.alive(me) => None,
+        _ if !world.in_control(me) => None,
         (None, _) if carrying => Some(match world.patient(me) {
             Some(patient) if patient == me => "[E] Attach to yourself",
             Some(_) => "[E] Attach to them",

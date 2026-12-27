@@ -26,6 +26,8 @@ const CLUMSY_COOLDOWN: u64 = 10;
 const CLUMSY_SPREAD: f32 = 0.06;
 /// How fast parts fly off when shot.
 const SEVER_SPEED: f32 = 3.0;
+/// For debugging, like a blast close by.
+const KNOCK_SPEED: f32 = 4.0;
 /// Seconds for a hatch to open or close.
 const HATCH_TIME: f32 = 1.2;
 
@@ -37,10 +39,16 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     free_stations(world);
     let mut speeds = BTreeMap::new();
     for (person, body) in world.entities.bodies.iter_mut() {
-        speeds.insert(person, std::mem::take(&mut body.vel)); // until they move
+        if body.tumble.is_none() {
+            speeds.insert(person, std::mem::take(&mut body.vel)); // until they move
+        }
     }
     let controls = players(world, inputs, &speeds, &mut events);
     npcs(world);
+    for (person, vel) in limbs::tumbles(world) {
+        let place = world.entities.places[person];
+        move_to(world, person, world.walk(place, vel * DT));
+    }
     limbs::jumps(world);
     limbs::steps(world);
     limbs::pieces(world);
@@ -85,6 +93,13 @@ fn players(
         if let Some(biome) = input.biome {
             world.change_biome(biome);
         }
+        if let Some(angle) = input.knock.filter(|angle| angle.is_finite()) {
+            let push = Vec2::from_angle(world.entities.bodies[person].facing + angle);
+            world.knock_down(person, push * KNOCK_SPEED, 2.5);
+        }
+        if !world.in_control(person) {
+            continue;
+        }
         if input.interact {
             interact(world, person);
         }
@@ -96,9 +111,14 @@ fn players(
             world.entities.bodies[person].crouching = false;
             continue;
         }
-        world.entities.bodies[person].crouching = input.crouch;
         if input.jump {
             world.jump(person);
+        }
+        let crouched = &mut world.entities.bodies[person].crouching;
+        let before = std::mem::replace(crouched, input.crouch);
+        if input.crouch && !before && world.entities.bodies[person].in_air() {
+            world.lunge(person);
+            continue;
         }
         walk(world, person, &input, speeds.get(&person).copied().unwrap_or_default());
         events.extend(handle_items(world, person, &input));
@@ -283,7 +303,7 @@ fn shoot(world: &mut World, shooter: Entity, slope: f32, spread: f32) -> Event {
 fn npcs(world: &mut World) {
     let all: Vec<Entity> = world.entities.npcs.entities().collect();
     for entity in all {
-        if !world.alive(entity) {
+        if !world.in_control(entity) {
             continue;
         }
         let here = world.entities.places[entity];

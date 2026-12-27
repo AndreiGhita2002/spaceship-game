@@ -143,6 +143,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Pictures can't show whether movement looks right. Record it: `--no-hud --run '...' --video out.mp4` (needs ffmpeg), and try numbers without
   building with `--tune stances/0/stride=0.4`. The tests `legs_stay_close_to_the_body_and_never_jump` and
   `limbs_take_turns_at_any_speed_and_frame_rate` measure the steps.
+- `World::knock_down` throws anyone to the floor, for blasts and the like. They fly, slide, lie and get up (`Tumble`), on their belly or
+  back, and have no control until it ends (`World::in_control`). Lunging, by crouching in a jump, uses it too. `World::tumbling` in
+  `pose.rs` animates all of it for any body, from `BodyPlan::prone`. Try it with `knock:180` in a script, or in the settings in debug mode.
 - Test with `part:left-leg` in a script, or in the settings in debug mode. The same again puts it back. `--body spider` plays as
   another creature. New ones must be in `creatures::ALL`.
 

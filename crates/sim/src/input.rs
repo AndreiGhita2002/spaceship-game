@@ -35,6 +35,8 @@ pub struct PlayerInput {
     pub biome: Option<Biome>,
     /// Takes this part off the player, or puts it back. For debugging, like `noclip`.
     pub toggle_part: Option<u8>,
+    /// Throws the player this way, as an angle from where they look. For debugging.
+    pub knock: Option<f32>,
 }
 
 impl PlayerInput {

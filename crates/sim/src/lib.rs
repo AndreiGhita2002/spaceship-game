@@ -20,8 +20,8 @@ mod systems;
 mod world;
 
 pub use body::{
-    Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Piece, Posture, Role,
-    Stance,
+    Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece, Posture,
+    Role, Stance, Tumble,
 };
 pub use debris::{Debris, DebrisPart};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
