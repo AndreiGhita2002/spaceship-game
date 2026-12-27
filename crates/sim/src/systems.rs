@@ -6,8 +6,7 @@ use engine::{Entity, Join, PlayerId};
 use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, Place, RadarMode, SlotChange, StationKind, Usable,
-    World, guns,
+    DT, Debris, FlightMode, INVENTORY_SLOTS, Place, RadarMode, StationKind, Usable, World, guns,
     input::{Event, PlayerInput},
     limbs,
     ship::Hull,
@@ -175,7 +174,7 @@ fn operate(
     input: &PlayerInput,
     controls: &mut Controls,
 ) {
-    let mode = input.slot.and_then(SlotChange::number);
+    let mode = input.slot;
     match kind {
         StationKind::Helm => {
             controls.insert(ship, input.movement.clamp(Vec2::NEG_ONE, Vec2::ONE));
@@ -240,10 +239,8 @@ fn move_to(world: &mut World, person: Entity, to: Place) {
 fn handle_items(world: &mut World, person: Entity, input: &PlayerInput) -> Vec<Event> {
     let Some(crew) = world.entities.crews.get_mut(person) else { return Vec::new() };
     let before = crew.selected;
-    match input.slot {
-        Some(SlotChange::Select(slot)) if slot < INVENTORY_SLOTS => crew.selected = Some(slot),
-        Some(SlotChange::Deselect) => crew.selected = None,
-        _ => {}
+    if let Some(slot) = input.slot.filter(|slot| *slot < INVENTORY_SLOTS) {
+        crew.selected = slot;
     }
     if crew.selected != before {
         crew.shooting.reloading = None;

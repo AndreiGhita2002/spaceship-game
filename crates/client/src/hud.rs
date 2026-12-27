@@ -175,9 +175,9 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             }
             None => {
                 if CTRL_CROUCHES {
-                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1-7: item, 0: empty hands\nClick: shoot\nR: reload\nWheel: zoom"
+                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns\nClick: shoot\nR: reload\nWheel: zoom"
                 } else {
-                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1-7: item, 0: empty hands\nClick: shoot\nR: reload\nWheel: zoom"
+                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns\nClick: shoot\nR: reload\nWheel: zoom"
                 }
             }
         }));
@@ -190,6 +190,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
 
     let stations = &world.entities.stations;
     let carrying = world.entities.crews.get(me).is_some_and(|crew| crew.carrying.is_some());
+    let stuck = world.alive(me) && world.speed(me) == 0.0;
     let prompt = match (using, world.in_reach(me)) {
         _ if !world.in_control(me) => None,
         (None, _) if carrying => Some(match world.patient(me) {
@@ -209,7 +210,11 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             true => "[E] Close hatch",
             false => "[E] Open hatch",
         }),
+        (None, Some((_, Usable::Piece))) if stuck => {
+            Some("[E] Pick up\nHands full: [1] to put it away and crawl")
+        }
         (None, Some((_, Usable::Piece))) => Some("[E] Pick up"),
+        (None, None) if stuck => Some("Hands full: [1] to put it away and crawl"),
         (None, None) => None,
     };
     if let Some(prompt) = prompt {
@@ -241,8 +246,10 @@ fn draw_crosshair(ctx: &egui::Context, crosshair: Crosshair) {
     };
     painter.circle_stroke(at, radius, (3.5, Color32::from_black_alpha(130)));
     painter.circle_stroke(at, radius, (1.5, color));
-    painter.circle_filled(at, 2.2, Color32::from_black_alpha(130));
-    painter.circle_filled(at, 1.2, color);
+    // Guns can wobble away from it.
+    let cursor = egui::pos2(crosshair.cursor.x, crosshair.cursor.y) / scale;
+    painter.circle_filled(cursor, 2.2, Color32::from_black_alpha(130));
+    painter.circle_filled(cursor, 1.2, color);
     if let Some(done) = crosshair.reloading {
         let points = (0..=40).map(|i| {
             let angle = i as f32 / 40.0 * done * 2.0 * PI - PI / 2.0;
@@ -299,10 +306,10 @@ fn body(ui: &mut Ui, world: &World, me: Entity) {
 
 fn inventory(ui: &mut Ui, crew: &Crew) {
     ui.vertical_centered(|ui| {
-        let name = crew.held().map_or("", item_name);
-        ui.label(match crew.selected.zip(crew.held().and_then(Item::gun)) {
-            Some((slot, gun)) => {
-                let left = crew.shooting.loaded[slot];
+        let name = crew.held().map_or("Hands", item_name);
+        ui.label(match crew.held().and_then(Item::gun) {
+            Some(gun) => {
+                let left = crew.shooting.loaded[crew.selected];
                 let color = if left == 0 { Color32::LIGHT_RED } else { Color32::WHITE };
                 let text = format!("{name}  {left} / {}", gun.magazine);
                 RichText::new(text).size(18.0).strong().color(color)
@@ -311,7 +318,7 @@ fn inventory(ui: &mut Ui, crew: &Crew) {
         });
         ui.horizontal(|ui| {
             for (i, item) in crew.inventory.iter().enumerate() {
-                let selected = crew.selected == Some(i);
+                let selected = crew.selected == i;
                 let accent = if selected { Color32::GOLD } else { Color32::DARK_GRAY };
                 let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
                 let painter = ui.painter();
@@ -349,12 +356,8 @@ fn inventory(ui: &mut Ui, crew: &Crew) {
 
 fn item_name(item: Item) -> &'static str {
     match item {
-        Item::Wrench => "Wrench",
         Item::Pistol => "Pistol",
         Item::Rifle => "Rifle",
         Item::Shotgun => "Shotgun",
-        Item::Scanner => "Scanner",
-        Item::Medkit => "Medkit",
-        Item::Flare => "Flare",
     }
 }

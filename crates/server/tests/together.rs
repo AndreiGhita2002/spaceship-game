@@ -7,7 +7,7 @@ use std::{
 
 use engine::net::{Client, Connection, Listener, Server, Socket, Status, memory_pair};
 use glam::vec2;
-use sim::{Biome, DT, Entity, Event, PlayerInput, SlotChange, World};
+use sim::{Biome, DT, Entity, Event, PlayerInput, World};
 
 /// Starts a server that ends with the test program, and returns its address.
 fn serve() -> String {
@@ -70,10 +70,10 @@ fn two_players_on_one_ship_see_each_other_move() {
     assert!(apart < 0.01, "both agree on where: {apart}");
 
     // Items, too.
-    let gun = PlayerInput { slot: Some(SlotChange::Select(1)), ..still };
+    let gun = PlayerInput { slot: Some(1), ..still };
     a.send(gun);
     play(&mut [(&mut a, still), (&mut b, still)], 0.3);
-    assert_eq!(b.now().unwrap().entities.crews[me_a].selected, Some(1));
+    assert_eq!(b.now().unwrap().entities.crews[me_a].selected, 1);
 
     drop(a);
     play(&mut [(&mut b, still)], 0.3);
@@ -87,7 +87,7 @@ fn everyone_sees_a_leg_come_off() {
     let still = PlayerInput::default();
     // The second one starts to port of the first.
     // The rifle, which keeps shooting.
-    let ready = PlayerInput { slot: Some(SlotChange::Select(2)), ..still };
+    let ready = PlayerInput { slot: Some(2), ..still };
     a.send(ready);
     let aim = PlayerInput { aim: std::f32::consts::PI, slope: -0.45, ..still };
     play(&mut [(&mut a, aim), (&mut b, still)], 0.3);
@@ -191,7 +191,7 @@ fn everyone_is_told_once_about_every_shot() {
     let (mut a, mut b) = (join(&address), join(&address));
     let still = PlayerInput::default();
     let aim = PlayerInput { aim: std::f32::consts::FRAC_PI_2, ..still };
-    a.send(PlayerInput { slot: Some(SlotChange::Select(2)), ..aim });
+    a.send(PlayerInput { slot: Some(2), ..aim });
     play(&mut [(&mut a, aim), (&mut b, still)], 0.3);
     let (mut own, mut others) = (Vec::new(), Vec::new());
     let mut next = Instant::now();

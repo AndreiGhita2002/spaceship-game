@@ -101,32 +101,30 @@ impl PartialEq for Structure {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
-    Wrench,
     Pistol,
     Rifle,
     Shotgun,
-    Scanner,
-    Medkit,
-    Flare,
 }
 
 impl Item {
     /// How many it takes to use it well. Fewer make it harder, but never impossible.
     pub fn hands(self) -> usize {
         match self {
-            Self::Rifle | Self::Shotgun | Self::Medkit => 2,
-            Self::Pistol | Self::Wrench | Self::Scanner | Self::Flare => 1,
+            Self::Rifle | Self::Shotgun => 2,
+            Self::Pistol => 1,
         }
     }
 }
 
-pub const INVENTORY_SLOTS: usize = 7;
+pub const INVENTORY_SLOTS: usize = 4;
+/// This slot is always empty, for putting things away.
+pub const HANDS: usize = 0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crew {
     pub player: PlayerId,
     pub inventory: [Option<Item>; INVENTORY_SLOTS],
-    pub selected: Option<usize>,
+    pub selected: usize,
     /// A severed part, held in both hands instead of an item.
     pub carrying: Option<Entity>,
     pub shooting: Shooting,
@@ -134,7 +132,7 @@ pub struct Crew {
 
 impl Crew {
     pub fn held(&self) -> Option<Item> {
-        self.selected.filter(|_| self.carrying.is_none()).and_then(|slot| self.inventory[slot])
+        self.inventory[self.selected].filter(|_| self.carrying.is_none())
     }
 
     pub fn hands_needed(&self) -> usize {

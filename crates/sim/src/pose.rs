@@ -371,12 +371,16 @@ impl World {
         let Some(crew) = self.entities.crews.get(person).filter(|_| parts.alive(plan)) else {
             return Vec::new();
         };
-        let mut hands = crew.hands_needed();
-        if plan.stance(parts).limbs == Role::Arm {
-            hands = hands.min(1); // it needs the others to move
-        }
+        let hands = crew.hands_needed();
         let arms = (0..plan.parts.len()).rev().filter(|i| plan.parts[*i].role == Role::Arm);
         arms.filter(|i| parts.has(*i)).take(hands).collect()
+    }
+
+    /// Holding something, and no arm is free. Then nobody can crawl.
+    pub fn hands_full(&self, person: Entity) -> bool {
+        let holds = self.entities.crews.get(person).is_some_and(|crew| crew.hands_needed() > 0);
+        let arms = self.entities.parts[person].count(&self.entities.anatomies[person], Role::Arm);
+        holds && self.holding_arms(person).len() == arms
     }
 
     /// The bones of something that came off, where it lies or falls.

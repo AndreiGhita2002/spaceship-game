@@ -347,6 +347,9 @@ impl World {
     /// Metres per second.
     pub fn speed(&self, person: Entity) -> f32 {
         let (plan, parts) = (&self.entities.anatomies[person], &self.entities.parts[person]);
+        if plan.stance(parts).limbs == Role::Arm && self.hands_full(person) {
+            return 0.0;
+        }
         let crouch = self.entities.bodies[person].crouching && parts.count(plan, Role::Leg) > 0;
         plan.speed * plan.stance(parts).speed * if crouch { plan.crouch.speed } else { 1.0 }
     }

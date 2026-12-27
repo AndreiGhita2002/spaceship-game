@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, Door, Entities, EntitiesPatch, Feet, Frame,
-    Gates, Item, Layout, NavPoint, Npc, Parts, Place, Radar, Ship, Shooting, SlotChange, Station,
+    Gates, HANDS, Item, Layout, NavPoint, Npc, Parts, Place, Radar, Ship, Shooting, Station,
     StationKind, Structure, TICK_RATE, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
@@ -430,10 +430,10 @@ impl Simulation for World {
         place.pos.x += side;
         let place = place.at(self.entities.structures[place.on].nav.nearest(place.point()));
         let person = self.add_body(self.crew.clone(), place, std::f32::consts::FRAC_PI_2);
-        let inventory = [Wrench, Pistol, Rifle, Shotgun, Scanner, Medkit, Flare].map(Some);
+        let inventory = [None, Some(Pistol), Some(Rifle), Some(Shotgun)];
         let shooting = Shooting::full(&inventory);
         self.entities
-            .insert(person, Crew { player, inventory, selected: None, carrying: None, shooting });
+            .insert(person, Crew { player, inventory, selected: HANDS, carrying: None, shooting });
         self.players.insert(player, person);
     }
 
@@ -507,14 +507,5 @@ impl Simulation for World {
         input.biome = None;
         input.toggle_part = None;
         input.knock = None;
-    }
-}
-
-impl SlotChange {
-    pub(crate) fn number(self) -> Option<usize> {
-        match self {
-            Self::Select(slot) => Some(slot),
-            Self::Deselect => None,
-        }
     }
 }

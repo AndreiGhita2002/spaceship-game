@@ -26,13 +26,9 @@ pub struct Model {
 impl Model {
     pub fn new(item: Item) -> Self {
         let (size, color) = match item {
-            Item::Wrench => (vec3(0.45, 0.1, 0.1), vec3(0.6, 0.6, 0.65)),
             Item::Pistol => (vec3(0.34, 0.08, 0.13), vec3(0.08, 0.08, 0.1)),
             Item::Rifle => (vec3(0.85, 0.08, 0.14), vec3(0.09, 0.11, 0.08)),
             Item::Shotgun => (vec3(0.75, 0.13, 0.12), vec3(0.16, 0.09, 0.05)),
-            Item::Scanner => (vec3(0.25, 0.25, 0.1), vec3(0.1, 0.7, 0.5)),
-            Item::Medkit => (vec3(0.25, 0.35, 0.2), vec3(0.9, 0.9, 0.9)),
-            Item::Flare => (vec3(0.35, 0.08, 0.08), vec3(1.0, 0.35, 0.1)),
         };
         Self { middle: Vec3::X * size.x * 0.25, size, color }
     }
@@ -84,6 +80,8 @@ pub struct Holding {
     pub hand: Vec3,
     pub facing: f32,
     pub reloading: bool,
+    /// Up, in radians.
+    pub wobble: f32,
 }
 
 /// Guns snap to where they shoot, and jump back.
@@ -113,7 +111,8 @@ impl Held {
 
     pub fn draw(&mut self, holding: &Holding, layer: Layer) -> Instance {
         let model = Model::new(holding.item);
-        let mut turn = Quat::from_rotation_z(holding.facing);
+        let mut turn =
+            Quat::from_rotation_z(holding.facing) * Quat::from_rotation_y(-holding.wobble);
         let mut back = 0.0;
         if holding.reloading {
             turn *= Quat::from_rotation_y(0.7);
@@ -178,8 +177,15 @@ mod tests {
                 let floor = 0.0;
                 held.shoot(person, hand, from, dir, floor, 0.4);
                 let facing = ahead.truncate().to_angle();
-                let holding =
-                    Holding { person, on: Entity(0), item, hand, facing, reloading: false };
+                let holding = Holding {
+                    person,
+                    on: Entity(0),
+                    item,
+                    hand,
+                    facing,
+                    reloading: false,
+                    wobble: 0.0,
+                };
                 held.draw(&holding, Layer::Always);
                 let muzzle = held.shot_from(person).unwrap();
                 assert_eq!(held.muzzle(person), Some(muzzle));

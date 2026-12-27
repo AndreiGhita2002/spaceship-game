@@ -6,12 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Biome, Item, Sight};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SlotChange {
-    Select(usize),
-    Deselect,
-}
-
 /// Everything a player can ask for in one tick. This is what clients send. Directions are relative
 /// to the frame the player is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,7 +26,7 @@ pub struct PlayerInput {
     /// Also only when pressed.
     pub reload: bool,
     /// Picks an item, or the mode of the station being used.
-    pub slot: Option<SlotChange>,
+    pub slot: Option<usize>,
     /// Walk through walls. For debugging: servers ignore this from others.
     pub noclip: bool,
     /// Go to another biome. For debugging, like `noclip`.

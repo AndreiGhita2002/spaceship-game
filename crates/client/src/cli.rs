@@ -61,7 +61,7 @@ Without opening a window (any of these):
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, E, R, C, 0-7, SPACE, CTRL
+  W, A, S, D, E, R, C, 1-4, SPACE, CTRL
                           press a key. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
   aim:90                  look this way from now on: 0 is starboard, 90 is the bow
@@ -396,14 +396,10 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "C" => KeyCode::KeyC,
         "SPACE" => KeyCode::Space,
         "CTRL" => KeyCode::ControlLeft,
-        "0" => KeyCode::Digit0,
         "1" => KeyCode::Digit1,
         "2" => KeyCode::Digit2,
         "3" => KeyCode::Digit3,
         "4" => KeyCode::Digit4,
-        "5" => KeyCode::Digit5,
-        "6" => KeyCode::Digit6,
-        "7" => KeyCode::Digit7,
         _ => return Err(format!("unknown step or key '{name}'")),
     })
 }

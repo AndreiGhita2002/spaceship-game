@@ -63,6 +63,8 @@ pub struct Picture {
 pub struct Crosshair {
     pub at: Vec2,
     pub radius: f32,
+    /// Where the player points. The circle is around it, unless the gun wobbles.
+    pub cursor: Vec2,
     /// There is someone in the middle of it.
     pub on_target: bool,
     /// How far reloading is, 0..1.
@@ -749,8 +751,11 @@ impl Game {
             let right = Vec2::from_angle(CAMERA_YAW + self.turning).extend(0.0) * aim.radius;
             let shooting = &view.entities.crews[me].shooting;
             let now = view.tick as f32 + self.now();
+            let steady = view.wobble(me) == Vec2::ZERO;
+            let center = pixels(aim.center);
             Crosshair {
-                at: if sight.is_some() { input.cursor } else { pixels(aim.center) },
+                at: if sight.is_some() && steady { input.cursor } else { center },
+                cursor: if sight.is_some() { input.cursor } else { center },
                 radius: pixels(aim.center).distance(pixels(aim.center + right)),
                 on_target: aim.target.is_some(),
                 reloading: shooting.reloading.map(|(start, end)| {

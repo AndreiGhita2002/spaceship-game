@@ -260,8 +260,15 @@ mod tests {
         let place = Place { on: ship, deck: 0, pos: to.truncate() };
         effects.hit(shooter, place, from, to, false, 0.0);
         let item = Item::Rifle;
-        let holding =
-            Holding { person: shooter, on: ship, item, hand, facing: 0.0, reloading: false };
+        let holding = Holding {
+            person: shooter,
+            on: ship,
+            item,
+            hand,
+            facing: 0.0,
+            reloading: false,
+            wobble: 0.0,
+        };
         held.draw(&holding, Layer::Always);
         effects.follow(&held);
         let muzzle = held.muzzle(shooter).unwrap();

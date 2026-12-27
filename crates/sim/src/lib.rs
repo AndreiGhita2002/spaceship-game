@@ -30,7 +30,7 @@ pub use entities::*;
 pub use frame::Frame;
 pub use geom::Rect;
 pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
-pub use input::{Event, GunNoise, PlayerInput, SlotChange};
+pub use input::{Event, GunNoise, PlayerInput};
 pub use layout::{
     Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Layout, Stairs, StationKind,
     StationSpot,

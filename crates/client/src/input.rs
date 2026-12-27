@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use glam::{Vec2, vec2};
-use sim::{INVENTORY_SLOTS, SlotChange};
+use sim::INVENTORY_SLOTS;
 use winit::keyboard::KeyCode;
 
 /// Not in browsers: together with W that closes the tab.
@@ -22,7 +22,7 @@ pub struct Input {
     interact: bool,
     jump: bool,
     crouch: bool,
-    slot: Option<SlotChange>,
+    slot: Option<usize>,
     reload: bool,
     pub cursor: Vec2,
     /// Replaces the cursor when input is scripted. An angle relative to what the player
@@ -46,24 +46,16 @@ impl Input {
             return;
         }
         self.held.insert(key);
-        let digits: [KeyCode; INVENTORY_SLOTS] = [
-            KeyCode::Digit1,
-            KeyCode::Digit2,
-            KeyCode::Digit3,
-            KeyCode::Digit4,
-            KeyCode::Digit5,
-            KeyCode::Digit6,
-            KeyCode::Digit7,
-        ];
+        let digits: [KeyCode; INVENTORY_SLOTS] =
+            [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4];
         match key {
             KeyCode::KeyE => self.interact = true,
             KeyCode::Space => self.jump = true,
             KeyCode::KeyR => self.reload = true,
             key if CROUCH.contains(&key) => self.crouch = true,
-            KeyCode::Digit0 => self.slot = Some(SlotChange::Deselect),
             _ => {
                 if let Some(slot) = digits.iter().position(|d| *d == key) {
-                    self.slot = Some(SlotChange::Select(slot));
+                    self.slot = Some(slot);
                 }
             }
         }
@@ -106,7 +98,7 @@ impl Input {
         std::mem::take(&mut self.crouch) || CROUCH.iter().any(|key| self.held.contains(key))
     }
 
-    pub fn take_slot(&mut self) -> Option<SlotChange> {
+    pub fn take_slot(&mut self) -> Option<usize> {
         self.slot.take()
     }
 

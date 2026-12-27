@@ -131,7 +131,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Animation is procedural and belongs to the sim: `limbs.rs` decides when each foot steps and to where, and `World::pose`
   (`pose.rs`) works out all bones from the state. So shots hit what is drawn, on every machine, and only the start of each
   step is sent. The client (`bodies.rs`) only smooths it and adds things that don't matter, like breathing.
-- Lost limbs make things harder, never impossible: `Item::hands` says how many a tool needs.
+- Lost limbs make things harder, never impossible: `Item::hands` says how many a tool needs. Guns still shoot with fewer, but wobble
+  around the cursor (`World::wobble`) and are never accurate. Crawling needs a free arm (`World::hands_full`), so people without
+  legs must put things away first. The first slot (`HANDS`) is always empty for that.
 - What comes off is an entity with a `Piece`, and the same `Anatomy` and `Parts` as a body. Use E to pick it up, and
   again to attach it to someone who misses such a part, or put it down. It has no `Place` while carried (`Crew::carrying`).
 - Jumping doesn't get anyone over anything yet.
@@ -156,7 +158,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   from the gun towards that. So the server decides about accuracy, and the HUD draws the same circle. Without a `Sight`, as for
   creatures and tests, the line is straight ahead from the gun with `PlayerInput::slope`.
 - The circle is an angle, so it is larger further away. `Shooting::unsteady` widens it: walking, jumping, tumbling and shots add to
-  it, and `steady` takes it away gradually, faster for those who crouch and stand still. Missing hands widen it too.
+  it, and `steady` takes it away gradually, faster for those who crouch and stand still. Missing hands widen it for good.
 - `Bullet`s are entities that need time to arrive. They fly straight, so only their start is sent. They hit whatever is in the way
   by then: bodies, walls, floors, and clutter that is as high as they fly, which makes it cover. They stay on one level.
 - In the sim bullets start in the middle of the shooter, so guns can't reach through walls. The client draws them from the muzzle

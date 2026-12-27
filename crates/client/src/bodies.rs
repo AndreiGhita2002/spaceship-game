@@ -167,6 +167,7 @@ pub fn person(
             hand: pose.hold,
             facing,
             reloading: crew.shooting.reloading.is_some(),
+            wobble: world.wobble(person).y * 2.0, // easier to see
         };
         all.push(held.draw(&holding, look.layer));
     }

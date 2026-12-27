@@ -20,8 +20,12 @@ const SHAKING: f32 = 5.0;
 const CROUCHED_RECOVERY: f32 = 2.2;
 /// Slower than this is standing still, in metres per second.
 const STANDING: f32 = 0.2;
-/// For each missing hand: how much wider shots go, in radians, and how much longer everything takes.
-const CLUMSY_SPREAD: f32 = 0.06;
+/// For each missing hand: how much wider shots go at least, how far the gun wobbles around where they
+/// aim, both in radians, and how much longer everything takes.
+const CLUMSY_SPREAD: f32 = 0.08;
+const WOBBLE: f32 = 0.07;
+/// How fast it wobbles, in radians per second.
+const WOBBLING: f32 = 1.1;
 const CLUMSY_TIME: f32 = 0.8;
 /// Aiming at something closer than this shoots straight ahead instead, in metres.
 const TOO_CLOSE: f32 = 0.5;
@@ -110,7 +114,6 @@ impl Item {
             Self::Pistol => Some(&PISTOL),
             Self::Rifle => Some(&RIFLE),
             Self::Shotgun => Some(&SHOTGUN),
-            Self::Wrench | Self::Scanner | Self::Medkit | Self::Flare => None,
         }
     }
 }
@@ -125,6 +128,8 @@ pub struct Shooting {
     pub unsteady: f32,
     /// First tick at which they can shoot again.
     pub ready_at: u64,
+    /// Where a gun is in its wobbling, 0..TAU. Not from the tick, so that clients predict it.
+    pub wobble: f32,
     /// When they started reloading, and when they will be done.
     pub reloading: Option<(u64, u64)>,
     /// The trigger did its job and has to be let go first.
@@ -206,7 +211,7 @@ impl World {
     /// The gun someone holds, and in which slot it is.
     pub fn held_gun(&self, person: Entity) -> Option<(&'static Gun, usize)> {
         let crew = self.entities.crews.get(person)?;
-        Some((crew.held()?.gun()?, crew.selected?))
+        Some((crew.held()?.gun()?, crew.selected))
     }
 
     fn clumsiness(&self, person: Entity) -> usize {
@@ -232,14 +237,31 @@ impl World {
         let straight = |slope: f32| Sight { from, dir: ahead.extend(slope).normalize() };
         let level = self.level(place, &self.entities.frames[place.on]);
         let sight = sight.and_then(Sight::sanitised).unwrap_or_else(|| straight(slope));
-        let (mut center, target) = self.look_along(&level, person, sight, from.z, now);
+        let (mut center, mut target) = self.look_along(&level, person, sight, from.z, now);
         let mut sight = sight;
+        let wobble = self.wobble(person);
+        if wobble != Vec2::ZERO {
+            let (side, up) = sight.dir.any_orthonormal_pair();
+            let point = center + (side * wobble.x + up * wobble.y) * center.distance(from);
+            sight.dir = (point - sight.from).normalize_or(sight.dir);
+            (center, target) = self.look_along(&level, person, sight, from.z, now);
+        }
         if center.distance(from) < TOO_CLOSE {
             sight = straight(0.0);
             center = from + sight.dir * TOO_CLOSE;
         }
         let radius = self.spread(person).tan() * center.distance(from);
         Aim { center, radius, target, from, sight }
+    }
+
+    /// How far a gun is from where they aim, in radians, sideways and up, because it needs more hands.
+    pub fn wobble(&self, person: Entity) -> Vec2 {
+        let missing = self.clumsiness(person) as f32;
+        let phase = self.entities.crews.get(person).map_or(0.0, |crew| crew.shooting.wobble);
+        // Whole numbers, so that it starts over without a jump.
+        let side = (phase * 2.0).sin() * 0.65 + (phase * 5.0).sin() * 0.35;
+        let up = (phase * 3.0).cos() * 0.65 + (phase * 7.0).sin() * 0.35;
+        Vec2::new(side, up) * WOBBLE * missing
     }
 
     /// What is under the cursor: a body that they can see, something solid, or else thin air at the
@@ -351,6 +373,10 @@ pub(crate) fn steady(world: &mut World) -> Vec<Event> {
             };
         }
 
+        if clumsy > 0 {
+            shooting.wobble = (shooting.wobble + WOBBLING * DT).rem_euclid(TAU);
+        }
+
         if let Some((_, done)) = shooting.reloading {
             match held {
                 Some((gun, slot)) if in_control => {
@@ -388,8 +414,7 @@ pub(crate) fn handle(world: &mut World, person: Entity, input: &PlayerInput) -> 
     if !input.fire {
         shooting.pulled = false;
     }
-    let (Some((gun, slot)), Some(item)) = (held, crew.selected.and_then(|i| crew.inventory[i]))
-    else {
+    let (Some((gun, slot)), Some(item)) = (held, crew.inventory[crew.selected]) else {
         return Vec::new();
     };
     let loaded = shooting.loaded[slot];

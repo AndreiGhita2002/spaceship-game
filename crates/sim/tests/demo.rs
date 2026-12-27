@@ -117,7 +117,7 @@ fn pick(item: Item) -> PlayerInput {
     let (mut world, _) = world();
     let crew = world.entities.crews.values_mut().next().unwrap();
     let slot = crew.inventory.iter().position(|slot| *slot == Some(item)).unwrap();
-    PlayerInput { slot: Some(SlotChange::Select(slot)), ..Default::default() }
+    PlayerInput { slot: Some(slot), ..Default::default() }
 }
 
 /// What bullets hit, in all these events.
@@ -172,7 +172,7 @@ fn slots_select_and_deselect() {
     let held = |w: &World| w.entities.crews[me].held();
     run(&mut world, 1, gun());
     assert_eq!(held(&world), Some(Item::Pistol));
-    let deselect = PlayerInput { slot: Some(SlotChange::Deselect), ..Default::default() };
+    let deselect = PlayerInput { slot: Some(HANDS), ..Default::default() };
     run(&mut world, 1, deselect);
     assert_eq!(held(&world), None);
 }
@@ -294,7 +294,7 @@ fn garbage_input_is_harmless() {
     let bad = PlayerInput {
         movement: vec2(f32::NAN, f32::INFINITY),
         aim: f32::NAN,
-        slot: Some(SlotChange::Select(99)),
+        slot: Some(99),
         ..Default::default()
     };
     run(&mut world, 5, bad);
@@ -388,7 +388,7 @@ fn helm_is_out_of_reach_from_the_deck_below() {
 }
 
 fn mode(number: usize) -> PlayerInput {
-    PlayerInput { slot: Some(SlotChange::Select(number - 1)), ..Default::default() }
+    PlayerInput { slot: Some(number - 1), ..Default::default() }
 }
 
 /// A world with the player using a station.
@@ -422,7 +422,7 @@ fn station_modes_do_not_change_the_held_item() {
     let (mut world, me) = at_station(StationKind::Radar);
     run(&mut world, 1, mode(2));
     assert_eq!(world.radar().mode, RadarMode::Manual);
-    assert_eq!(world.entities.crews[me].selected, None);
+    assert_eq!(world.entities.crews[me].selected, HANDS);
 }
 
 #[test]
@@ -1307,9 +1307,8 @@ fn guns_run_out_and_can_be_reloaded() {
     for item in [Item::Pistol, Item::Rifle, Item::Shotgun] {
         let (mut world, me) = world();
         let gun = item.gun().unwrap();
-        let loaded = |w: &World| {
-            w.entities.crews[me].shooting.loaded[w.entities.crews[me].selected.unwrap()]
-        };
+        let loaded =
+            |w: &World| w.entities.crews[me].shooting.loaded[w.entities.crews[me].selected];
         run(&mut world, 1, pick(item));
         let held = run(&mut world, 60, fire);
         assert_eq!(shots(&held) > 1, gun.automatic, "{item:?}");
@@ -1338,7 +1337,7 @@ fn guns_run_out_and_can_be_reloaded() {
 
         // Putting it away stops that.
         run(&mut world, 1, reload);
-        run(&mut world, 1, pick(Item::Wrench));
+        run(&mut world, 1, PlayerInput { slot: Some(HANDS), ..Default::default() });
         run(&mut world, 300, pick(item));
         assert_eq!(loaded(&world), gun.magazine - 1);
     }
@@ -1348,7 +1347,7 @@ fn guns_run_out_and_can_be_reloaded() {
 fn a_shotgun_can_shoot_while_it_is_being_loaded() {
     let (mut world, me) = world();
     run(&mut world, 1, pick(Item::Shotgun));
-    let slot = world.entities.crews[me].selected.unwrap();
+    let slot = world.entities.crews[me].selected;
     world.entities.crews[me].shooting.loaded[slot] = 1;
     run(&mut world, 1, PlayerInput { reload: true, ..Default::default() });
     run(&mut world, 10, PlayerInput::default());
@@ -1451,4 +1450,58 @@ fn strange_sights_are_harmless() {
     }
     run(&mut world, 200, PlayerInput::default());
     assert!(world.entities.bullets.is_empty());
+}
+
+#[test]
+fn nobody_crawls_with_full_hands() {
+    let moved = |lost: &[&str], input: PlayerInput| {
+        let (mut world, me) = world();
+        for name in lost {
+            let part = part(&world, me, name);
+            world.sever(me, part, Vec2::ZERO).unwrap();
+        }
+        run(&mut world, 30, input);
+        let from = world.entities.places[me].pos;
+        run(&mut world, 60, walk(0.0, -1.0));
+        let moved = world.entities.places[me].pos.distance(from);
+        assert_eq!(moved < 0.01, world.speed(me) == 0.0);
+        // Putting it away always helps.
+        run(&mut world, 1, PlayerInput { slot: Some(HANDS), ..Default::default() });
+        assert!(world.speed(me) > 0.0);
+        moved > 0.3
+    };
+    let hands = PlayerInput { slot: Some(HANDS), ..Default::default() };
+    let (pistol, rifle, shotgun) = (gun(), pick(Item::Rifle), pick(Item::Shotgun));
+    let legs = ["left leg", "right leg"];
+    assert!(moved(&legs, hands) && moved(&legs, pistol));
+    assert!(!moved(&legs, rifle) && !moved(&legs, shotgun));
+    let one_arm = ["left leg", "right leg", "left arm"];
+    assert!(moved(&one_arm, hands) && !moved(&one_arm, pistol) && !moved(&one_arm, rifle));
+    // Hopping doesn't take hands.
+    assert!(moved(&["left leg"], rifle));
+}
+
+#[test]
+fn guns_wobble_without_enough_hands() {
+    let farthest = |item, lost: &[&str]| {
+        let (mut world, me, _) = outside();
+        for name in lost {
+            let part = part(&world, me, name);
+            world.sever(me, part, Vec2::ZERO).unwrap();
+        }
+        run(&mut world, 60, pick(item));
+        let (mut far, mut jump, mut last) = (0.0_f32, 0.0_f32, world.wobble(me));
+        for _ in 0..600 {
+            run(&mut world, 1, PlayerInput::default());
+            let now = world.wobble(me);
+            (far, jump, last) = (far.max(now.length()), jump.max(now.distance(last)), now);
+        }
+        assert!(jump < 0.01, "{jump}");
+        (far, world.spread(me))
+    };
+    assert_eq!(farthest(Item::Rifle, &[]).0, 0.0);
+    assert_eq!(farthest(Item::Pistol, &["left arm"]).0, 0.0);
+    let (steady, one) = (farthest(Item::Rifle, &[]).1, farthest(Item::Rifle, &["left arm"]));
+    assert!((0.04..0.12).contains(&one.0), "{}", one.0);
+    assert!(one.1 > steady * 5.0, "{} {steady}", one.1);
 }
