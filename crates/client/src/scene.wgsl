@@ -301,6 +301,19 @@ fn platform_visibility(p: vec3<f32>, normal: vec3<f32>) -> f32 {
     return seen(p.xy);
 }
 
+// The same for people, bullets and what they leave behind. Looking down at the outside from a deck
+// above, they are seen exactly where the surface behind them is.
+fn thing_visibility(p: vec3<f32>) -> f32 {
+    // Lower than the floor that the player stands on.
+    if p.z < globals.params.z - 1.0 {
+        let on_ship = to_hull(p).xy;
+        if any(on_ship < globals.hull.xy) || any(on_ship > globals.hull.zw) {
+            return outside_visibility(p);
+        }
+    }
+    return seen(p.xy);
+}
+
 // The camera can look at the far side of a wall that the player can't.
 fn is_hidden_side(p: vec3<f32>, normal: vec3<f32>) -> bool {
     return normal.z < 0.5 && dot(normal.xy, globals.viewer.xy - p.xy) < 0.0 && globals.output.w < 0.5;
@@ -485,13 +498,13 @@ fn fs_scene(in: VsOut) -> Pixel {
         }
         color = outside_color(color, visible);
     } else if in.layer == CREATURE || in.layer == GLOW {
-        alpha = seen(in.world.xy);
+        alpha = thing_visibility(in.world);
         visible = alpha;
         if alpha < 0.02 {
             discard;
         }
     } else if in.layer == HEARD {
-        alpha = in.color.a * heard_shape(length(in.attached.xy), in.material.y) * (1.0 - seen(in.world.xy));
+        alpha = in.color.a * heard_shape(length(in.attached.xy), in.material.y) * (1.0 - thing_visibility(in.world));
         visible = alpha;
         if alpha < 0.02 {
             discard;

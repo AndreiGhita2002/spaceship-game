@@ -203,6 +203,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 ### Vision
 - `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
   `scene.wgsl` tests each pixel against it.
+- From a deck above, the outside is seen where the camera's line of sight crosses the player's deck, so that it lines up with the
+  windows (`outside_visibility`). People and effects down there must use the same (`thing_visibility`), and not `seen` directly.
 - Each instance has a `Layer` saying what happens when it is out of sight: the ship goes dim,
   creatures disappear, and the outside depends on the `Unseen` setting: a flat colour, or dimmed like
   the ship, with moving things (`Layer::Drifting`) hidden. The colours belong to the biome (`palette`
