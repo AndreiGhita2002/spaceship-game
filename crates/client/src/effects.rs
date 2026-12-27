@@ -5,10 +5,13 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec3, vec3};
 use sim::{Bullet, Entity, Item, Place, Rng, World};
 
-use crate::scene::{Instance, Layer, instance, tumbling};
+use crate::{
+    held::{Held, MEET, Muzzle},
+    scene::{Instance, Layer, instance, tumbling},
+};
 
 const GRAVITY: f32 = 9.8;
-/// Bullets come out of the barrel this far from where they start.
+/// Without a gun to be seen, bullets appear this far from where they start.
 const BARREL: f32 = 0.75;
 /// How much of the way of a bullet is seen at once, in metres.
 const STREAK: f32 = 2.6;
@@ -20,10 +23,10 @@ const HOLE_TIME: f32 = 30.0;
 const MAX_EFFECTS: usize = 500;
 
 enum Kind {
-    /// Where a bullet flew.
-    Trail { to: Vec3 },
-    /// Fire at the barrel, in this direction.
-    Flash { dir: Vec3, size: f32 },
+    /// Where a bullet flew. Without `shooter` once it is known where the muzzle was.
+    Trail { shooter: Option<Entity>, to: Vec3 },
+    /// Fire at the barrel of someone, in this direction.
+    Flash { shooter: Entity, dir: Vec3, size: f32 },
     /// Flies and falls. Sparks glow.
     Bit { vel: Vec3, size: f32, color: Vec3, glows: bool, floor: f32 },
     /// Left where a bullet hit, or where blood landed.
@@ -73,22 +76,61 @@ impl Effects {
         self.all.push(Effect { on, deck, at, kind, age: 0.0, life });
     }
 
-    pub fn shot(&mut self, on: Entity, deck: usize, from: Vec3, dir: Vec3, gun: Item) {
+    /// Flashes stay at the muzzle, and trails start where it was. Call this once the guns are drawn:
+    /// bullets can arrive before that.
+    pub fn follow(&mut self, held: &Held) {
+        for effect in &mut self.all {
+            match &mut effect.kind {
+                Kind::Flash { shooter, dir, .. } => {
+                    if let Some(muzzle) = held.muzzle(*shooter).filter(|m| m.on == effect.on) {
+                        (effect.at, *dir) = (muzzle.at, muzzle.dir);
+                    }
+                }
+                Kind::Trail { shooter, to } => {
+                    let Some(shooter) = shooter.take() else { continue };
+                    let dir = (*to - effect.at).normalize_or(Vec3::X);
+                    effect.at = start(effect.on, effect.at, dir, held.shot_from(shooter));
+                    // The gun can reach past it.
+                    if (*to - effect.at).dot(dir) <= 0.0 {
+                        effect.life = 0.0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.all.retain(|effect| effect.age < effect.life);
+    }
+
+    pub fn shot(
+        &mut self,
+        shooter: Entity,
+        place: (Entity, usize),
+        from: Vec3,
+        dir: Vec3,
+        gun: Item,
+    ) {
+        let (on, deck) = place;
         let size = match gun {
             Item::Shotgun => 1.5,
             Item::Rifle => 1.1,
             _ => 0.8,
         } * self.rng.range(0.8, 1.2);
-        self.add(on, deck, from + dir * BARREL, FLASH_TIME, Kind::Flash { dir, size });
+        self.add(on, deck, from + dir * BARREL, FLASH_TIME, Kind::Flash { shooter, dir, size });
     }
 
     /// `floor` is the height of the floor there.
-    pub fn hit(&mut self, place: Place, from: Vec3, to: Vec3, flesh: bool, floor: f32) {
+    pub fn hit(
+        &mut self,
+        shooter: Entity,
+        place: Place,
+        from: Vec3,
+        to: Vec3,
+        flesh: bool,
+        floor: f32,
+    ) {
         let (on, deck) = (place.on, place.deck);
         let dir = (to - from).normalize_or(Vec3::X);
-        if from.distance(to) > BARREL {
-            self.add(on, deck, from + dir * BARREL, TRAIL_TIME, Kind::Trail { to });
-        }
+        self.add(on, deck, from, TRAIL_TIME, Kind::Trail { shooter: Some(shooter), to });
         let count = if flesh { 9 } else { 7 };
         for _ in 0..count {
             let mut any = || self.rng.range(-1.0, 1.0);
@@ -137,7 +179,7 @@ impl Effects {
             let left = 1.0 - effect.age / effect.life;
             let at = effect.at;
             match effect.kind {
-                Kind::Trail { to } => {
+                Kind::Trail { to, .. } => {
                     // White hot at first, and then only smoke.
                     let hot = (1.0 - effect.age / 0.06).max(0.0);
                     let smoke = vec3(0.5, 0.48, 0.46) * (0.4 + 0.6 * left);
@@ -145,7 +187,7 @@ impl Effects {
                     let width = 0.014 * left + 0.03 * hot;
                     boxes.push(line(at, to, width, color, Layer::Glow));
                 }
-                Kind::Flash { dir, size } => {
+                Kind::Flash { dir, size, .. } => {
                     let color = vec3(3.0, 2.3, 1.1);
                     for (turn, long, wide) in
                         [(0.0, 0.6, 0.12), (0.6, 0.3, 0.07), (-0.6, 0.3, 0.07)]
@@ -177,15 +219,59 @@ impl Effects {
     }
 }
 
-/// A bullet in flight. `now` is as in `Bullet::at`.
-pub fn bullet(bullet: &Bullet, tick: u64, now: f32) -> Option<Instance> {
-    let (tip, dir) = (bullet.at(tick, now), bullet.vel.normalize_or(Vec3::X));
-    let flown = tip.distance(bullet.from) - BARREL;
-    let tail = tip - dir * flown.min(STREAK);
-    (flown > 0.0).then(|| line(tail, tip, 0.045, vec3(3.0, 2.4, 1.2), Layer::Glow))
+/// Where a bullet that flies from `from` is seen first.
+fn start(on: Entity, from: Vec3, dir: Vec3, muzzle: Option<Muzzle>) -> Vec3 {
+    muzzle.filter(|muzzle| muzzle.on == on).map_or(from + dir * BARREL, |muzzle| muzzle.at)
+}
+
+/// A bullet in flight. `now` is as in `Bullet::at`. It leaves the muzzle, and soon joins its real path.
+pub fn bullet(bullet: &Bullet, muzzle: Option<Muzzle>, tick: u64, now: f32) -> Option<Instance> {
+    let (from, dir) = (bullet.from, bullet.vel.normalize_or(Vec3::X));
+    let start = start(bullet.on, from, dir, muzzle);
+    let first = (start - from).dot(dir);
+    let aside = start - (from + dir * first);
+    let seen = |flown: f32| {
+        let joined = ((flown - first) / (MEET - first).max(0.5)).clamp(0.0, 1.0);
+        from + dir * flown + aside * (1.0 - joined)
+    };
+    let tip = bullet.at(tick, now).distance(from);
+    let tail = (tip - STREAK).max(first);
+    (tip > first).then(|| line(seen(tail), seen(tip), 0.045, vec3(3.0, 2.4, 1.2), Layer::Glow))
 }
 
 fn line(from: Vec3, to: Vec3, width: f32, color: Vec3, layer: Layer) -> Instance {
     let turn = Quat::from_rotation_arc(Vec3::X, (to - from).normalize_or(Vec3::X));
     tumbling(from.midpoint(to), vec3(from.distance(to), width, width), turn, color, layer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::held::Holding;
+
+    #[test]
+    fn trails_start_at_the_muzzle_even_if_the_bullet_arrives_first() {
+        let (ship, shooter) = (Entity(1), Entity(2));
+        let (mut effects, mut held) = (Effects::default(), Held::default());
+        let (from, to, hand) = (Vec3::Z, vec3(3.0, 0.0, 0.0), vec3(0.42, 0.1, 1.0));
+        let dir = (to - from).normalize();
+        held.shoot(shooter, hand, from, dir, 0.0, 0.4);
+        effects.shot(shooter, (ship, 0), from, dir, Item::Rifle);
+        let place = Place { on: ship, deck: 0, pos: to.truncate() };
+        effects.hit(shooter, place, from, to, false, 0.0);
+        let item = Item::Rifle;
+        let holding =
+            Holding { person: shooter, on: ship, item, hand, facing: 0.0, reloading: false };
+        held.draw(&holding, Layer::Always);
+        effects.follow(&held);
+        let muzzle = held.muzzle(shooter).unwrap();
+        let mut found = 0;
+        for effect in &effects.all {
+            if matches!(effect.kind, Kind::Trail { .. } | Kind::Flash { .. }) {
+                assert_eq!(effect.at, muzzle.at);
+                found += 1;
+            }
+        }
+        assert_eq!(found, 2);
+    }
 }

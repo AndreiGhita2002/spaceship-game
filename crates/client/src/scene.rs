@@ -7,8 +7,8 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
-    Biome, BlockKind, DECK_HEIGHT, Door, Entity, Frame, Hatch, Item, Join, Layout, NavMesh,
-    NavPoint, Rect, Rng, Stairs, World, megastructure,
+    Biome, BlockKind, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, NavMesh, NavPoint,
+    Rect, Rng, Stairs, World, megastructure,
 };
 
 use crate::displays;
@@ -618,18 +618,6 @@ fn look(kind: BlockKind) -> (f32, Vec3, f32) {
         BlockKind::Railing => (vec3(0.75, 0.6, 0.15), 0.38),
     };
     (kind.shown_height(), color, wear)
-}
-
-pub fn held_item(item: Item) -> (Vec3, Vec3) {
-    match item {
-        Item::Wrench => (vec3(0.45, 0.1, 0.1), vec3(0.6, 0.6, 0.65)),
-        Item::Pistol => (vec3(0.34, 0.08, 0.13), vec3(0.08, 0.08, 0.1)),
-        Item::Rifle => (vec3(0.85, 0.08, 0.14), vec3(0.09, 0.11, 0.08)),
-        Item::Shotgun => (vec3(0.75, 0.13, 0.12), vec3(0.16, 0.09, 0.05)),
-        Item::Scanner => (vec3(0.25, 0.25, 0.1), vec3(0.1, 0.7, 0.5)),
-        Item::Medkit => (vec3(0.25, 0.35, 0.2), vec3(0.9, 0.9, 0.9)),
-        Item::Flare => (vec3(0.35, 0.08, 0.08), vec3(1.0, 0.35, 0.1)),
-    }
 }
 
 /// How far the view is turned: up on screen is halfway between the bow and

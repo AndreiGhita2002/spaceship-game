@@ -12,6 +12,7 @@ use sim::{
 use crate::{
     bodies::{self, Look, Motions},
     effects::{self, Effects},
+    held::Held,
     hud::{Settings, Unseen},
     input::Input,
     scene::{
@@ -163,6 +164,7 @@ pub struct Game {
     shake: f32,
     light_maps: LightMaps,
     effects: Effects,
+    held: Held,
     noises: Vec<Noise>,
     /// Shots push the view back a bit.
     recoil: Vec2,
@@ -207,6 +209,7 @@ impl Game {
             shake: 0.0,
             light_maps: LightMaps::default(),
             effects: Effects::default(),
+            held: Held::default(),
             noises: Vec::new(),
             recoil: Vec2::ZERO,
             crosshair: None,
@@ -294,6 +297,7 @@ impl Game {
         self.elevation = settings.camera_angle.to_radians();
         let dt = dt.min(MAX_CATCH_UP);
         self.effects.update(dt);
+        self.held.update(dt);
         self.recoil *= (-dt * 14.0).exp();
         self.hurt.retain(|_, time_left| {
             *time_left -= dt;
@@ -374,10 +378,14 @@ impl Game {
                 }
                 Event::Impact { .. } => {}
                 Event::Shot { shooter, gun, on, deck, from, dir } => {
-                    self.effects.shot(on, deck, from, dir, gun);
+                    let push = gun.gun().map_or(0.0, |gun| gun.kick);
+                    if self.world().entities.bodies.has(shooter) {
+                        let pose = self.world().pose(shooter, 0.0);
+                        self.held.shoot(shooter, pose.hold, from, dir, pose.floor, push);
+                    }
+                    self.effects.shot(shooter, (on, deck), from, dir, gun);
                     self.hear(Sound::shot(gun), 1.0, on, from);
                     if shooter == self.me() {
-                        let push = gun.gun().map_or(0.0, |gun| gun.kick);
                         self.recoil -= dir.truncate() * (0.05 + push * 0.4);
                         self.shake = self.shake.max(push * 0.12);
                     }
@@ -388,7 +396,7 @@ impl Game {
                     };
                     let place = Place { on, deck, pos: to.truncate() };
                     let floor = structure.nav.height(place.point());
-                    self.effects.hit(place, from, to, hit.is_some(), floor);
+                    self.effects.hit(shooter, place, from, to, hit.is_some(), floor);
                     let sound = if hit.is_some() { Sound::Flesh } else { Sound::Metal };
                     self.hear(sound, if hit.is_some() { 0.9 } else { 0.5 }, on, to);
                     if let Some((target, _)) = hit {
@@ -548,8 +556,9 @@ impl Game {
             let life = entities.parts[entity].life(plan);
             let above = pose.at(plan, plan.root().tip).z.max(pose.pivot.z) + 0.5;
             let yaw = CAMERA_YAW + self.turning - frames[frame].heading;
+            let boxes = bodies::person(view, entity, &pose, look, &mut self.held);
             scene.within(frame, |scene| {
-                scene.add_boxes(bodies::person(view, entity, &pose, look));
+                scene.add_boxes(boxes);
                 if life > 0.0 && life < 1.0 {
                     scene.add_health_bar(there.pos.extend(above), life, yaw, layer);
                 }
@@ -563,13 +572,17 @@ impl Game {
             let nav = &entities.structures[place.on].nav;
             scene.within(1, |scene| scene.add_nav(nav, place.deck));
         }
+        self.effects.follow(&self.held);
         for (i, (on, _)) in structures.iter().enumerate() {
             let mut boxes = self.effects.draw(view, *on, place);
             let bullets = entities.bullets.values().filter(|bullet| {
                 let there = Place { on: bullet.on, deck: bullet.deck, pos: Vec2::ZERO };
                 bullet.on == *on && view.same_level(place, there)
             });
-            boxes.extend(bullets.filter_map(|bullet| effects::bullet(bullet, view.tick, now)));
+            boxes.extend(bullets.filter_map(|bullet| {
+                let muzzle = self.held.shot_from(bullet.shooter);
+                effects::bullet(bullet, muzzle, view.tick, now)
+            }));
             scene.within(i + 1, |scene| scene.add_boxes(boxes));
         }
 

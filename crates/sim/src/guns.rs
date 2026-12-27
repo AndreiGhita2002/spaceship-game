@@ -134,11 +134,6 @@ pub struct Shooting {
 }
 
 impl Shooting {
-    /// How many times they shot so far.
-    pub fn shots(&self) -> u32 {
-        self.shots
-    }
-
     pub fn full(inventory: &[Option<Item>; INVENTORY_SLOTS]) -> Self {
         let loaded = inventory.map(|item| item.and_then(Item::gun).map_or(0, |gun| gun.magazine));
         Self { loaded, ..Default::default() }

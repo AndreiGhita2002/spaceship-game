@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{Anatomy, BodyPlan, Entity, Limb, Parts, PlayerId, Pose, Role, World};
 
-use crate::scene::{Instance, Layer, held_item, tumbling};
+use crate::{
+    held::{Held, Holding},
+    scene::{Instance, Layer, tumbling},
+};
 
 /// How a body was drawn last, relative to where it is and where it looks.
 struct Settling {
@@ -139,7 +142,13 @@ fn along(dir: Vec3, side: Vec3) -> Quat {
 }
 
 /// Someone, with whatever they hold.
-pub fn person(world: &World, person: Entity, pose: &Pose, look: Look) -> Vec<Instance> {
+pub fn person(
+    world: &World,
+    person: Entity,
+    pose: &Pose,
+    look: Look,
+    held: &mut Held,
+) -> Vec<Instance> {
     let entities = &world.entities;
     let (plan, parts) = (&entities.anatomies[person], &entities.parts[person]);
     let facing = entities.bodies[person].facing;
@@ -151,23 +160,15 @@ pub fn person(world: &World, person: Entity, pose: &Pose, look: Look) -> Vec<Ins
         return all;
     };
     if let Some(item) = crew.held() {
-        let (size, color) = held_item(item);
-        // Guns jump back when they shoot, and point down while they are loaded.
-        let (mut back, mut up) = (0.0, 0.0);
-        if let Some(gun) = item.gun() {
-            let ready_in = crew.shooting.ready_at as f32 - world.tick as f32;
-            let since = gun.pause - ready_in * sim::DT;
-            if crew.shooting.shots() > 0 && since >= 0.0 {
-                let kick = (gun.kick * 1.4).min(0.6) * (-since * 16.0).exp();
-                (back, up) = (kick * 0.35, kick);
-            }
-            if crew.shooting.reloading.is_some() {
-                up -= 0.7;
-            }
-        }
-        let turn = yaw * Quat::from_rotation_y(-up);
-        let pos = pose.hold + turn * Vec3::X * (size.x * 0.25 - back);
-        all.push(tumbling(pos, size, turn, color, look.layer));
+        let holding = Holding {
+            person,
+            on: entities.places[person].on,
+            item,
+            hand: pose.hold,
+            facing,
+            reloading: crew.shooting.reloading.is_some(),
+        };
+        all.push(held.draw(&holding, look.layer));
     }
     if let Some(piece) = crew.carrying
         && let Some(what) = entities.pieces.get(piece)

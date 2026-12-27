@@ -9,8 +9,8 @@ use crate::input::CTRL_CROUCHES;
 use crate::{
     bodies,
     game::{Crosshair, Game},
+    held::Model,
     renderer::UiFrame,
-    scene::held_item,
 };
 
 /// How to draw the parts of the outside that the player can't see. The colours depend on the biome.
@@ -318,7 +318,7 @@ fn inventory(ui: &mut Ui, crew: &Crew) {
                 painter.rect_filled(rect, 4.0, Color32::from_black_alpha(200));
                 painter.rect_stroke(rect, 4.0, (2.0, accent), StrokeKind::Inside);
                 if let Some(item) = item {
-                    let (size, color) = held_item(*item);
+                    let Model { size, color, .. } = Model::new(*item);
                     let icon =
                         egui::Rect::from_center_size(rect.center(), vec2(size.x, size.y) * 60.0);
                     // The gun is nearly black, so lift every icon a little.

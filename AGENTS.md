@@ -159,6 +159,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   it, and `steady` takes it away gradually, faster for those who crouch and stand still. Missing hands widen it too.
 - `Bullet`s are entities that need time to arrive. They fly straight, so only their start is sent. They hit whatever is in the way
   by then: bodies, walls, floors, and clutter that is as high as they fly, which makes it cover. They stay on one level.
+- In the sim bullets start in the middle of the shooter, so guns can't reach through walls. The client draws them from the muzzle
+  (`held.rs`), which it finds as the front of the item's `Model`, so new models only have to point along +X and be held at the
+  origin. Guns snap to the path of the bullet when they shoot.
 - Randomness comes from the number of shots someone made, not from the tick, so that clients predict it correctly.
 - There is no limit yet to how often guns can be reloaded.
 - Holes, sparks, blood and flashes are only in the client (`effects.rs`). Flashes are real lights with shadows for a moment.
