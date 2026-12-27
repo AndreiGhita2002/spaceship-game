@@ -1,6 +1,10 @@
 //! Plays over real sockets on this computer.
 
 use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -213,4 +217,68 @@ fn everyone_is_told_once_about_every_shot() {
     assert!((4..=6).contains(&count(&own).0), "{:?}", count(&own));
     assert!(a.now().unwrap().entities.bullets.is_empty());
     assert!(b.now().unwrap().entities.bullets.is_empty());
+}
+
+/// Repeats its last message without end.
+struct Flood {
+    messages: Vec<Vec<u8>>,
+    read: Arc<AtomicUsize>,
+}
+
+impl Connection for Flood {
+    fn send(&mut self, _: Vec<u8>) {}
+
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        let read = self.read.fetch_add(1, Ordering::Relaxed);
+        assert!(read < 100_000, "the server never stops reading");
+        self.messages.get(read).or(self.messages.last()).cloned()
+    }
+
+    fn is_open(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn nobody_can_keep_the_server_busy_by_sending_without_end() {
+    // What a real client says first.
+    let mut server = Server::new(World::demo(7));
+    let (ours, theirs) = memory_pair();
+    let (to_server, mut messages) = memory_pair();
+    server.add_local(theirs);
+    let mut client = Client::<World>::new(Tap { inner: ours, copy: to_server });
+    server.tick();
+    client.receive();
+    client.send(PlayerInput::default());
+    let messages: Vec<_> = std::iter::from_fn(|| messages.receive()).collect();
+    assert_eq!(messages.len(), 2);
+
+    let read = Arc::new(AtomicUsize::new(0));
+    server.add_remote(Flood { messages, read: read.clone() });
+    for _ in 0..10 {
+        server.tick();
+    }
+    assert_eq!(server.players(), 2);
+    assert!(read.load(Ordering::Relaxed) < 1000);
+}
+
+/// Also sends everything somewhere else.
+struct Tap<C: Connection> {
+    inner: C,
+    copy: C,
+}
+
+impl<C: Connection> Connection for Tap<C> {
+    fn send(&mut self, message: Vec<u8>) {
+        self.copy.send(message.clone());
+        self.inner.send(message);
+    }
+
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        self.inner.receive()
+    }
+
+    fn is_open(&self) -> bool {
+        self.inner.is_open()
+    }
 }

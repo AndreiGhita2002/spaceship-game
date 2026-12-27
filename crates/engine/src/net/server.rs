@@ -6,6 +6,9 @@ use super::{Connection, PlayerId, Simulation, ToClient, ToClientOf, ToServer, en
 const UPDATE_INTERVAL: u32 = 3;
 /// Inputs waiting for more ticks than this are squeezed together.
 const MAX_WAITING: usize = 8;
+/// Messages from one player that are read in each tick. The others wait, so that nobody can keep the
+/// server busy by sending without end.
+const MAX_MESSAGES: usize = 64;
 /// If there were always spare inputs for this many ticks, they only add delay.
 const SLACK_WINDOW: u32 = 60;
 /// Someone who has sent nothing for this many ticks lets go of all keys.
@@ -123,7 +126,8 @@ impl<S: Simulation> Peer<S> {
     }
 
     fn receive(&mut self, state: &mut S, next_player: &mut u32) {
-        while let Some(bytes) = self.connection.receive() {
+        for _ in 0..MAX_MESSAGES {
+            let Some(bytes) = self.connection.receive() else { return };
             if self.refused {
                 return;
             }
