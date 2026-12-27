@@ -98,10 +98,68 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     let (world, me) = (game.world(), game.me());
     let ctx = ui.ctx().clone();
 
-    let window = egui::Window::new("Settings")
-        .anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0))
-        .resizable(false)
-        .show(&ctx, |ui| {
+    let window = settings_window(&ctx, game, settings);
+    if let Some(window) = window {
+        shader_settings(&ctx, window.response.rect, &mut settings.look);
+    }
+
+    let using = world.station_used_by(me);
+    if let Some(message) = game.message() {
+        label(&ctx, "message", Align2::CENTER_TOP, vec2(0.0, 40.0), |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_black_alpha(200))
+                .inner_margin(10)
+                .show(ui, |ui| ui.label(RichText::new(message).size(20.0).strong()));
+        });
+    }
+    label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
+        // Readable in front of both dark and bright places.
+        egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
+            Some((station, StationKind::Helm)) => match world.entities.ships[world.entities.places[station].on].mode {
+                FlightMode::Fine => "W/S: thrust\nA/D: turn\n1: fine mode\n2: cruise mode",
+                FlightMode::Cruise => "W/S: throttle\nA/D: turn\n1: fine mode\n2: cruise mode",
+            },
+            Some((_, StationKind::Radar)) => {
+                "1: automatic\n2: manual, scans where you look\n3: off"
+            }
+            None => {
+                if CTRL_CROUCHES {
+                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns\nClick: shoot\nR: reload\nWheel: zoom"
+                } else {
+                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns\nClick: shoot\nR: reload\nWheel: zoom"
+                }
+            }
+        }));
+    });
+
+    if let Some(crosshair) = game.crosshair().filter(|_| !ctx.is_pointer_over_egui()) {
+        ctx.set_cursor_icon(egui::CursorIcon::None);
+        draw_crosshair(&ctx, crosshair);
+    }
+
+    if let Some(prompt) = prompt(world, me, using) {
+        label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {
+            ui.label(RichText::new(prompt).size(20.0).strong());
+        });
+    }
+
+    label(&ctx, "body", Align2::LEFT_BOTTOM, vec2(12.0, -12.0), |ui| body(ui, world, me));
+    if let Some(crew) = world.entities.crews.get(me) {
+        label(&ctx, "inventory", Align2::CENTER_BOTTOM, vec2(0.0, -12.0), |ui| {
+            inventory(ui, crew);
+        });
+    }
+}
+
+fn settings_window(
+    ctx: &egui::Context,
+    game: &Game,
+    settings: &mut Settings,
+) -> Option<egui::InnerResponse<Option<()>>> {
+    let (world, me) = (game.world(), game.me());
+    egui::Window::new("Settings").anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0)).resizable(false).show(
+        ctx,
+        |ui| {
             ui.label("Camera angle");
             ui.add(
                 egui::Slider::new(&mut settings.camera_angle, 30.0..=90.0).integer().suffix("°"),
@@ -168,50 +226,16 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             if world.players.len() > 1 {
                 ui.label(format!("{} players", world.players.len()));
             }
-        });
+        },
+    )
+}
 
-    if let Some(window) = window {
-        shader_settings(&ctx, window.response.rect, &mut settings.look);
-    }
-
-    let using = world.station_used_by(me);
-    if let Some(message) = game.message() {
-        label(&ctx, "message", Align2::CENTER_TOP, vec2(0.0, 40.0), |ui| {
-            egui::Frame::new()
-                .fill(Color32::from_black_alpha(200))
-                .inner_margin(10)
-                .show(ui, |ui| ui.label(RichText::new(message).size(20.0).strong()));
-        });
-    }
-    label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
-        // Readable in front of both dark and bright places.
-        egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
-            Some((station, StationKind::Helm)) => match world.entities.ships[world.entities.places[station].on].mode {
-                FlightMode::Fine => "W/S: thrust\nA/D: turn\n1: fine mode\n2: cruise mode",
-                FlightMode::Cruise => "W/S: throttle\nA/D: turn\n1: fine mode\n2: cruise mode",
-            },
-            Some((_, StationKind::Radar)) => {
-                "1: automatic\n2: manual, scans where you look\n3: off"
-            }
-            None => {
-                if CTRL_CROUCHES {
-                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns\nClick: shoot\nR: reload\nWheel: zoom"
-                } else {
-                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns\nClick: shoot\nR: reload\nWheel: zoom"
-                }
-            }
-        }));
-    });
-
-    if let Some(crosshair) = game.crosshair().filter(|_| !ctx.is_pointer_over_egui()) {
-        ctx.set_cursor_icon(egui::CursorIcon::None);
-        draw_crosshair(&ctx, crosshair);
-    }
-
+/// What E does now, or why nothing works.
+fn prompt(world: &World, me: Entity, using: Option<(Entity, StationKind)>) -> Option<&'static str> {
     let stations = &world.entities.stations;
     let carrying = world.entities.crews.get(me).is_some_and(|crew| crew.carrying.is_some());
     let stuck = world.alive(me) && world.speed(me) == 0.0;
-    let prompt = match (using, world.in_reach(me)) {
+    match (using, world.in_reach(me)) {
         _ if !world.in_control(me) => None,
         (None, _) if carrying => Some(match world.patient(me) {
             Some(patient) if patient == me => "[E] Attach to yourself",
@@ -236,18 +260,6 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
         (None, Some((_, Usable::Piece))) => Some("[E] Pick up"),
         (None, None) if stuck => Some("Hands full: [1] to put it away and crawl"),
         (None, None) => None,
-    };
-    if let Some(prompt) = prompt {
-        label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {
-            ui.label(RichText::new(prompt).size(20.0).strong());
-        });
-    }
-
-    label(&ctx, "body", Align2::LEFT_BOTTOM, vec2(12.0, -12.0), |ui| body(ui, world, me));
-    if let Some(crew) = world.entities.crews.get(me) {
-        label(&ctx, "inventory", Align2::CENTER_BOTTOM, vec2(0.0, -12.0), |ui| {
-            inventory(ui, crew);
-        });
     }
 }
 

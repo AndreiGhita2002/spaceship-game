@@ -556,7 +556,6 @@ impl Game {
         structures.truncate(MAX_FRAMES - 1);
         let frames = [Frame::default()].into_iter().chain(structures.iter().map(|(_, f)| *f));
         let frames: Vec<Frame> = frames.collect();
-        let number = |on: Entity| structures.iter().position(|(e, _)| *e == on).map(|i| i + 1);
 
         let mut scene = Scene::default();
         for (i, (on, frame)) in structures.iter().enumerate() {
@@ -572,11 +571,59 @@ impl Game {
         scene.pick_lamps(eye);
         scene.add_debris(view, &base);
 
-        // Bodies, and what came off them.
+        let stage = Stage { view, settings, place, eye, floor_z, structures: &structures };
+        self.add_bodies(&stage, &frames, &mut scene, dt);
+        let time = clock(view.tick, self.now());
+        if settings.debug && entities.ships.has(place.on) {
+            scene.add_material_samples(time);
+        }
+        if settings.show_nav {
+            let nav = &entities.structures[place.on].nav;
+            scene.within(1, |scene| scene.add_nav(nav, place.deck));
+        }
+        self.add_shots(&stage, &mut scene);
+        let (lights, light_maps) = self.room_lights(&stage);
+        scene.ceiling_lights = lights;
+
+        let ship = structures.iter().find(|(on, _)| entities.ships.has(*on));
+        // Nowhere, without a ship.
+        let nothing = (Rect::new(Vec2::ZERO, Vec2::ZERO), Frame::at(Vec3::splat(1e5)));
+        let (hull, hull_place) =
+            ship.map_or(nothing, |(on, frame)| (entities.structures[*on].layout.hull, *frame));
+
+        // It should ease in and out as slowly as it moves.
+        let danger = self.danger * self.danger * (3.0 - 2.0 * self.danger);
+        Picture {
+            camera: self.camera(eye + self.shake_offset() + self.recoil.extend(0.0), screen),
+            base,
+            frames,
+            hull,
+            hull_place,
+            time,
+            eye,
+            facing: Vec2::from_angle(aim),
+            visibility: vision::visibility_map(&view.level(place, &base), eye.truncate()),
+            light_maps,
+            noises: std::mem::take(&mut self.noises),
+            see_all: settings.debug,
+            biome: view.biome,
+            unseen: settings.unseen,
+            cos_half_view: settings.vision.cos_half(danger),
+            look: settings.look.shown(),
+            danger,
+            background_light: settings.background_light / 100.0,
+            scene,
+        }
+    }
+
+    /// Bodies, and what came off them.
+    fn add_bodies(&mut self, stage: &Stage, frames: &[Frame], scene: &mut Scene, dt: f32) {
+        let Stage { view, settings, place, floor_z, .. } = *stage;
+        let (me, entities) = (self.me(), &view.entities);
         self.motions.tidy(view);
         let now = self.now();
         for (entity, (plan, there)) in (&entities.anatomies, &entities.places).join() {
-            let Some(frame) = number(there.on) else { continue };
+            let Some(frame) = stage.number(there.on) else { continue };
             // Other decks are out of sight, but the stairs between are not. Neither is what is
             // going on below, outside.
             let stairs = entities.structures[there.on].layout.stairs_at(there.deck, there.pos);
@@ -614,18 +661,16 @@ impl Game {
                 }
             });
         }
-        let time = (view.tick as f32 - 1.0) * DT + self.unsimulated;
-        if settings.debug && entities.ships.has(place.on) {
-            scene.add_material_samples(time);
-        }
-        if settings.show_nav {
-            let nav = &entities.structures[place.on].nav;
-            scene.within(1, |scene| scene.add_nav(nav, place.deck));
-        }
+    }
+
+    /// Bullets, and what they leave behind.
+    fn add_shots(&mut self, stage: &Stage, scene: &mut Scene) {
+        let Stage { view, place, structures, .. } = *stage;
+        let now = self.now();
         self.effects.follow(&self.held);
         for (i, (on, _)) in structures.iter().enumerate() {
             let mut boxes = self.effects.draw(*on, |there, at| shows(view, place, there, at));
-            let bullets = entities.bullets.values().filter(|bullet| {
+            let bullets = view.entities.bullets.values().filter(|bullet| {
                 let at = bullet.at(view.tick, now);
                 let there = Place { on: bullet.on, deck: bullet.deck, pos: at.truncate() };
                 bullet.on == *on && shows(view, place, there, at)
@@ -636,9 +681,14 @@ impl Game {
             }));
             scene.within(i + 1, |scene| scene.add_boxes(boxes));
         }
+    }
 
+    /// The closest ceiling lights and flashes, with a light map for each.
+    fn room_lights(&mut self, stage: &Stage) -> (Vec<Light>, Arc<[f32]>) {
+        let Stage { view, place, eye, structures, .. } = *stage;
+        let entities = &view.entities;
         let mut lights = Vec::new();
-        for (on, frame) in &structures {
+        for (on, frame) in structures {
             for (deck, floor) in entities.structures[*on].layout.decks.iter().enumerate() {
                 for (index, light) in floor.lights.iter().enumerate() {
                     let height = Layout::deck_z(deck) + CEILING_LIGHT_HEIGHT;
@@ -671,37 +721,7 @@ impl Game {
             let pos = frame.to_world(at + Vec3::Z * 0.7);
             lights.push(Light { pos, range: 11.0, color, turn: frame.heading });
         }
-        scene.ceiling_lights = lights;
-
-        let ship = structures.iter().find(|(on, _)| entities.ships.has(*on));
-        // Nowhere, without a ship.
-        let nothing = (Rect::new(Vec2::ZERO, Vec2::ZERO), Frame::at(Vec3::splat(1e5)));
-        let (hull, hull_place) =
-            ship.map_or(nothing, |(on, frame)| (entities.structures[*on].layout.hull, *frame));
-
-        // It should ease in and out as slowly as it moves.
-        let danger = self.danger * self.danger * (3.0 - 2.0 * self.danger);
-        Picture {
-            camera: self.camera(eye + self.shake_offset() + self.recoil.extend(0.0), screen),
-            base,
-            frames,
-            hull,
-            hull_place,
-            time,
-            eye,
-            facing: Vec2::from_angle(aim),
-            visibility: vision::visibility_map(&view.level(place, &base), eye.truncate()),
-            light_maps,
-            noises: std::mem::take(&mut self.noises),
-            see_all: settings.debug,
-            biome: view.biome,
-            unseen: settings.unseen,
-            cos_half_view: settings.vision.cos_half(danger),
-            look: settings.look.shown(),
-            danger,
-            background_light: settings.background_light / 100.0,
-            scene,
-        }
+        (lights, light_maps)
     }
 
     /// The world between the last two ticks, so motion is smooth at any frame rate.
@@ -747,7 +767,8 @@ impl Game {
     }
 
     fn shake_offset(&self) -> Vec3 {
-        let time = self.world().tick as f32;
+        // Small enough to be precise.
+        let time = (self.world().tick % 1000) as f32;
         Vec3::new((time * 1.9).sin(), (time * 2.3).cos(), 0.0) * self.shake
     }
 
@@ -803,7 +824,6 @@ impl Game {
             };
             let right = Vec2::from_angle(CAMERA_YAW + self.turning).extend(0.0) * aim.radius;
             let shooting = &view.entities.crews[me].shooting;
-            let now = view.tick as f32 + self.now();
             let steady = view.wobble(me) == Vec2::ZERO;
             let center = pixels(aim.center);
             Crosshair {
@@ -812,7 +832,8 @@ impl Game {
                 radius: pixels(aim.center).distance(pixels(aim.center + right)),
                 on_target: aim.target.is_some(),
                 reloading: shooting.reloading.map(|(start, end)| {
-                    ((now - start as f32) / (end - start).max(1) as f32).clamp(0.0, 1.0)
+                    let since = view.tick.saturating_sub(start) as f32 + self.now();
+                    (since / (end - start).max(1) as f32).clamp(0.0, 1.0)
                 }),
                 empty: shooting.loaded[slot] == 0,
             }
@@ -852,6 +873,32 @@ impl Game {
     }
 }
 
+/// What the parts of a picture have in common.
+struct Stage<'a> {
+    view: &'a World,
+    settings: &'a Settings,
+    /// Where the player is.
+    place: Place,
+    eye: Vec3,
+    floor_z: f32,
+    /// What there is to stand on, closest first, as seen from `Picture::base`.
+    structures: &'a [(Entity, Frame)],
+}
+
+impl Stage<'_> {
+    /// Its place in `Picture::frames`, if it is drawn.
+    fn number(&self, on: Entity) -> Option<usize> {
+        self.structures.iter().position(|(other, _)| *other == on).map(|i| i + 1)
+    }
+}
+
+/// Seconds for decoration, `now` ticks after a tick. It starts again every four hours, as `f32` is
+/// not precise enough to count for as long as a server can run.
+pub fn clock(tick: u64, now: f32) -> f32 {
+    const PERIOD: u64 = 4 * 3600 * sim::TICK_RATE as u64;
+    ((tick % PERIOD) as f32 + now) * DT
+}
+
 /// Can someone at `me` see what is `at` this point, or hear it? It is relative to what `there` is on.
 /// Not if it is on another deck, but they can look down at what is outside.
 fn shows(view: &World, me: Place, there: Place, at: Vec3) -> bool {
@@ -886,6 +933,20 @@ mod tests {
 
     fn impact(ship: Entity) -> Vec<Event> {
         vec![Event::Impact { ship, pos: Vec2::ZERO, severity: 1.0 }]
+    }
+
+    #[test]
+    fn movement_is_smooth_on_a_server_that_has_run_for_months() {
+        let mut world = World::demo(SEED);
+        world.tick = 90 * 24 * 3600 * u64::from(sim::TICK_RATE);
+        let mut game = Game::alone(world);
+        let (mut input, mut settings) = (Input::scripted(0.0), Settings::default());
+        let mut last = game.frame(&mut input, Vec2::splat(100.0), &mut settings, DT).time;
+        for _ in 0..20 {
+            let now = game.frame(&mut input, Vec2::splat(100.0), &mut settings, DT).time;
+            assert!((now - last - DT).abs() < DT * 0.1, "from {last} to {now}");
+            last = now;
+        }
     }
 
     #[test]

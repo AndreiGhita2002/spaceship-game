@@ -8,6 +8,7 @@ use sim::{
     Blip, BlockKind, Display, DisplayKind, Entity, FlightMode, Join, RadarMode, StationKind, World,
 };
 
+use crate::game::clock;
 use crate::scene::{CAMERA_YAW, Instance, Layer, Scene, instance};
 
 const GREEN: Vec3 = vec3(0.3, 1.0, 0.5);
@@ -204,7 +205,7 @@ fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display)
         }
         // Damage goes through every deck for now.
         for damage in &entities.ships[ship].damage {
-            let blink = 0.7 + 0.3 * (world.tick as f32 * 0.12).sin();
+            let blink = 0.7 + 0.3 * (clock(world.tick, 0.0) * 7.2).sin();
             let size = Vec2::splat(0.1 + 0.2 * damage.severity);
             canvas.rect(on_map(damage.pos), size, 0.0, 2, RED * blink);
         }

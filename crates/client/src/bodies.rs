@@ -7,6 +7,7 @@ use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{Anatomy, BodyPlan, Entity, Limb, Parts, PlayerId, Pose, Role, World};
 
 use crate::{
+    game::clock,
     held::{Held, Holding},
     scene::{Instance, Layer, tumbling},
 };
@@ -64,7 +65,7 @@ impl Motions {
         }
         if world.alive(person) {
             // Breathing, each in their own time.
-            let time = (world.tick as f32 + now) * sim::DT + person.0 as f32;
+            let time = clock(world.tick, now) + person.0 as f32;
             pose.pivot.z += (time * 1.8).sin() * 0.006;
             pose.turn *= Quat::from_rotation_y((time * 1.8).sin() * 0.012 - hurt * 0.2);
         }
