@@ -3,7 +3,10 @@
 use std::f32::consts::PI;
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
-use sim::{Biome, Crew, Entity, FlightMode, Item, StationKind, Usable, World};
+use sim::{
+    Biome, BlockKind, Crew, Entity, FlightMode, Item, MachineKind, StationKind, Target, Usable,
+    World,
+};
 
 use crate::input::CTRL_CROUCHES;
 use crate::{
@@ -48,6 +51,8 @@ pub struct Settings {
     pub toggle_part: Option<usize>,
     /// The same, but throws the player this way, as an angle from where they look.
     pub knock: Option<f32>,
+    /// The same, but hits the closest wall or machine this hard.
+    pub wreck: Option<f32>,
     /// Get a new body in the next tick.
     pub respawn: bool,
     /// 0..100
@@ -71,6 +76,7 @@ impl Default for Settings {
             show_nav: false,
             toggle_part: None,
             knock: None,
+            wreck: None,
             respawn: false,
             volume: 60.0,
             restart: false,
@@ -127,9 +133,9 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             }
             None => {
                 if CTRL_CROUCHES {
-                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns\nClick: shoot\nR: reload\nWheel: zoom"
+                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom"
                 } else {
-                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns\nClick: shoot\nR: reload\nWheel: zoom"
+                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom"
                 }
             }
         }));
@@ -140,7 +146,8 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
         draw_crosshair(&ctx, crosshair);
     }
 
-    if let Some(prompt) = prompt(world, me, using) {
+    let prompt = prompt(world, me, using).map(String::from).or_else(|| repair_prompt(game));
+    if let Some(prompt) = prompt {
         label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {
             ui.label(RichText::new(prompt).size(20.0).strong());
         });
@@ -201,6 +208,9 @@ fn settings_window(
                         }
                     }
                 });
+                if ui.button("Damage the closest wall or machine").clicked() {
+                    settings.wreck = Some(90.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label("Blast from");
                     for (name, push) in [("ahead", PI), ("behind", 0.0)] {
@@ -237,6 +247,26 @@ fn settings_window(
             }
         },
     )
+}
+
+/// What the wrench does now.
+fn repair_prompt(game: &Game) -> Option<String> {
+    let world = game.world();
+    let target = game.repairing()?;
+    let name = match target {
+        Target::Segment(on, number) => {
+            let mut segments = world.entities.structures[on].layout.segments();
+            match segments.nth(number)?.1.kind {
+                BlockKind::Window => "window",
+                _ => "wall",
+            }
+        }
+        Target::Machine(machine) => match world.entities.machines.get(machine)?.kind {
+            MachineKind::Engine => "engine",
+            MachineKind::Battery => "battery",
+        },
+    };
+    Some(format!("[Hold click] Repair {name}: {:.0}%", world.state(target) * 100.0))
 }
 
 /// What E does now, or why nothing works.
@@ -484,6 +514,7 @@ fn item_name(item: Item) -> &'static str {
         Item::Pistol => "Pistol",
         Item::Rifle => "Rifle",
         Item::Shotgun => "Shotgun",
+        Item::Wrench => "Wrench",
     }
 }
 

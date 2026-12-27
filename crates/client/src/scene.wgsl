@@ -21,6 +21,10 @@ struct VsOut {
     // Where the material is attached: position and rotation. Each ship shares one space.
     @location(6) attached: vec3<f32>,
     @location(7) @interpolate(flat) turn: vec4<f32>,
+    // See `tear`
+    @location(8) @interpolate(flat) torn: vec4<f32>,
+    // For that: metres along the wall from its middle, and up, and its length and height
+    @location(9) on_wall: vec4<f32>,
 }
 
 @vertex
@@ -31,14 +35,25 @@ fn vs_scene(
     @location(3) size_opacity: vec4<f32>,
     @location(4) rotation: vec4<f32>,
     @location(5) color: vec3<f32>,
-    // z: which of the frames it is in
-    @location(6) material: vec3<f32>,
+    // z: which of the frames it is in, w: how much it is bent, in radians
+    @location(6) material: vec4<f32>,
     @location(7) arc: f32,
+    @location(8) torn: vec4<f32>,
 ) -> VsOut {
     var out: VsOut;
     let frame = globals.frames[i32(material.z)];
-    let local = rotate(rotation, pos * size_opacity.xyz) + pos_layer.xyz;
-    let local_normal = rotate(rotation, normal);
+    let bend = material.w;
+    var own = pos * size_opacity.xyz;
+    var own_normal = normal;
+    if bend != 0.0 {
+        // Around a point to its left, with the same length along the middle.
+        let radius = size_opacity.x / bend;
+        let turn = vec2<f32>(cos(pos.x * bend), sin(pos.x * bend));
+        own = vec3<f32>(turn.y * (radius - own.y), radius - turn.x * (radius - own.y), own.z);
+        own_normal = vec3<f32>(turn.x * normal.x - turn.y * normal.y, turn.y * normal.x + turn.x * normal.y, normal.z);
+    }
+    let local = rotate(rotation, own) + pos_layer.xyz;
+    let local_normal = rotate(rotation, own_normal);
     out.world = rotate(frame.turn, local) + frame.pos.xyz;
     out.normal = rotate(frame.turn, local_normal);
     out.clip = globals.view_proj * vec4<f32>(out.world, 1.0);
@@ -53,6 +68,14 @@ fn vs_scene(
     if arc >= 0.0 {
         out.surface = vec2<f32>(arc * size_opacity.x, pos.z * size_opacity.z + pos_layer.z);
     }
+    if bend != 0.0 && abs(normal.z) < 0.5 {
+        // By the direction that it faces, so that plates go on from one segment to the next.
+        let middle = rotate(rotation, vec3<f32>(0.0, -1.0, 0.0));
+        let angle = atan2(middle.y, middle.x) + pos.x * bend;
+        out.surface = vec2<f32>(angle * size_opacity.x / bend, local.z);
+    }
+    out.torn = torn;
+    out.on_wall = vec4<f32>(pos.xz, 1.0, 1.0) * size_opacity.xzxz;
     if out.layer == HEARD {
         out.attached = pos * 2.0;
     }
@@ -63,6 +86,32 @@ fn vs_scene(
         out.surface = vec2<f32>(arc * size_opacity.x, out.attached.z + PLATE.y * 0.5);
     }
     return out;
+}
+
+// How far a point on a damaged wall is from the next hole, in metres. Below 0 there is nothing left.
+// `torn` is either where the middles of its holes are and half of their widths, or if the wall is
+// gone, how much of it still hangs on to its neighbours at both ends, and -1 as y.
+fn tear(torn: vec4<f32>, on_wall: vec4<f32>) -> f32 {
+    if torn.y == 0.0 {
+        return 1.0;
+    }
+    let at = on_wall.xy;
+    let length = on_wall.z;
+    let height = on_wall.w;
+    let seed = fract(dot(torn, vec4<f32>(7.31, 3.17, 5.53, 2.71))) * 40.0;
+    let rough = (bumps(at * 6.5 + seed) - 0.5) * 0.24 + (bumps(at * 21.0 + seed) - 0.5) * 0.09;
+    if torn.y < 0.0 {
+        // More is left at the bottom.
+        let lean = 1.25 - 0.75 * at.y / height;
+        let start = select(-1.0, torn.x * lean - (at.x + length * 0.5), torn.x > 0.0);
+        let end = select(-1.0, torn.z * lean - (length * 0.5 - at.x), torn.z > 0.0);
+        return max(start, end) + rough * 0.7;
+    }
+    // Open at the top, as walls are cut off there anyway.
+    let above = min(0.32, height * 0.5) - at.y;
+    let first = max(abs(at.x - torn.x) - torn.y, above);
+    let second = max(abs(at.x - torn.z) - torn.w, above);
+    return min(first, select(1.0, second, torn.w > 0.0)) + rough;
 }
 
 struct CeilingLight {
@@ -366,7 +415,7 @@ fn behind_dust(color: vec3<f32>, pixel: vec2<f32>, far: f32) -> vec3<f32> {
 // Distance to the outside for dust.wgsl, drawn before everything else.
 @fragment
 fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
-    if in.color.a < 0.5 || in.layer == HEARD {
+    if in.color.a < 0.5 || in.layer == HEARD || tear(in.torn, in.on_wall) < 0.0 {
         discard;
     }
     if !is_outside(in.layer) {
@@ -430,15 +479,25 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
 }
 
 @fragment
-fn fs_scene(in: VsOut) -> Pixel {
+fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
+    let edge = tear(in.torn, in.on_wall);
+    if edge < 0.0 {
+        discard;
+    }
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
         discard;
     }
     let camera = globals.camera.xyz;
     // Lights the port and stern sides differently, as those are the ones the camera sees.
-    var normal = normalize(in.normal);
-    var surface = Surface(in.color.rgb, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
-    if in.material.x > 0.0 {
+    // Walls are hollow, which shows where they are torn.
+    let outer = normalize(select(-in.normal, in.normal, front));
+    var normal = outer;
+    var paint = in.color.rgb;
+    var surface = Surface(paint, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    if !front {
+        paint = vec3<f32>(0.022, 0.019, 0.017);
+        surface.color = paint;
+    } else if in.material.x > 0.0 {
         // Into the space of the material and back.
         let back = vec4<f32>(-in.turn.xyz, in.turn.w);
         let view = normalize(camera - in.world);
@@ -449,12 +508,16 @@ fn fs_scene(in: VsOut) -> Pixel {
         if in.layer == SAMPLE && material >= CONCRETE {
             spot = spot_on_ball(in.attached, own_normal, far);
         }
-        surface = material_surface(material, spot, rotate(back, view), in.color.rgb, in.material.y, far);
+        surface = material_surface(material, spot, rotate(back, view), paint, in.material.y, far);
         normal = rotate(in.turn, surface.normal);
         if in.layer == SAMPLE {
             return Pixel(vec4<f32>(encode(sample_light(surface, normal, view)), 1.0), about(1.0, in.normal, far));
         }
     }
+    // Bare metal right at the edge, and soot around it.
+    let soot = smoothstep(0.0, 0.16, edge - 0.02);
+    surface.color = mix(paint * 0.18, surface.color, soot);
+    surface.color = mix(vec3<f32>(0.42, 0.38, 0.33), surface.color, select(1.0, smoothstep(0.012, 0.03, edge), front));
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = surface.color;
     let outdoors = in.layer == OUTSIDE || in.layer == DRIFTING || in.layer == PLATFORM;
@@ -485,7 +548,7 @@ fn fs_scene(in: VsOut) -> Pixel {
 
     if is_outside(in.layer) {
         if in.layer == PLATFORM {
-            visible = platform_visibility(in.world, in.normal);
+            visible = platform_visibility(in.world, outer);
         } else {
             visible = outside_visibility(in.world);
         }
@@ -512,16 +575,16 @@ fn fs_scene(in: VsOut) -> Pixel {
     } else if in.layer == SHIP || in.layer == SCREEN || in.layer == OTHER_DECK {
         // Remembered without its lighting, which may have changed.
         // Wear is fainter too, so that the walls stay easy to make out.
-        let plain = mix(in.color.rgb, surface.color, 0.55);
+        let plain = mix(paint, surface.color, 0.55);
         let grey = dot(plain, vec3<f32>(0.3, 0.6, 0.1)) * sunlight;
         let remembered = grey * vec3<f32>(0.22, 0.26, 0.36);
         visible = seen(in.world.xy);
-        if is_hidden_side(in.world, in.normal) || (in.layer == OTHER_DECK && globals.output.w < 0.5) {
+        if is_hidden_side(in.world, outer) || (in.layer == OTHER_DECK && globals.output.w < 0.5) {
             visible = 0.0;
         }
         color = mix(remembered, color, visible);
     }
-    var facts = about(visible, normalize(in.normal), distance(in.world, camera));
+    var facts = about(visible, outer, distance(in.world, camera));
     if in.layer == SCREEN {
         // No direction gets this far, so post.wgsl knows where nothing covers the display.
         facts.y = 1.0;

@@ -1,7 +1,10 @@
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{AGENT_RADIUS, Ledge, NavMesh, NavPolygon, Rect};
+use crate::{
+    AGENT_RADIUS, Condition, Gates, Ledge, NavMesh, NavPolygon, Rect, Rng, Slat, Toughness,
+    shapes::{self, Shape},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockKind {
@@ -10,8 +13,12 @@ pub enum BlockKind {
     Window,
     /// Low clutter: blocks bodies, and bullets that fly low.
     Furniture,
+    /// See `Machine`. Like furniture.
+    Machine,
     /// A closed hatch. Only `World::level` makes these, as hatches can open.
     Hatch,
+    /// What is left of a damaged wall below a hole.
+    Breach,
 }
 
 impl BlockKind {
@@ -24,6 +31,8 @@ impl BlockKind {
         match self {
             Self::Wall | Self::Window | Self::Hatch => DECK_HEIGHT,
             Self::Furniture => 0.6,
+            Self::Machine => 1.1,
+            Self::Breach => BREACH_HEIGHT,
         }
     }
 
@@ -33,16 +42,134 @@ impl BlockKind {
         match self {
             Self::Wall | Self::Hatch => 1.3,
             Self::Window => 0.35,
-            Self::Furniture => self.height(),
+            Self::Furniture | Self::Machine | Self::Breach => self.height(),
         }
     }
 }
 
-/// A solid piece of the ship. All of them make holes in the navmesh.
+/// A solid piece of the ship.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Block {
-    pub rect: Rect,
+    pub shape: Slat,
     pub kind: BlockKind,
+}
+
+/// A piece of wall that can be damaged and destroyed. All walls are made of them. Here nothing
+/// changes: how healthy they are is in `Walls`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    /// The ends, in the middle of the wall. Segments that belong together share them.
+    pub ends: [Vec2; 2],
+    /// How much it turns to the left on the way from one end to the other, in radians. Only what is
+    /// drawn is round: for everything else it is straight, which is nearly the same.
+    pub bend: f32,
+    /// How far it sticks out past its ends, to close corners.
+    pub past: [f32; 2],
+    /// `Wall` or `Window`.
+    pub kind: BlockKind,
+    /// Is the outside on the other side?
+    pub hull: bool,
+}
+
+/// In a damaged segment. People can see and shoot through it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hole {
+    /// In metres from the middle of the segment, towards its second end.
+    pub at: f32,
+    /// Half of its width.
+    pub half: f32,
+}
+
+impl Segment {
+    /// In a straight line, and without `past`.
+    pub fn length(&self) -> f32 {
+        self.ends[0].distance(self.ends[1])
+    }
+
+    pub fn middle(&self) -> Vec2 {
+        self.ends[0].midpoint(self.ends[1])
+    }
+
+    pub fn toughness(&self) -> Toughness {
+        match self.kind {
+            BlockKind::Window => Toughness { health: 60.0, armour: 15.0 },
+            _ => Toughness { health: 150.0, armour: 15.0 },
+        }
+    }
+
+    pub fn shape(&self) -> Slat {
+        let [a, b] = self.ends;
+        let along = (b - a).normalize();
+        Slat::between(a - along * self.past[0], b + along * self.past[1], WALL_THICKNESS)
+    }
+
+    /// Where it has holes while it is damaged, in order. Always the same ones.
+    pub fn holes(&self) -> Vec<Hole> {
+        let at = (self.middle() * 100.0).round().as_ivec2();
+        let mut rng = Rng((at.x as u32 as u64) << 32 | at.y as u32 as u64);
+        let length = self.length();
+        let count = if length > 1.0 { 2 } else { 1 };
+        let room = length / count as f32;
+        let hole = |i: usize| {
+            let half = (rng.range(0.13, 0.3)).min(room * 0.36);
+            let spare = room * 0.5 - half - 0.06;
+            let at = (i as f32 + 0.5) * room - length * 0.5 + rng.range(-spare, spare);
+            Hole { at, half }
+        };
+        (0..count).map(hole).collect()
+    }
+
+    /// What is left of it.
+    pub fn blocks(&self, condition: Condition) -> Vec<Block> {
+        let shape = self.shape();
+        let part = |from: f32, to: f32, kind| {
+            let shape = Slat {
+                middle: self.middle() + shape.along * (from + to) * 0.5,
+                half: vec2((to - from) * 0.5, shape.half.y),
+                ..shape
+            };
+            Block { shape, kind }
+        };
+        match condition {
+            Condition::Whole => vec![Block { shape, kind: self.kind }],
+            Condition::Destroyed => Vec::new(),
+            Condition::Damaged => {
+                let mut left = -self.length() * 0.5 - self.past[0];
+                let mut blocks = Vec::new();
+                for Hole { at, half } in self.holes() {
+                    blocks.push(part(left, at - half, self.kind));
+                    blocks.push(part(at - half, at + half, BlockKind::Breach));
+                    left = at + half;
+                }
+                blocks.push(part(left, self.length() * 0.5 + self.past[1], self.kind));
+                blocks
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineKind {
+    /// Pushes the ship.
+    Engine,
+    /// Feeds the lights.
+    Battery,
+}
+
+impl MachineKind {
+    pub fn toughness(self) -> Toughness {
+        match self {
+            Self::Engine => Toughness { health: 240.0, armour: 16.0 },
+            Self::Battery => Toughness { health: 120.0, armour: 15.0 },
+        }
+    }
+}
+
+/// Where a machine is. How healthy it is, is in the `Machine` component.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MachineSpot {
+    pub kind: MachineKind,
+    pub rect: Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -107,7 +234,11 @@ pub struct Display {
 /// One floor.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
-    pub blocks: Vec<Block>,
+    pub segments: Vec<Segment>,
+    /// Clutter.
+    pub furniture: Vec<Rect>,
+    /// Also those outside of the hull.
+    pub machines: Vec<MachineSpot>,
     pub stations: Vec<StationSpot>,
     pub hatches: Vec<Hatch>,
     pub displays: Vec<Display>,
@@ -137,7 +268,9 @@ impl Stairs {
 /// its own `Frame`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
-    /// The outline.
+    /// The edge of the floors. Convex and counter-clockwise.
+    pub outline: Vec<Vec2>,
+    /// Around the outline.
     pub hull: Rect,
     /// From the top down: deck 0 has its floor at z = 0.
     pub decks: Vec<Deck>,
@@ -147,7 +280,11 @@ pub struct Layout {
 /// Vertical distance between two decks.
 pub const DECK_HEIGHT: f32 = 2.5;
 
-const WALL_THICKNESS: f32 = 0.3;
+pub const WALL_THICKNESS: f32 = 0.3;
+/// Walls are cut into segments of about this length.
+const SEGMENT: f32 = 1.5;
+/// Below holes in damaged walls.
+const BREACH_HEIGHT: f32 = 0.4;
 /// Between stairs and the edge of the floor above them.
 const EDGE: f32 = 0.01;
 /// How far an open hatch reaches out of the hull.
@@ -159,13 +296,30 @@ enum Gap {
 }
 use Gap::{Door, Window};
 
+/// Of the demo ship, at the bow on the starboard side.
+const CURVE: f32 = 4.0;
+
 impl Layout {
+    fn new(outline: Vec<Vec2>, decks: Vec<Deck>) -> Self {
+        let min = outline.iter().copied().reduce(Vec2::min).unwrap_or_default();
+        let max = outline.iter().copied().reduce(Vec2::max).unwrap_or_default();
+        let mut layout = Self { outline, hull: Rect { min, max }, decks, stairs: Vec::new() };
+        let outline = &layout.outline;
+        for segment in layout.decks.iter_mut().flat_map(|deck| &mut deck.segments) {
+            let at_edge = |p: &Vec2| shapes::nearest(outline, *p).distance.abs() < 0.01;
+            segment.hull = segment.ends.iter().all(at_edge);
+        }
+        layout
+    }
+
     pub fn demo() -> Self {
-        let mut ship = Self {
-            hull: Rect::new(vec2(-6.0, -10.0), vec2(6.0, 10.0)),
-            decks: vec![Deck::main(), Deck::lower()],
-            stairs: Vec::new(),
-        };
+        let mut outline = vec![vec2(-6.0, 10.0), vec2(-6.0, -10.0), vec2(6.0, -10.0)];
+        // The same points as the walls.
+        for segment in Deck::curve().segments {
+            outline.push(segment.ends[0]);
+        }
+        outline.push(vec2(6.0 - CURVE, 10.0));
+        let mut ship = Self::new(outline, vec![Deck::main(), Deck::lower()]);
         // Along the starboard side of the hall, going down towards the stern.
         let rect = Rect::new(vec2(4.4, -3.2), vec2(5.85, 0.8));
         ship.stairs.push(Stairs { upper_deck: 0, rect, down: Vec2::NEG_Y });
@@ -175,20 +329,50 @@ impl Layout {
     /// An open platform next to where the ship starts. Placeholder: a hut and some crates.
     pub fn landing() -> Self {
         let mut deck = Deck::default();
-        deck.wall_x(4.0, 3.0, 8.0, &[]);
-        deck.wall_x(10.0, 3.0, 8.0, &[Window(4.5, 6.5)]);
-        deck.wall_y(3.0, 4.0, 10.0, &[Door(6.0, 7.8)]);
-        deck.wall_y(8.0, 4.0, 10.0, &[]);
+        let corners = [true; 2];
+        deck.wall_x(4.0, [3.0, 8.0], corners, &[]);
+        deck.wall_x(10.0, [3.0, 8.0], corners, &[Window(4.5, 6.5)]);
+        deck.wall_y(3.0, [4.0, 10.0], corners, &[Door(6.0, 7.8)]);
+        deck.wall_y(8.0, [4.0, 10.0], corners, &[]);
         deck.furniture(vec2(-7.0, 5.0), vec2(-5.4, 6.6));
         deck.furniture(vec2(-6.4, -9.0), vec2(-4.0, -7.0));
         deck.furniture(vec2(1.0, -13.0), vec2(4.0, -11.6));
         deck.furniture(vec2(5.6, 8.0), vec2(7.6, 9.4));
         deck.lights.extend([vec2(-3.0, 9.0), vec2(0.0, -4.0)]);
-        Self {
-            hull: Rect::new(vec2(-9.5, -17.0), vec2(9.5, 17.0)),
-            decks: vec![deck],
-            stairs: Vec::new(),
-        }
+        let outline = Rect::new(vec2(-9.5, -17.0), vec2(9.5, 17.0)).corners().to_vec();
+        Self::new(outline, vec![deck])
+    }
+
+    /// Is this above or below its floors?
+    pub fn covers(&self, pos: Vec2) -> bool {
+        self.hull.contains(pos) && shapes::contains(&self.outline, pos)
+    }
+
+    /// The number of the first segment of a deck, when counting those of all decks. That is also its
+    /// place in `Walls`, and its gate in the navmesh.
+    pub fn first_segment(&self, deck: usize) -> usize {
+        self.decks[..deck].iter().map(|deck| deck.segments.len()).sum()
+    }
+
+    /// All segments, and which deck they are on, in the order of their numbers.
+    pub fn segments(&self) -> impl Iterator<Item = (usize, &Segment)> {
+        let decks = self.decks.iter().enumerate();
+        decks.flat_map(|(i, deck)| deck.segments.iter().map(move |segment| (i, segment)))
+    }
+
+    /// What other things bump into: the hull, and what sticks out of it. All convex.
+    pub(crate) fn shell(&self) -> Vec<Shape> {
+        let machines = self.decks.iter().flat_map(|deck| &deck.machines);
+        let outside = machines.filter(|spot| !self.covers(spot.rect.center()));
+        let shapes = outside.map(|spot| spot.rect.corners().to_vec());
+        [self.outline.clone()].into_iter().chain(shapes).collect()
+    }
+
+    /// The floor of a deck, without the holes for stairs, in convex pieces.
+    pub(crate) fn floor(&self, deck: usize) -> Vec<Shape> {
+        let holes = self.stairs.iter().filter(|stairs| stairs.upper_deck == deck);
+        let holes: Vec<Shape> = holes.map(|stairs| stairs.rect.corners().to_vec()).collect();
+        shapes::cut_all(vec![self.outline.clone()], &holes)
     }
 
     /// The stairs under someone standing at `pos` on `deck`.
@@ -203,34 +387,28 @@ impl Layout {
         -(deck as f32) * DECK_HEIGHT
     }
 
-    /// The floor of this layout. Nothing else should care which shapes it was made from: a curved
-    /// ship would make its polygons in another way.
+    /// The floor of this layout. Nothing else should care which shapes it was made from. Segments of
+    /// walls are gates, with the number of the segment, and the hatches come after them.
     pub fn nav_mesh(&self) -> NavMesh {
         let (mut polygons, mut ledges) = (Vec::new(), Vec::new());
-        let mut gates = 0_u8..;
+        let mut hatches = self.segments().count()..;
+        debug_assert!(hatches.start < Gates::MAX - 32, "too many walls");
         for (index, deck) in self.decks.iter().enumerate() {
-            let solid: Vec<Rect> = deck.blocks.iter().map(|b| b.rect.grow(AGENT_RADIUS)).collect();
-            let mut add = |area: Rect, solid: &[Rect], gate, height: &dyn Fn(Vec2) -> f32| {
-                polygons.extend(free_space(area, solid).into_iter().map(|rect| {
-                    let Rect { min, max } = rect;
-                    let corners = [min, vec2(max.x, min.y), max, vec2(min.x, max.y)];
-                    NavPolygon {
-                        deck: index,
-                        gate,
-                        corners: corners.map(|c| c.extend(height(c))).to_vec(),
-                    }
-                }));
+            let polygon = |shape: Shape, gates: &[u16], height: &dyn Fn(Vec2) -> f32| NavPolygon {
+                deck: index,
+                gates: gates.to_vec(),
+                corners: shape.into_iter().map(|c| c.extend(height(c))).collect(),
             };
-            let mut ledge = |area: Rect, solid: &[Rect], outside| {
-                ledges.extend(free_space(area, solid).into_iter().map(|Rect { min, max }| {
-                    let corners = [min, vec2(max.x, min.y), max, vec2(min.x, max.y)];
-                    let corners = corners.map(|c| c.extend(Self::deck_z(index))).to_vec();
-                    Ledge { area: NavPolygon { deck: index, gate: None, corners }, outside }
-                }));
-            };
+            let flat = |_| Self::deck_z(index);
+            let first = self.first_segment(index);
+            let walls: Vec<Slat> =
+                deck.segments.iter().map(|s| s.shape().grow(AGENT_RADIUS)).collect();
+            let fixed: Vec<Slat> = deck.fixed().map(|b| b.shape.grow(AGENT_RADIUS)).collect();
+            let solid = [&fixed[..], &walls].concat();
+            let zones = wall_zones(first, &walls);
             // Stairs belong to the upper deck down to halfway, and to the lower one from there.
             let on_deck = |s: &&Stairs| s.upper_deck == index || s.upper_deck + 1 == index;
-            let mut not_flat = solid.clone();
+            let mut not_flat = Vec::new();
             for stairs in self.stairs.iter().filter(on_deck) {
                 let above = stairs.upper_deck == index;
                 let end = if above { -stairs.down } else { stairs.down };
@@ -244,35 +422,98 @@ impl Layout {
                     Rect::new(at - along, at + along).grow(AGENT_RADIUS)
                 };
                 let across = end.perp();
-                not_flat.push(stairs.rect);
+                not_flat.push(Slat::from(stairs.rect));
                 if above {
-                    ledge(stairs.rect, &solid, false);
+                    let area = stairs.rect.corners();
+                    for shape in free_space(&area, &solid) {
+                        ledges.push(Ledge { area: polygon(shape, &[], &flat), outside: false });
+                    }
+                    for (zone, gates) in &zones {
+                        let (Some(hole), _) = shapes::cut(zone, &area) else { continue };
+                        ledges.push(Ledge { area: polygon(hole, gates, &flat), outside: false });
+                    }
                 } else {
-                    not_flat.extend([edge(across), edge(-across), edge(-end)]);
+                    not_flat.extend([edge(across), edge(-across), edge(-end)].map(Slat::from));
                 }
                 // A bit narrower than the hole: nobody at its edge should be on both floors.
                 let side = end.perp().abs() * (half - EDGE);
                 let area = Rect::new(middle - side, middle + side + end * half);
-                add(area, &solid, None, &|pos| {
-                    Self::deck_z(stairs.upper_deck) - stairs.progress(pos) * DECK_HEIGHT
-                });
+                polygons.extend(free_space(&area.corners(), &solid).into_iter().map(|shape| {
+                    polygon(shape, &[], &|pos| {
+                        Self::deck_z(stairs.upper_deck) - stairs.progress(pos) * DECK_HEIGHT
+                    })
+                }));
             }
             for hatch in &deck.hatches {
-                let gate = gates.next();
-                add(hatch.passage(), &solid, gate, &|_| Self::deck_z(index));
-                not_flat.push(hatch.passage());
+                let gate = hatches.next().map_or(0, |gate| gate as u16);
+                let passage = hatch.passage();
+                let shapes = free_space(&passage.corners(), &solid);
+                polygons.extend(shapes.into_iter().map(|shape| polygon(shape, &[gate], &flat)));
+                not_flat.push(passage.into());
             }
+
             // Usually there are walls along the edge, but not everywhere.
-            let around = [&solid[..], &[self.hull]].concat();
-            ledge(self.hull.grow(RAMP_LENGTH + 1.0), &around, true);
-            add(self.hull, &not_flat, None, &|_| Self::deck_z(index));
+            let around = self.hull.grow(RAMP_LENGTH + 1.0).corners();
+            for shape in shapes::cut_all(free_space(&around, &solid), [&self.outline]) {
+                ledges.push(Ledge { area: polygon(shape, &[], &flat), outside: true });
+            }
+            let blocked = [&solid[..], &not_flat].concat();
+            let floor = free_space(&self.outline, &blocked);
+            polygons.extend(floor.into_iter().map(|shape| polygon(shape, &[], &flat)));
+            // Where walls are now, there is floor on one side of the edge and none on the other.
+            let taken = [&fixed[..], &not_flat].concat();
+            let taken: Vec<Shape> = taken.iter().map(|slat| slat.corners().to_vec()).collect();
+            for (zone, gates) in zones {
+                let (inside, outside) = shapes::cut(&zone, &self.outline);
+                for shape in shapes::cut_all(outside, &taken) {
+                    ledges.push(Ledge { area: polygon(shape, &gates, &flat), outside: true });
+                }
+                for shape in shapes::cut_all(Vec::from_iter(inside), &taken) {
+                    polygons.push(polygon(shape, &gates, &flat));
+                }
+            }
         }
         NavMesh { ledges, ..NavMesh::new(polygons) }
     }
 }
 
+/// Where segments of walls keep bodies out, in pieces that don't overlap, and all segments that do so
+/// there. `first` is the number of the first one.
+fn wall_zones(first: usize, walls: &[Slat]) -> Vec<(Shape, Vec<u16>)> {
+    let mut zones: Vec<(Shape, Vec<u16>)> = Vec::new();
+    for (i, wall) in walls.iter().enumerate() {
+        let (gate, wall) = ((first + i) as u16, wall.corners().to_vec());
+        let mut alone = vec![wall.clone()];
+        let mut next = Vec::new();
+        for (zone, gates) in zones {
+            let (both, outside) = shapes::cut(&zone, &wall);
+            if let Some(both) = both {
+                alone = shapes::cut_all(alone, [&zone]);
+                next.push((both, [&gates[..], &[gate]].concat()));
+            }
+            next.extend(outside.into_iter().map(|shape| (shape, gates.clone())));
+        }
+        next.extend(alone.into_iter().map(|shape| (shape, vec![gate])));
+        zones = next;
+    }
+    zones
+}
+
+/// Splits the parts of a convex `area` outside of everything `solid` into convex pieces.
+fn free_space(area: &[Vec2], solid: &[Slat]) -> Vec<Shape> {
+    // Straight ones make large rectangles, and the others are cut out of those.
+    let straight: Vec<Rect> = solid.iter().filter_map(Slat::straight).collect();
+    let slanted = solid.iter().filter(|slat| slat.straight().is_none());
+    let slanted: Vec<Shape> = slanted.map(|slat| slat.corners().to_vec()).collect();
+    let min = area.iter().copied().reduce(Vec2::min).unwrap_or_default();
+    let max = area.iter().copied().reduce(Vec2::max).unwrap_or_default();
+    let shapes = free_rectangles(Rect { min, max }, &straight).into_iter();
+    let shapes = shapes.filter_map(|rect| shapes::cut(&rect.corners(), area).0).collect();
+    shapes::cut_all(shapes, &slanted)
+}
+
 /// Splits the parts of `area` outside of all `solid` rectangles into rectangles.
-fn free_space(area: Rect, solid: &[Rect]) -> Vec<Rect> {
+fn free_rectangles(area: Rect, solid: &[Rect]) -> Vec<Rect> {
     // Lines along every edge make a grid, where each cell is either free or not.
     let lines = |axis: usize| {
         let edges = solid.iter().flat_map(|r| [r.min[axis], r.max[axis]]);
@@ -322,7 +563,7 @@ impl Deck {
         deck.displays.extend([
             display(DisplayKind::Telemetry, vec2(-1.7, 7.9), vec2(1.7, 9.6)),
             display(DisplayKind::ShipMap, vec2(-5.6, 6.7), vec2(-2.1, 9.5)),
-            display(DisplayKind::EnvironmentMap, vec2(2.2, 6.4), vec2(5.4, 9.6)),
+            display(DisplayKind::EnvironmentMap, vec2(1.95, 6.3), vec2(4.55, 8.9)),
         ]);
         deck.lights.extend([
             vec2(-3.0, 7.5), // bridge
@@ -334,19 +575,23 @@ impl Deck {
             vec2(3.0, -7.0),
         ]);
         // Hull. Gap positions are absolute coordinates along the wall.
-        deck.wall_x(10.0, -6.0, 6.0, &[Window(-4.5, 4.5)]);
-        deck.wall_x(-10.0, -6.0, 6.0, &[]);
-        deck.wall_y(-6.0, -10.0, 10.0, &[Window(-1.5, 2.5), Window(6.5, 8.5)]);
-        deck.wall_y(6.0, -10.0, 10.0, &[Window(-8.0, -6.0), Window(-1.5, 3.0), Window(6.5, 8.5)]);
+        let (corners, ends) = ([true; 2], [false; 2]);
+        deck.wall_x(10.0, [-6.0, 6.0 - CURVE], [true, false], &[Window(-4.5, 1.3)]);
+        deck.wall_x(-10.0, [-6.0, 6.0], corners, &[]);
+        deck.wall_y(-6.0, [-10.0, 10.0], corners, &[Window(-1.5, 2.5), Window(6.5, 8.5)]);
+        let windows = [Window(-8.0, -6.0), Window(-1.5, 3.0)];
+        deck.wall_y(6.0, [-10.0, 10.0 - CURVE], [true, false], &windows);
+        deck.segments.extend(Self::curve().segments);
         // Interior.
-        deck.wall_x(5.0, -6.0, 6.0, &[Door(1.0, 2.8)]);
-        deck.wall_x(-4.0, -6.0, 6.0, &[Door(2.0, 3.8)]);
-        deck.wall_y(-1.0, -4.0, 5.0, &[Door(-0.5, 1.3)]);
+        deck.wall_x(5.0, [-6.0, 6.0], ends, &[Door(1.0, 2.8)]);
+        deck.wall_x(-4.0, [-6.0, 6.0], ends, &[Door(2.0, 3.8)]);
+        deck.wall_y(-1.0, [-4.0, 5.0], ends, &[Door(-0.5, 1.3)]);
 
         deck.furniture(vec2(-5.6, -3.6), vec2(-4.4, -1.6)); // bunk
         deck.furniture(vec2(-5.6, 2.8), vec2(-4.4, 4.7)); // bunk
         deck.furniture(vec2(4.6, 3.6), vec2(5.6, 4.6)); // crate
-        deck.furniture(vec2(-3.5, -8.4), vec2(0.5, -6.2)); // engine
+        let rect = Rect::new(vec2(-3.5, -8.0), vec2(-1.1, -6.6));
+        deck.machines.push(MachineSpot { kind: MachineKind::Battery, rect });
         deck
     }
 
@@ -361,59 +606,109 @@ impl Deck {
             vec2(-2.8, -7.7),  // storage
             vec2(2.8, -7.7),
         ]);
-        deck.wall_x(10.0, -6.0, 6.0, &[]);
-        deck.wall_x(-10.0, -6.0, 6.0, &[Window(-2.0, 2.0)]);
-        deck.wall_y(-6.0, -10.0, 10.0, &[Window(-4.0, -1.0), Window(4.0, 7.0)]);
-        deck.wall_y(6.0, -10.0, 10.0, &[Door(3.0, 5.6), Window(6.6, 8.6)]);
+        let (corners, ends) = ([true; 2], [false; 2]);
+        deck.wall_x(10.0, [-6.0, 6.0 - CURVE], [true, false], &[]);
+        deck.wall_x(-10.0, [-6.0, 6.0], corners, &[Window(-2.0, 2.0)]);
+        deck.wall_y(-6.0, [-10.0, 10.0], corners, &[Window(-4.0, -1.0), Window(4.0, 7.0)]);
+        deck.wall_y(6.0, [-10.0, 10.0 - CURVE], [true, false], &[Door(3.0, 5.6)]);
+        deck.segments.extend(Self::curve().segments);
         let hatch = Rect::new(vec2(5.85, 3.0), vec2(6.15, 5.6));
         deck.hatches.push(Hatch { rect: hatch, outwards: Vec2::X });
-        deck.wall_x(2.0, -6.0, 6.0, &[Door(1.0, 2.8)]);
-        deck.wall_x(-5.5, -6.0, 6.0, &[Door(1.0, 2.8)]);
-        deck.wall_y(-1.0, -5.5, 2.0, &[Door(-2.6, -0.8)]);
+        deck.wall_x(2.0, [-6.0, 6.0], ends, &[Door(1.0, 2.8)]);
+        deck.wall_x(-5.5, [-6.0, 6.0], ends, &[Door(1.0, 2.8)]);
+        deck.wall_y(-1.0, [-5.5, 2.0], ends, &[Door(-2.6, -0.8)]);
+        for x in [-3.2, 3.2] {
+            // Up to the wall.
+            let rect = Rect::new(vec2(x - 0.9, -12.2), vec2(x + 0.9, -10.15));
+            deck.machines.push(MachineSpot { kind: MachineKind::Engine, rect });
+        }
 
         deck.furniture(vec2(-4.6, 7.0), vec2(-2.4, 9.0)); // cargo
         deck.furniture(vec2(-4.4, 4.0), vec2(-3.0, 5.4)); // cargo
-        deck.furniture(vec2(2.6, 6.6), vec2(4.6, 8.8)); // cargo
+        deck.furniture(vec2(2.2, 6.4), vec2(3.9, 8.2)); // cargo
         deck.furniture(vec2(-5.6, 0.4), vec2(-2.6, 1.5)); // workbench
         deck.furniture(vec2(-5.4, -9.4), vec2(-4.2, -6.6)); // shelves
         deck.furniture(vec2(3.6, -9.4), vec2(5.4, -8.0)); // barrels
         deck
     }
 
+    /// The round corner of the demo ship.
+    fn curve() -> Self {
+        let mut deck = Self::default();
+        let middle = vec2(6.0, 10.0) - CURVE;
+        let windows = [Window(1.5, 4.8)];
+        let length = CURVE * std::f32::consts::FRAC_PI_2;
+        deck.wall([0.0, length], [false; 2], 1.0 / CURVE, &windows, |along| {
+            middle + Vec2::from_angle(along / CURVE) * CURVE
+        });
+        deck
+    }
+
     fn furniture(&mut self, a: Vec2, b: Vec2) {
-        self.blocks.push(Block { rect: Rect::new(a, b), kind: BlockKind::Furniture });
+        self.furniture.push(Rect::new(a, b));
     }
 
     /// Wall running along X at the given `y`. `gaps` must be in increasing order.
-    fn wall_x(&mut self, y: f32, from: f32, to: f32, gaps: &[Gap]) {
-        self.wall(from, to, gaps, |along, side| vec2(along, y + side));
+    fn wall_x(&mut self, y: f32, range: [f32; 2], corners: [bool; 2], gaps: &[Gap]) {
+        self.wall(range, corners, 0.0, gaps, |along| vec2(along, y));
     }
 
     /// Wall running along Y at the given `x`. `gaps` must be in increasing order.
-    fn wall_y(&mut self, x: f32, from: f32, to: f32, gaps: &[Gap]) {
-        self.wall(from, to, gaps, |along, side| vec2(x + side, along));
+    fn wall_y(&mut self, x: f32, range: [f32; 2], corners: [bool; 2], gaps: &[Gap]) {
+        self.wall(range, corners, 0.0, gaps, |along| vec2(x, along));
     }
 
-    fn wall(&mut self, from: f32, to: f32, gaps: &[Gap], at: impl Fn(f32, f32) -> Vec2) {
-        let half = WALL_THICKNESS * 0.5;
+    /// A wall through the points that `at` returns, which must be as far apart as the numbers it
+    /// gets. `corners` says at which ends another wall goes off to the side, and `curve` how much it
+    /// turns to the left with each metre.
+    fn wall(
+        &mut self,
+        [from, to]: [f32; 2],
+        corners: [bool; 2],
+        curve: f32,
+        gaps: &[Gap],
+        at: impl Fn(f32) -> Vec2,
+    ) {
         let mut add = |a: f32, b: f32, kind| {
-            let rect = Rect::new(at(a, -half), at(b, half));
-            self.blocks.push(Block { rect, kind });
+            let count = ((b - a) / SEGMENT).round().max(1.0);
+            let step = (b - a) / count;
+            for i in 0..count as usize {
+                let start = a + step * i as f32;
+                let end = a + step * (i + 1) as f32;
+                let past = [corners[0] && start - from < 1e-3, corners[1] && to - end < 1e-3];
+                self.segments.push(Segment {
+                    ends: [at(start), at(end)],
+                    bend: curve * step,
+                    past: past.map(|past| if past { WALL_THICKNESS * 0.5 } else { 0.0 }),
+                    kind,
+                    hull: false,
+                });
+            }
         };
-        // Overshoot the ends so corners are closed.
-        let mut cursor = from - half;
+        let mut cursor = from;
         for gap in gaps {
-            let (start, end) = match *gap {
-                Door(a, b) => (a, b),
-                Window(a, b) => {
-                    add(a, b, BlockKind::Window);
-                    (a, b)
-                }
-            };
+            let (Door(start, end) | Window(start, end)) = *gap;
             add(cursor, start, BlockKind::Wall);
+            if matches!(gap, Window(..)) {
+                add(start, end, BlockKind::Window);
+            }
             cursor = end;
         }
-        add(cursor, to + half, BlockKind::Wall);
+        add(cursor, to, BlockKind::Wall);
+    }
+
+    /// Everything solid that is never gone.
+    pub fn fixed(&self) -> impl Iterator<Item = Block> + '_ {
+        let block = |rect: Rect, kind| Block { shape: rect.into(), kind };
+        let furniture = self.furniture.iter().map(move |rect| block(*rect, BlockKind::Furniture));
+        let machines = self.machines.iter().map(move |spot| block(spot.rect, BlockKind::Machine));
+        furniture.chain(machines)
+    }
+
+    /// Everything solid while nothing is damaged.
+    pub fn blocks(&self) -> Vec<Block> {
+        let walls = self.segments.iter().flat_map(|segment| segment.blocks(Condition::Whole));
+        self.fixed().chain(walls).collect()
     }
 
     /// Distance to the first block matching `stops`, or `max`.
@@ -424,7 +719,7 @@ impl Deck {
         max: f32,
         stops: impl Fn(BlockKind) -> bool,
     ) -> f32 {
-        raycast(&self.blocks, origin, dir, max, stops)
+        raycast(&self.blocks(), origin, dir, max, stops)
     }
 }
 
@@ -439,6 +734,6 @@ pub(crate) fn raycast(
     blocks
         .iter()
         .filter(|b| stops(b.kind))
-        .filter_map(|b| b.rect.raycast(origin, dir))
+        .filter_map(|b| b.shape.raycast(origin, dir))
         .fold(max, f32::min)
 }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use glam::Vec2;
-use sim::{BlockKind, Entity, Join, Level, World};
+use sim::{BlockKind, Condition, Entity, Join, Level, World};
 
 /// Half of the 120 degree view cone.
 const HALF_CONE: f32 = PI / 3.0;
@@ -69,7 +69,7 @@ pub struct DeckLight {
 }
 
 /// Visibility maps of ceiling lights, each in the space of the frame it is in, so that they only
-/// change when a hatch opens or closes.
+/// change when a hatch opens or closes, or a wall is damaged.
 #[derive(Default)]
 pub struct LightMaps {
     decks: BTreeMap<(Entity, usize), DeckMaps>,
@@ -80,6 +80,8 @@ pub struct LightMaps {
 struct DeckMaps {
     /// Which of its hatches were closed.
     closed: Vec<bool>,
+    /// Of all walls of what it belongs to.
+    walls: Vec<Condition>,
     /// One for each light.
     maps: Vec<Vec<f32>>,
 }
@@ -96,12 +98,14 @@ impl LightMaps {
                 .filter(|(_, (_, place))| (place.on, place.deck) == (*on, *deck))
                 .map(|(_, (door, _))| door.blocks_sight())
                 .collect();
+            let layout = &world.entities.structures[*on].layout;
+            let walls: Vec<_> = world.entities.walls[*on].conditions(layout).collect();
             let known = self.decks.get(&(*on, *deck));
-            if known.is_none_or(|known| known.closed != closed) {
+            if known.is_none_or(|known| known.closed != closed || known.walls != walls) {
                 let level = world.deck_level(*on, *deck);
-                let lights = &world.entities.structures[*on].layout.decks[*deck].lights;
+                let lights = &layout.decks[*deck].lights;
                 let maps = lights.iter().map(|light| visibility_map(&level, *light)).collect();
-                self.decks.insert((*on, *deck), DeckMaps { closed, maps });
+                self.decks.insert((*on, *deck), DeckMaps { closed, walls, maps });
                 changed = true;
             }
         }

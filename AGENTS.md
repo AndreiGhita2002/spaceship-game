@@ -37,6 +37,7 @@ cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.p
 cargo run -- --pos 2.6,4.2 --run 'mouse:head 3 wait:0.5 click:1' --video /tmp/rifle.mp4
 cargo run -- --pos 0,7.2 --run 'aim:90 E 2 W:3' --screenshot /tmp/helm.png
 cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 E wait:1.5 W+D:1' --screenshot /tmp/hatch.png
+cargo run -- --pos 5.4,-5.1 --run 'wreck:200 wait:0.3 W+D:1.2 wait:1.4' --video /tmp/fall.mp4
 ```
 Chrome is stricter about WGSL than native: a shader that works natively can leave the web build black
 (for example, it wants brackets when mixing `>>` and `&`).
@@ -68,8 +69,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   every time it changes, like `Radar`.
 - Stores are sorted by entity, so the order is the same everywhere. Go over several with
   `(&mut a, &b).join()`.
-- Floors, walls and navmeshes (`Structure`) never change and are shared. Things that change, like hatches,
-  are entities of their own.
+- Floors, walls and navmeshes (`Structure`) never change and are shared. Only the `Layout` is saved and sent, and the rest is
+  made from it (`Plan`). Things that change, like hatches and engines, are entities of their own, and how healthy walls are is in `Walls`.
 
 ### Networking
 - There is always a server (`engine::net::Server`), also when playing alone: then it runs inside the
@@ -111,24 +112,45 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   made of convex polygons in 3D, of any shape and slope, which connect where their edges touch.
   Walking (`walk`), finding a way (`path`), the height of the floor and changing decks all use it.
   It is where the middle of a body can be, so it stays `AGENT_RADIUS` away from walls. Only
-  `Layout::nav_mesh` knows how to make it from the rectangles of the layout. See it with `--nav`.
-  Hatches are polygons with a `gate`, which can only be walked on while it is open.
-  Sight, shots and the visuals still use the rectangles (`Block`), so curved walls need more there.
+  `Layout::nav_mesh` knows how to make it from the layout. See it with `--nav`.
+  Polygons can have `gates`, and can only be walked on while all of them are open. Each hatch and each segment of
+  wall is one, which opens when it is destroyed (`World::gates`).
+  Sight, shots and what the radar sees use `Block`s, which are rectangles turned any way (`Slat`). Get them with `World::blocks`:
+  those of the `Layout` don't know about damage.
 - `Stairs` are a slope covering the same area on two decks. Height comes from the navmesh, never from
   stored state, and the deck changes at the halfway point. There are no railings:
   from below nobody gets in at the side, and from above people fall in.
 - `NavMesh::ledges` are where a floor ends with nothing in the way: holes, and all around the outside. Whoever moves over one falls
-  (`World::advance`), onto the highest floor below, or into the abyss if there is none (`Phase::Lost`), which kills them, and
-  whatever they carry or lose there is gone. Falling more
+  (`World::advance`), onto the highest floor below. Outside they fly freely (`Phase::Lost`) until they get to a floor of anything
+  (`World::land`), or else into the abyss, which kills them, and whatever they carry or lose there is gone. Falling more
   than `HARD_LANDING` knocks them down. Walking along an edge is safe, and NPCs only fall when they are thrown. Severed parts
-  don't fall yet. While falling, `Place` is already on the floor below, and `Body::height` is how far it still is; the camera
-  follows that (`Game::follow_fall`).
+  don't fall yet. When falling inside, `Place` is already on the floor below, and `Body::height` is how far it still is. Outside,
+  `Place` stays on what they left, and `Body::height` goes below 0. The camera follows both (`Game::lift`), but not jumps.
 - `PlayerInput::respawn` gives a player a new body, dead or not. It is in the settings, and `respawn` in scripts.
 - Space is 3D (`Frame::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 
 - The camera is turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), so the client rotates WASD to match the
   screen before sending it. The sim knows nothing about the camera.
+
+### Walls, machines and damage
+- A ship is described by its floor plan (`Layout`), and everything drawn is made from that. The hull is `Layout::outline`, any convex
+  shape. Walls are cut into `Segment`s of about 1.5 m, which can be bent. For the sim they are straight, and only the
+  drawing is round. `Deck::wall` makes walls along any line.
+- Each segment is whole, damaged at half of its health (`Segment::holes`: people see and shoot through, but don't fit), or
+  destroyed. The numbers of segments count through all decks, in `Walls`, as gates and in `Target::Segment`. There is no air yet.
+- Things like engines and the battery are entities with a `Machine`. A new one is a `MachineKind`, its place in the layout, and a look in
+  `Scene::add_machine`. What it does depends on `World::working`: engines push less, and lights flicker. Never make it 0, so
+  that nobody is stranded.
+- Everything with health has armour, bodies too (`PartPlan::armour`): each hit does its damage minus the armour (`after_armour`).
+  The pistol must stay below the armour of everything on ships, so that it is safe indoors. The test
+  `only_the_pistol_is_safe_to_use_indoors` checks that. The rifle damages walls and the shotgun most.
+- `World::damage` is the only way to hurt walls and machines, and `World::crash` does it for collisions. The wrench repairs both, also
+  what is destroyed, and through walls, so nobody has to go out to the engines.
+- Torn walls are only drawn that way: `tear` in `scene.wgsl` cuts them along noise, and destroyed ones leave stubs on neighbours that still
+  stand. Walls are hollow boxes, drawn from both sides (`walls_pipeline`). If there are real models later, they have to
+  provide the same: metres along the wall and up (`on_wall`).
+- Try it with `wreck:100` in a script, or in the settings in debug mode.
 
 ### Bodies
 - A `BodyPlan` (`body.rs`) describes a kind of body as data: a tree of parts with joints, bones, health and a
@@ -194,8 +216,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   replaced each time the beam passes and fade in between. The map shows nothing else.
 - Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
   client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
-- `Column`s are obstacles, loaded from the biome: the ship collides with them, which adds to `Ship::damage`. Damage
-  is only shown on the ship map so far. The towers from `megastructure.rs` are scenery below the ship.
+- `Column`s are obstacles, loaded from the biome: the ship collides with them, which damages the walls and machines close to where
+  it hit. The ship map shows that. Ships collide as the convex shapes of `Plan::shell`. The towers from `megastructure.rs` are scenery below the ship.
 - The platform beside the ship (`Layout::landing`, `Biome::landing`) is a placeholder. Surfaces are solid for ships and
   debris, and the lowest rays of the radar see them.
 - `Debris` (`debris.rs`) drifts around the first ship. Its shape is made in the sim (`Debris::parts`),

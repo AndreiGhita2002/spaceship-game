@@ -2,6 +2,7 @@
 
 mod body;
 pub mod creatures;
+mod damage;
 mod debris;
 mod entities;
 mod frame;
@@ -15,6 +16,7 @@ mod nav;
 mod pose;
 mod radar;
 mod rng;
+mod shapes;
 mod ship;
 mod surroundings;
 mod systems;
@@ -24,23 +26,24 @@ pub use body::{
     Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece, Posture,
     Role, Stance, Tumble,
 };
+pub use damage::{Condition, Machine, Target, Toughness, Walls, after_armour};
 pub use debris::{Debris, DebrisPart};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
 pub use frame::Frame;
-pub use geom::Rect;
+pub use geom::{Rect, Slat};
 pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
 pub use input::{Event, GunNoise, PlayerInput};
 pub use layout::{
-    Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Layout, Stairs, StationKind,
-    StationSpot,
+    Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout, MachineKind,
+    MachineSpot, Segment, Stairs, StationKind, StationSpot, WALL_THICKNESS,
 };
 pub use megastructure::{Biome, Column};
 pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
-pub use ship::{FlightMode, HullDamage, Ship};
+pub use ship::{FlightMode, Ship};
 pub use world::*;
 
 /// Simulation steps per second.

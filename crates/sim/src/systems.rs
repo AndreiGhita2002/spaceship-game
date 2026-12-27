@@ -6,7 +6,8 @@ use engine::{Entity, Join, PlayerId};
 use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, Place, RadarMode, StationKind, Usable, World, guns,
+    DT, Debris, FlightMode, INVENTORY_SLOTS, MachineKind, Place, RadarMode, StationKind, Usable,
+    World, guns,
     input::{Event, PlayerInput},
     limbs,
     ship::Hull,
@@ -91,6 +92,9 @@ fn players(
         if let Some(angle) = input.knock.filter(|angle| angle.is_finite()) {
             let push = Vec2::from_angle(world.entities.bodies[person].facing + angle);
             world.knock_down(person, push * KNOCK_SPEED, 2.5);
+        }
+        if let Some(damage) = input.wreck.filter(|damage| damage.is_finite()) {
+            events.extend(world.wreck(person, damage));
         }
         if !world.in_control(person) {
             continue;
@@ -230,7 +234,7 @@ fn go(world: &mut World, person: Entity, step: Vec2) {
     let before = world.floor_z(from);
     move_to(world, person, to);
     world.drop_off(person, fall);
-    if to.on == from.on && fall == limbs::Fall::None {
+    if to.on == from.on && matches!(fall, limbs::Fall::None) {
         // Sloping floors don't take those along who are in the air.
         let up = world.floor_z(to) - before;
         let body = &mut world.entities.bodies[person];
@@ -244,7 +248,7 @@ fn go(world: &mut World, person: Entity, step: Vec2) {
 }
 
 /// Also turns people who step into another frame, so that they keep facing the same way.
-fn move_to(world: &mut World, person: Entity, to: Place) {
+pub(crate) fn move_to(world: &mut World, person: Entity, to: Place) {
     let from = std::mem::replace(&mut world.entities.places[person], to);
     let mut start = from.pos;
     if from.on != to.on {
@@ -292,6 +296,10 @@ fn npcs(world: &mut World) {
             let turn = Vec2::from_angle(*facing).angle_to(to_corner);
             *facing += turn.clamp(-NPC_TURNING * DT, NPC_TURNING * DT);
             let to = world.walk(here, to_corner.normalize() * stride);
+            if to == here {
+                // Something is in the way that wasn't before.
+                npc.path.clear();
+            }
             move_to(world, entity, to);
         } else {
             npc.path.remove(0);
@@ -323,22 +331,29 @@ fn ships(
     surroundings: &Surroundings,
     events: &mut Vec<Event>,
 ) {
+    let ids: Vec<Entity> = world.entities.ships.entities().collect();
+    let engines: Vec<f32> =
+        ids.iter().map(|ship| world.working(*ship, MachineKind::Engine)).collect();
+    let mut hits = Vec::new();
     let entities = &mut world.entities;
-    for (id, (ship, frame, structure)) in
-        (&mut entities.ships, &mut entities.frames, &entities.structures).join()
-    {
-        let mut hull = Hull { ship, frame, rect: structure.layout.hull };
-        hull.step(controls.get(&id).copied().unwrap_or_default());
+    let all = (&mut entities.ships, &mut entities.frames, &entities.structures).join();
+    for ((id, (ship, frame, structure)), engines) in all.zip(engines) {
+        let mut hull = Hull { ship, frame, shell: &structure.shell };
+        hull.step(controls.get(&id).copied().unwrap_or_default(), engines);
         hull.frame.step();
-        let mut hits = Vec::new();
-        hits.extend(surroundings.columns.iter().filter_map(|column| hull.collide(column)));
-        hits.extend(surroundings.wall.and_then(|wall| hull.collide_wall(wall)));
-        hits.extend(surroundings.slabs.iter().filter_map(|slab| hull.collide_slab(slab)));
-        events.extend(hits.into_iter().map(|(pos, severity)| Event::Impact {
-            ship: id,
-            pos,
-            severity,
-        }));
+        let mut hit = |hit: Option<(Vec2, f32)>| hits.extend(hit.map(|hit| (id, hit)));
+        surroundings.columns.iter().for_each(|column| hit(hull.collide(column)));
+        hit(surroundings.wall.and_then(|wall| hull.collide_wall(wall)));
+        surroundings.slabs.iter().for_each(|slab| hit(hull.collide_slab(slab)));
+    }
+    crashes(world, hits, events);
+}
+
+/// Ships that hit something: where, and how badly.
+fn crashes(world: &mut World, hits: Vec<(Entity, (Vec2, f32))>, events: &mut Vec<Event>) {
+    for (ship, (pos, severity)) in hits {
+        events.push(Event::Impact { ship, pos, severity });
+        events.extend(world.crash(ship, pos, severity));
     }
 }
 
@@ -349,17 +364,17 @@ fn debris(world: &mut World, surroundings: &Surroundings, events: &mut Vec<Event
     else {
         return;
     };
+    let mut hits = Vec::new();
     for debris in entities.debris.values_mut() {
         debris.step(middle.truncate(), surroundings);
         for (id, (ship, frame, structure)) in
             (&mut entities.ships, &mut entities.frames, &entities.structures).join()
         {
-            let mut hull = Hull { ship, frame, rect: structure.layout.hull };
-            if let Some((pos, severity)) = hull.hit_debris(debris) {
-                events.push(Event::Impact { ship: id, pos, severity });
-            }
+            let mut hull = Hull { ship, frame, shell: &structure.shell };
+            hits.extend(hull.hit_debris(debris).map(|hit| (id, hit)));
         }
     }
+    crashes(world, hits, events);
 }
 
 fn radars(world: &mut World, surroundings: &Surroundings) {

@@ -12,7 +12,6 @@ const P1: PlayerId = PlayerId(1);
 trait OneShip {
     fn ship_id(&self) -> Entity;
     fn npc_id(&self) -> Entity;
-    fn ship(&self) -> &Ship;
     fn frame(&self) -> &Frame;
     fn frame_mut(&mut self) -> &mut Frame;
     fn radar(&self) -> &Radar;
@@ -32,9 +31,6 @@ impl OneShip for World {
     }
     fn npc_id(&self) -> Entity {
         self.entities.npcs.entities().next().unwrap()
-    }
-    fn ship(&self) -> &Ship {
-        &self.entities.ships[self.ship_id()]
     }
     fn frame(&self) -> &Frame {
         &self.entities.frames[self.ship_id()]
@@ -190,7 +186,7 @@ fn gun_kills_npc_and_leaves_corpse() {
     let events = shoot(&mut world, fire);
     assert_eq!(shots(&events), 1);
     assert!(matches!(hits(&events)[..], [Some((hit, _))] if hit == npc));
-    assert_eq!(world.health(npc), whole - 20.0);
+    assert_eq!(world.health(npc), whole - Item::Pistol.gun().unwrap().damage);
 
     for _ in 0..11 {
         shoot(&mut world, fire);
@@ -581,9 +577,10 @@ fn ramming_the_column_stops_and_dents_the_ship() {
     let hull = world.layout().hull;
     let column = *world.column();
     assert!(world.frame().pos.y + hull.max.y <= column.pos.y - column.radius + 0.01);
-    let hit = world.ship().damage[0];
-    assert_eq!(hit.pos.y, hull.max.y, "the bow was hit");
-    assert!(hit.severity > 0.0 && hit.severity <= 1.0);
+    let dents = dents(&world);
+    assert!(!dents.is_empty());
+    let bow = |(pos, _): &(Vec2, f32)| pos.y > hull.max.y - 5.0;
+    assert!(dents.iter().all(bow), "the bow was hit: {dents:?}");
 }
 
 #[test]
@@ -593,7 +590,7 @@ fn gentle_contact_is_harmless() {
     world.frame_mut().pos = (column.pos - Vec2::Y * (column.radius + 10.5)).extend(0.0);
     world.frame_mut().vel = glam::vec3(0.0, 1.5, 0.0);
     let events = run(&mut world, 120, PlayerInput::default());
-    assert!(events.is_empty() && world.ship().damage.is_empty());
+    assert!(events.is_empty() && dents(&world).is_empty());
 }
 
 #[test]
@@ -602,6 +599,16 @@ fn a_dead_pilot_frees_the_seat() {
     world.hurt(me, 0, 1000.0, Vec2::ZERO);
     run(&mut world, 1, PlayerInput::default());
     assert_eq!(world.user(StationKind::Helm), None);
+}
+
+/// Where the walls of the ship are, that are damaged, and how much health they lost.
+fn dents(world: &World) -> Vec<(Vec2, f32)> {
+    let walls = &world.entities.walls[world.ship_id()];
+    let segments = world.layout().segments().zip(&walls.0);
+    let lost = segments.map(|((_, segment), health)| {
+        (segment.middle(), segment.toughness().health - f32::from(*health))
+    });
+    lost.filter(|(_, lost)| *lost > 0.0).collect()
 }
 
 fn rock(pos: Vec2, vel: Vec2, radius: f32) -> Debris {
@@ -635,10 +642,12 @@ fn drifting_debris_bounces_off_a_parked_ship() {
     let (mut world, _) = world();
     world.add_debris(rock(vec2(20.0, 0.0), vec2(-8.0, 0.0), 2.0));
     let events = run(&mut world, 3 * TICK_RATE, PlayerInput::default());
-    assert_eq!(events.len(), 1, "one hit, not one per tick");
+    let impacts = events.iter().filter(|e| matches!(e, Event::Impact { .. })).count();
+    assert_eq!(impacts, 1, "one hit, not one per tick");
     assert!(world.first_debris().vel.x > 0.0, "it came back");
     assert!(world.frame().vel.x < 0.0, "the ship was nudged");
-    assert_eq!(world.ship().damage[0].pos.x, world.layout().hull.max.x);
+    let starboard = world.layout().hull.max.x;
+    assert!(dents(&world).iter().any(|(pos, _)| pos.x == starboard));
 }
 
 #[test]
@@ -648,7 +657,7 @@ fn bigger_debris_does_more_damage() {
         world.add_debris(rock(vec2(0.0, 20.0), Vec2::ZERO, radius));
         world.frame_mut().vel.y = 20.0;
         run(&mut world, TICK_RATE, PlayerInput::default());
-        world.ship().damage[0].severity
+        dents(&world).iter().map(|(_, lost)| lost).sum::<f32>()
     };
     assert!(damage(3.0) > damage(1.0) * 2.0);
 }
@@ -656,7 +665,7 @@ fn bigger_debris_does_more_damage() {
 #[test]
 fn debris_never_ends_up_inside_a_turning_ship() {
     let (mut world, _) = world();
-    world.add_debris(rock(vec2(7.5, 9.0), Vec2::ZERO, 1.0));
+    world.add_debris(rock(vec2(-7.5, -9.0), Vec2::ZERO, 1.0));
     world.frame_mut().turn_rate = -1.5;
     for _ in 0..TICK_RATE {
         world.step(&BTreeMap::new());
@@ -740,8 +749,8 @@ fn ceiling_lights_are_not_inside_walls() {
     for deck in Layout::demo().decks {
         assert!(!deck.lights.is_empty());
         for light in &deck.lights {
-            let inside = |b: &&Block| b.kind.blocks_sight() && b.rect.contains(*light);
-            assert!(deck.blocks.iter().find(inside).is_none(), "{light}");
+            let inside = |b: &&Block| b.kind.blocks_sight() && b.shape.contains(*light);
+            assert!(deck.blocks().iter().find(inside).is_none(), "{light}");
         }
     }
 }
@@ -774,7 +783,7 @@ fn the_wall_in_space_stops_the_ship_and_debris_and_shows_on_the_radar() {
         run(&mut world, 1, PlayerInput::default());
         assert!(world.frame().pos.x + world.layout().hull.max.x < wall + 0.5);
     }
-    assert!(!world.ship().damage.is_empty());
+    assert!(!dents(&world).is_empty());
     assert!(start_inside.contains(&true) && start_inside.contains(&false));
     assert!(world.entities.debris.values().all(|d| (d.pos.x - wall).abs() > d.radius - 0.1));
     let on_wall = world.radar().echoes().filter(|echo| (echo.pos.x - wall).abs() < 0.6).count();
@@ -966,6 +975,14 @@ fn a_patched_copy_follows_the_world() {
         let old = world.clone();
         match tick {
             10 => world.join(P1),
+            150 => {
+                let wall = Target::Segment(world.ship_id(), 0);
+                world.damage(wall, 100.0, None);
+                let machines: Vec<Entity> = world.entities.machines.entities().collect();
+                for machine in machines {
+                    world.damage(Target::Machine(machine), 50.0, None);
+                }
+            }
             200 => drop(run(
                 &mut world,
                 1,
@@ -979,6 +996,9 @@ fn a_patched_copy_follows_the_world() {
         sizes.push(serde_json::to_string(&world.diff(&old)).unwrap().len());
     }
     assert!(sizes[100] < 20_000, "{} bytes", sizes[100]);
+    assert!(dents(&world).len() == 1);
+    let saved = serde_json::to_string(&world).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&saved).unwrap(), world);
 }
 
 fn part(world: &World, person: Entity, name: &str) -> usize {
@@ -1464,7 +1484,7 @@ fn a_shotgun_can_shoot_while_it_is_being_loaded() {
     run(&mut world, 1, PlayerInput { reload: true, ..Default::default() });
     run(&mut world, 10, PlayerInput::default());
     let events = shoot(&mut world, PlayerInput::default());
-    assert_eq!((shots(&events), hits(&events).len()), (1, 9));
+    assert_eq!((shots(&events), hits(&events).len()), (1, 5));
     assert_eq!(world.entities.crews[me].shooting.reloading, None);
 }
 
@@ -1616,4 +1636,201 @@ fn guns_wobble_without_enough_hands() {
     let (steady, one) = (farthest(Item::Rifle, &[]).1, farthest(Item::Rifle, &["left arm"]));
     assert!((0.04..0.12).contains(&one.0), "{}", one.0);
     assert!(one.1 > steady * 5.0, "{} {steady}", one.1);
+}
+
+/// The segment of a deck of the ship that is closest to a point.
+fn segment_at(world: &World, deck: usize, pos: Vec2) -> usize {
+    let segments = world.layout().segments().enumerate().filter(|(_, (on, _))| *on == deck);
+    let away = |segment: &Segment| segment.shape().distance(pos);
+    segments.min_by(|a, b| away(a.1.1).total_cmp(&away(b.1.1))).unwrap().0
+}
+
+fn set_health(world: &mut World, segment: usize, health: u8) {
+    let ship = world.ship_id();
+    world.entities.walls[ship].0[segment] = health;
+}
+
+#[test]
+fn only_the_pistol_is_safe_to_use_indoors() {
+    let lost = |item: Item, at: Vec2, aim: f32| {
+        let (mut world, me) = world();
+        world.entities.places[me].pos = at;
+        run(&mut world, 1, PlayerInput { aim, ..pick(item) });
+        for _ in 0..4 {
+            shoot(&mut world, PlayerInput { aim, ..Default::default() });
+        }
+        dents(&world).iter().map(|(_, lost)| lost).sum::<f32>()
+    };
+    // A wall, and a window.
+    for (at, aim) in [(vec2(-3.0, 6.0), -FRAC_PI_2), (vec2(-5.0, 7.5), PI)] {
+        assert_eq!(lost(Item::Pistol, at, aim), 0.0);
+        let (rifle, shotgun) = (lost(Item::Rifle, at, aim), lost(Item::Shotgun, at, aim));
+        assert!(rifle > 0.0 && shotgun > rifle * 2.5, "rifle {rifle}, shotgun {shotgun}");
+    }
+    let weakest = Item::Pistol.gun().unwrap().damage;
+    for (target, armour) in [MachineKind::Engine, MachineKind::Battery]
+        .map(|kind| (format!("{kind:?}"), kind.toughness().armour))
+    {
+        assert!(weakest < armour, "{target}");
+    }
+    for plan in creatures::ALL {
+        // Everyone can still be shot.
+        assert!(plan().parts.iter().all(|part| part.armour < weakest * 0.5));
+    }
+}
+
+#[test]
+fn people_see_and_shoot_through_holes_but_walk_only_where_the_wall_is_gone() {
+    let start = vec2(-3.0, 6.5);
+    let (mut world, me) = world();
+    let wall = segment_at(&world, 0, vec2(-3.0, 5.0));
+    let segment = *world.layout().segments().nth(wall).unwrap().1;
+    let ship = world.ship_id();
+    let along = (segment.ends[1] - segment.ends[0]).normalize();
+    let hole = segment.middle() + along * segment.holes()[0].at;
+    let sees = |world: &World| {
+        let level = world.deck_level(ship, 0);
+        level.raycast(hole + Vec2::Y, Vec2::NEG_Y, 4.0, BlockKind::blocks_sight) >= 4.0
+    };
+    let gets_through = |world: &mut World| {
+        world.entities.places[me].pos = vec2(segment.middle().x, start.y);
+        run(world, 60, walk(0.0, -1.0));
+        world.entities.places[me].pos.y < 4.5
+    };
+    assert!(!sees(&world) && !gets_through(&mut world));
+    set_health(&mut world, wall, 70);
+    assert!(sees(&world) && !gets_through(&mut world));
+    set_health(&mut world, wall, 0);
+    assert!(sees(&world) && gets_through(&mut world));
+}
+
+#[test]
+fn neighbouring_gaps_join() {
+    let (mut world, me) = world();
+    let walls = [-4.4, -3.0].map(|x| segment_at(&world, 0, vec2(x, 5.0)));
+    assert_ne!(walls[0], walls[1]);
+    let ends = world.layout().segments().nth(walls[0]).unwrap().1.ends;
+    let joint = ends[1].x.max(ends[0].x);
+    for (gone, passes) in [(&walls[..1], false), (&walls[..], true)] {
+        for wall in gone {
+            set_health(&mut world, *wall, 0);
+        }
+        world.entities.places[me].pos = vec2(joint, 6.0);
+        run(&mut world, 40, walk(0.0, -1.0));
+        let pos = world.entities.places[me].pos;
+        assert_eq!(pos.y < 4.5 && (pos.x - joint).abs() < 0.1, passes, "{pos}");
+    }
+}
+
+#[test]
+fn people_fall_out_of_the_top_deck_onto_the_platform() {
+    for start in [vec2(5.0, 1.8), vec2(5.0, -4.9)] {
+        let mut world = World::demo(7);
+        world.entities.debris = Store::default();
+        let me = world.add_player(P1);
+        let platform = world.surfaces().next().unwrap();
+        world.entities.places[me].pos = start;
+        run(&mut world, 30, walk(1.0, 0.0));
+        assert!(world.entities.places[me].pos.x < 6.0, "the wall holds");
+        let wall = segment_at(&world, 0, start.with_x(6.0));
+        set_health(&mut world, wall, 0);
+        let y = world.layout().segments().nth(wall).unwrap().1.middle().y;
+        world.entities.places[me].pos.y = y;
+
+        let at = |w: &World| {
+            let place = w.entities.places[me];
+            w.position(place) + Vec3::Z * w.entities.bodies[me].height
+        };
+        let mut last = at(&world);
+        for _ in 0..200 {
+            run(&mut world, 1, walk(1.0, 0.0));
+            let now = at(&world);
+            assert!(now.distance(last) < 0.2, "jumped from {last} to {now}");
+            assert!(now.z <= last.z + 0.05);
+            last = now;
+        }
+        assert_eq!(world.entities.places[me].on, platform);
+        assert!(world.in_control(me) && !world.entities.bodies[me].in_air());
+    }
+}
+
+#[test]
+fn slowly_falling_out_is_not_into_the_hull_below() {
+    let mut world = World::demo(7);
+    let me = world.add_player(P1);
+    let wall = segment_at(&world, 0, vec2(6.0, -4.9));
+    set_health(&mut world, wall, 0);
+    let y = world.layout().segments().nth(wall).unwrap().1.middle().y;
+    world.entities.places[me].pos = vec2(5.8, y);
+    run(&mut world, 240, walk(0.25, 0.0));
+    let at = world.position(world.entities.places[me]);
+    assert!(at.x > 6.5 && world.alive(me) && at.z < -2.0, "{at}");
+}
+
+#[test]
+fn a_wrench_repairs_walls_and_machines() {
+    let (mut world, me) = world();
+    world.entities.places[me].pos = vec2(-3.0, 5.7);
+    let wall = segment_at(&world, 0, vec2(-3.0, 5.0));
+    let ship = world.ship_id();
+    let wrench = PlayerInput { fire: true, aim: -FRAC_PI_2, ..pick(Item::Wrench) };
+    assert!(run(&mut world, 60, wrench).is_empty(), "nothing to do");
+    set_health(&mut world, wall, 0);
+    let events = run(&mut world, 8 * TICK_RATE, wrench);
+    let done = |e: &Event| matches!(e, Event::Repair { done: true, .. });
+    assert_eq!(events.iter().filter(|e| done(e)).count(), 1);
+    assert_eq!(world.state(Target::Segment(ship, wall)), 1.0);
+
+    let is_engine = |(_, machine): &(Entity, &Machine)| machine.kind == MachineKind::Engine;
+    let engine = world.entities.machines.iter().find(is_engine).unwrap().0;
+    let at = world.entities.places[engine].pos;
+    let event = world.damage(Target::Machine(engine), 1000.0, None);
+    assert!(matches!(event, Some(Event::Broke { .. })));
+    assert_eq!(world.working(ship, MachineKind::Engine), 0.5);
+    // Through the hull, so that nobody has to go out.
+    world.entities.places[me] = Place { on: ship, deck: 1, pos: vec2(at.x, -9.45) };
+    run(&mut world, 12 * TICK_RATE, wrench);
+    assert_eq!(world.working(ship, MachineKind::Engine), 1.0);
+}
+
+#[test]
+fn broken_engines_push_less_but_never_nothing() {
+    let speed = |broken: usize| {
+        let (mut world, _) = at_station(StationKind::Helm);
+        world.entities.columns = Store::default();
+        let machines = world.entities.machines.iter();
+        let engines = machines.filter(|(_, m)| m.kind == MachineKind::Engine);
+        let engines: Vec<Entity> = engines.map(|(e, _)| e).collect();
+        for engine in &engines[..broken] {
+            world.damage(Target::Machine(*engine), 1000.0, None);
+        }
+        run(&mut world, 60, walk(0.0, 1.0));
+        world.frame().vel.y
+    };
+    let speeds = [0, 1, 2].map(speed);
+    assert!(speeds[0] > speeds[1] * 1.5 && speeds[1] > speeds[2] * 1.5, "{speeds:?}");
+    assert!(speeds[2] > 0.3);
+}
+
+#[test]
+fn the_curve_is_closed_and_covered() {
+    let layout = Layout::demo();
+    // Nobody sees out of the corner of the lower deck between two segments. There is a window there
+    // too, so look at everything solid.
+    for deck in &layout.decks {
+        for i in 0..400 {
+            let dir = Vec2::from_angle(i as f32 / 400.0 * FRAC_PI_2);
+            let reach =
+                deck.raycast(vec2(1.9, 6.05), dir, 20.0, |kind| kind != BlockKind::Furniture);
+            assert!(reach < 4.2, "{i}: {reach}");
+        }
+    }
+    assert!(!layout.covers(vec2(5.8, 9.8)) && layout.covers(vec2(4.5, 8.5)));
+    let bent = layout.segments().filter(|(_, s)| s.bend != 0.0).count();
+    assert!(bent >= 6);
+    // Everything stands on the floor.
+    for deck in &layout.decks {
+        assert!(deck.displays.iter().flat_map(|d| d.rect.corners()).all(|c| layout.covers(c)));
+        assert!(deck.furniture.iter().flat_map(Rect::corners).all(|c| layout.covers(c)));
+    }
 }

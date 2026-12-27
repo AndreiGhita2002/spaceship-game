@@ -5,11 +5,12 @@ use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3, vec2, vec3};
 use sim::{
-    Blip, BlockKind, Display, DisplayKind, Entity, FlightMode, Join, RadarMode, StationKind, World,
+    Blip, BlockKind, Condition, Display, DisplayKind, Entity, FlightMode, Join, RadarMode,
+    StationKind, World,
 };
 
 use crate::game::clock;
-use crate::scene::{CAMERA_YAW, Instance, Layer, Scene, instance};
+use crate::scene::{CAMERA_YAW, Instance, Layer, Scene, condition_color, instance};
 
 const GREEN: Vec3 = vec3(0.3, 1.0, 0.5);
 const DIM_GREEN: Vec3 = vec3(0.08, 0.32, 0.18);
@@ -17,6 +18,11 @@ const AMBER: Vec3 = vec3(1.0, 0.7, 0.2);
 const RED: Vec3 = vec3(1.0, 0.15, 0.1);
 const CONTACT: Vec3 = vec3(1.5, 0.55, 0.45);
 const WHITE: Vec3 = vec3(0.9, 1.0, 0.95);
+
+/// For blinking and flickering.
+pub fn seconds(world: &World) -> f32 {
+    clock(world.tick, 0.0)
+}
 
 /// Height of the screen surface above the floor.
 const SURFACE: f32 = 0.03;
@@ -189,15 +195,45 @@ fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display)
         let name = format!("DECK {}", i + 1);
         canvas.text(&name, vec2(on_map(hull.min).x, display.rect.max.y - 0.12), GREEN);
 
-        canvas.rect(center, hull.size() * scale, 0.0, 0, DIM_GREEN * 0.6);
-        for block in &deck.blocks {
-            let color = match block.kind {
-                BlockKind::Wall | BlockKind::Hatch => GREEN * 0.75,
-                BlockKind::Window => vec3(0.2, 0.6, 0.8),
-                BlockKind::Furniture => DIM_GREEN,
+        // The floor in strips, as it can have any shape.
+        const STRIPS: usize = 24;
+        let step = hull.size().y / STRIPS as f32;
+        for strip in 0..STRIPS {
+            let y = hull.min.y + (strip as f32 + 0.5) * step;
+            let ends = layout.outline.iter().zip(layout.outline.iter().cycle().skip(1));
+            let crossings = ends.filter(|(a, b)| (a.y < y) != (b.y < y));
+            let xs = crossings.map(|(a, b)| a.lerp(*b, (y - a.y) / (b.y - a.y)).x);
+            let (min, max) = xs.fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
+            let size = vec2(max - min, step * 1.05) * scale;
+            canvas.rect(on_map(vec2((min + max) * 0.5, y)), size, 0.0, 0, DIM_GREEN * 0.6);
+        }
+        for rect in &deck.furniture {
+            canvas.rect(on_map(rect.center()), rect.size() * scale, 0.0, 1, DIM_GREEN);
+        }
+        let blink = 0.65 + 0.35 * (seconds(world) * 7.2).sin();
+        let conditions = entities.walls[ship].conditions(layout);
+        for (segment, condition) in
+            deck.segments.iter().zip(conditions.skip(layout.first_segment(i)))
+        {
+            let color = match condition {
+                Condition::Whole if segment.kind == BlockKind::Window => vec3(0.2, 0.6, 0.8),
+                Condition::Whole => GREEN * 0.75,
+                Condition::Damaged => AMBER,
+                Condition::Destroyed => RED * blink,
             };
-            let size = (block.rect.size() * scale).max(Vec2::splat(0.03));
-            canvas.rect(on_map(block.rect.center()), size, 0.0, 1, color);
+            let level = if condition == Condition::Whole { 1 } else { 2 };
+            let width = if condition == Condition::Whole { 0.03 } else { 0.05 };
+            let [a, b] = segment.ends.map(on_map);
+            canvas.line(a, b, width, level, color);
+        }
+        for (_, (machine, place)) in (&entities.machines, &entities.places).join() {
+            if place.on == ship && place.deck == i {
+                let (shape, state) = (machine.shape, machine.state());
+                let size = shape.half * 2.0 * scale;
+                let blink = if Condition::of(state) == Condition::Destroyed { blink } else { 0.8 };
+                let color = condition_color(state) * blink;
+                canvas.rect(on_map(shape.middle), size, shape.along.to_angle(), 1, color);
+            }
         }
         for (_, (door, place)) in (&entities.doors, &entities.places).join() {
             if place.on == ship && place.deck == i {
@@ -205,12 +241,6 @@ fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display)
                 let color = if door.open > 0.0 { RED } else { AMBER };
                 canvas.rect(on_map(place.pos), size, 0.0, 1, color);
             }
-        }
-        // Damage goes through every deck for now.
-        for damage in &entities.ships[ship].damage {
-            let blink = 0.7 + 0.3 * (clock(world.tick, 0.0) * 7.2).sin();
-            let size = Vec2::splat(0.1 + 0.2 * damage.severity);
-            canvas.rect(on_map(damage.pos), size, 0.0, 2, RED * blink);
         }
     }
 }

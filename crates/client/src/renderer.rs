@@ -29,7 +29,7 @@ const DUST_HEIGHT: u32 = 400;
 
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3, 6 => Float32x3];
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3, 6 => Float32x4, 8 => Float32x4];
 
 /// Matches `Globals` in `common.wgsl`.
 #[repr(C)]
@@ -360,6 +360,8 @@ struct Pipeline<'a> {
     fragment: &'a str,
     /// Draws instanced meshes, instead of a triangle over the whole screen.
     meshes: bool,
+    /// Also draws the insides of meshes, for those with holes.
+    hollow: bool,
     depth: bool,
     formats: &'a [wgpu::TextureFormat],
     blend: Option<wgpu::BlendState>,
@@ -412,7 +414,7 @@ impl Pipeline<'_> {
                 buffers: if self.meshes { &buffers } else { &[] },
             },
             primitive: wgpu::PrimitiveState {
-                cull_mode: self.meshes.then_some(wgpu::Face::Back),
+                cull_mode: (self.meshes && !self.hollow).then_some(wgpu::Face::Back),
                 ..Default::default()
             },
             depth_stencil: self.depth.then(|| wgpu::DepthStencilState {
@@ -458,6 +460,7 @@ pub struct Renderer {
     dust_pipeline: wgpu::RenderPipeline,
     background_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    walls_pipeline: wgpu::RenderPipeline,
     screens_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
     post_layout: wgpu::BindGroupLayout,
@@ -467,11 +470,15 @@ pub struct Renderer {
     cube: Mesh,
     cylinder: Mesh,
     sphere: Mesh,
+    wall: Mesh,
+    wedge: Mesh,
     solid_cubes: DynamicBuffer,
     cubes: DynamicBuffer,
     cylinders: DynamicBuffer,
     screens: DynamicBuffer,
     spheres: DynamicBuffer,
+    walls: DynamicBuffer,
+    wedges: DynamicBuffer,
     egui: egui_wgpu::Renderer,
 }
 
@@ -542,6 +549,7 @@ impl Renderer {
             vertex: "vs_scene",
             fragment: "fs_distance",
             meshes: true,
+            hollow: false,
             depth: true,
             formats: &[SMALL_FORMAT],
             blend: None,
@@ -555,6 +563,7 @@ impl Renderer {
             vertex: "vs_dust",
             fragment: "fs_dust",
             meshes: false,
+            hollow: false,
             depth: false,
             formats: &[SMALL_FORMAT],
             blend: None,
@@ -569,6 +578,7 @@ impl Renderer {
             vertex: "vs_background",
             fragment: "fs_background",
             meshes: false,
+            hollow: false,
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: None,
@@ -582,6 +592,22 @@ impl Renderer {
             vertex: "vs_scene",
             fragment: "fs_scene",
             meshes: true,
+            hollow: false,
+            depth: true,
+            formats: &[SCENE_FORMAT; 2],
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            samples: SAMPLES,
+        }
+        .create(&device);
+
+        let walls_pipeline = Pipeline {
+            label: "walls",
+            layouts: &main_layouts,
+            shader: &scene_shader,
+            vertex: "vs_scene",
+            fragment: "fs_scene",
+            meshes: true,
+            hollow: true,
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -596,6 +622,7 @@ impl Renderer {
             vertex: "vs_scene",
             fragment: "fs_screens",
             meshes: true,
+            hollow: false,
             depth: false,
             formats: &[SCENE_FORMAT],
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -619,6 +646,7 @@ impl Renderer {
             vertex: "vs_post",
             fragment: "fs_post",
             meshes: false,
+            hollow: false,
             depth: false,
             formats: &[format],
             blend: None,
@@ -637,11 +665,15 @@ impl Renderer {
             cube: Mesh::new(&device, mesh::cube()),
             cylinder: Mesh::new(&device, mesh::cylinder()),
             sphere: Mesh::new(&device, mesh::sphere()),
+            wall: Mesh::new(&device, mesh::wall()),
+            wedge: Mesh::new(&device, mesh::wedge()),
             solid_cubes: DynamicBuffer::new(&device),
             cubes: DynamicBuffer::new(&device),
             cylinders: DynamicBuffer::new(&device),
             screens: DynamicBuffer::new(&device),
             spheres: DynamicBuffer::new(&device),
+            walls: DynamicBuffer::new(&device),
+            wedges: DynamicBuffer::new(&device),
             egui: egui_wgpu::Renderer::new(&device, format, Default::default()),
             device,
             queue,
@@ -655,6 +687,7 @@ impl Renderer {
             dust_pipeline,
             background_pipeline,
             scene_pipeline,
+            walls_pipeline,
             screens_pipeline,
             post_pipeline,
             post_layout,
@@ -712,6 +745,8 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.distance_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
+            draw_mesh(&mut pass, &self.wall, &self.walls);
+            draw_mesh(&mut pass, &self.wedge, &self.wedges);
             draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
         }
         {
@@ -732,8 +767,11 @@ impl Renderer {
             pass.set_bind_group(1, &targets.dust_output, &[]);
             pass.set_pipeline(&self.background_pipeline);
             pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.walls_pipeline);
+            draw_mesh(&mut pass, &self.wall, &self.walls);
             pass.set_pipeline(&self.scene_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
+            draw_mesh(&mut pass, &self.wedge, &self.wedges);
             if targets.screens.is_none() {
                 draw_mesh(&mut pass, &self.cube, &self.screens);
             }
@@ -875,6 +913,8 @@ impl Renderer {
         self.cylinders.write(device, queue, &frame.scene.cylinders);
         self.screens.write(device, queue, &frame.scene.screens);
         self.spheres.write(device, queue, &frame.scene.spheres);
+        self.walls.write(device, queue, &frame.scene.walls);
+        self.wedges.write(device, queue, &frame.scene.wedges);
     }
 
     /// The style, by how dangerous it is here.

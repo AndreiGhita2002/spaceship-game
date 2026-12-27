@@ -34,6 +34,7 @@ fn rigid(
         end: Vec3::ZERO,
         group: 0,
         health,
+        armour: 0.0,
         vital: true,
     }
 }
@@ -63,6 +64,7 @@ pub fn human() -> BodyPlan {
             end: vec3(0.1, 0.07, 0.1),
             group,
             health: 40.0,
+            armour: 0.0,
             vital: false,
         });
     }
@@ -79,6 +81,7 @@ pub fn human() -> BodyPlan {
             end: vec3(0.24, 0.11, 0.08),
             group,
             health: 50.0,
+            armour: 0.0,
             vital: false,
         });
     }
@@ -162,6 +165,8 @@ pub fn spider() -> BodyPlan {
             60.0,
         ),
     ];
+    // Its shell.
+    parts.iter_mut().for_each(|part| part.armour = 3.0);
     for (side, y) in [("left", 1.0), ("right", -1.0)] {
         for (i, degrees) in [30.0_f32, 62.0, 94.0, 124.0].into_iter().enumerate() {
             let out = Vec2::from_angle(degrees.to_radians()) * vec2(1.0, y);
@@ -178,6 +183,7 @@ pub fn spider() -> BodyPlan {
                 // Neighbours, and opposite legs, take turns.
                 group: (i as u8 + u8::from(y > 0.0)) % 2,
                 health: 20.0,
+                armour: 2.0,
                 vital: false,
             });
         }

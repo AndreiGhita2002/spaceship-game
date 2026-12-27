@@ -1,0 +1,302 @@
+//! Walls and machines getting damaged and repaired. How bodies get hurt is in `limbs.rs`, but armour
+//! works the same for everything.
+
+use engine::{Entity, Join};
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::{Block, Layout, MachineKind, Place, Slat, World, input::Event};
+
+/// What a crash as bad as possible does to what is right there, before armour.
+const CRASH: f32 = 320.0;
+/// How far crashes reach, in metres: at least, and how much more the worst ones do.
+const CRASH_REACH: [f32; 2] = [1.2, 3.0];
+/// Bullets hit what is this close to where they end, in metres.
+const TOUCHING: f32 = 0.05;
+/// How far wrenches reach from the middle of a body, in metres.
+const WRENCH_RANGE: f32 = 1.7;
+
+/// How much something takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Toughness {
+    pub health: f32,
+    pub armour: f32,
+}
+
+/// Every hit loses this much to armour. Weak ones do nothing at all.
+pub fn after_armour(damage: f32, armour: f32) -> f32 {
+    (damage - armour).max(0.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Condition {
+    /// Or only scratched.
+    Whole,
+    /// Walls have holes, and machines don't work well.
+    Damaged,
+    /// Walls are gone, and machines don't work.
+    Destroyed,
+}
+
+impl Condition {
+    /// `health` is 0..1.
+    pub fn of(health: f32) -> Self {
+        match health {
+            ..=0.0 => Self::Destroyed,
+            ..=0.5 => Self::Damaged,
+            _ => Self::Whole,
+        }
+    }
+}
+
+/// How healthy the walls of a structure are, in the order of `Layout::segments`. Whole numbers in
+/// bytes, as all of them are sent whenever one changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Walls(pub Vec<u8>);
+
+impl Walls {
+    pub fn whole(layout: &Layout) -> Self {
+        Self(layout.segments().map(|(_, segment)| segment.toughness().health as u8).collect())
+    }
+
+    pub fn condition(&self, layout: &Layout, number: usize) -> Condition {
+        let segment = layout.segments().nth(number);
+        segment.map_or(Condition::Whole, |(_, segment)| self.of(number, segment.toughness()))
+    }
+
+    fn of(&self, number: usize, toughness: Toughness) -> Condition {
+        let health = self.0.get(number).map_or(toughness.health, |health| f32::from(*health));
+        Condition::of(health / toughness.health)
+    }
+
+    /// Of every segment, in order.
+    pub fn conditions<'a>(&'a self, layout: &'a Layout) -> impl Iterator<Item = Condition> + 'a {
+        layout.segments().enumerate().map(|(i, (_, segment))| self.of(i, segment.toughness()))
+    }
+}
+
+/// An engine, a battery and so on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Machine {
+    pub kind: MachineKind,
+    /// Relative to what it is on.
+    pub shape: Slat,
+    pub health: f32,
+}
+
+impl Machine {
+    /// 0..1
+    pub fn state(&self) -> f32 {
+        self.health / self.kind.toughness().health
+    }
+}
+
+/// Something that can be damaged and repaired.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    /// Which structure, and the number of the segment.
+    Segment(Entity, usize),
+    Machine(Entity),
+}
+
+impl World {
+    /// Everything solid on a deck right now, except for hatches.
+    pub fn blocks(&self, on: Entity, deck: usize) -> Vec<Block> {
+        let layout = &self.entities.structures[on].layout;
+        let (floor, first) = (&layout.decks[deck], layout.first_segment(deck));
+        let walls = self.entities.walls.get(on);
+        let segments = floor.segments.iter().enumerate().flat_map(|(i, segment)| {
+            let condition = |walls: &Walls| walls.of(first + i, segment.toughness());
+            segment.blocks(walls.map_or(Condition::Whole, condition))
+        });
+        segments.chain(floor.fixed()).collect()
+    }
+
+    pub fn toughness(&self, target: Target) -> Toughness {
+        match target {
+            Target::Segment(on, number) => {
+                let mut segments = self.entities.structures[on].layout.segments();
+                segments.nth(number).expect("there is one").1.toughness()
+            }
+            Target::Machine(machine) => self.entities.machines[machine].kind.toughness(),
+        }
+    }
+
+    /// 0..1
+    pub fn state(&self, target: Target) -> f32 {
+        let health = match target {
+            Target::Segment(on, number) => f32::from(self.entities.walls[on].0[number]),
+            Target::Machine(machine) => self.entities.machines[machine].health,
+        };
+        health / self.toughness(target).health
+    }
+
+    /// 0..1, of all machines of a kind on a ship together. Without any it is as if they all work.
+    pub fn working(&self, ship: Entity, kind: MachineKind) -> f32 {
+        let machines = (&self.entities.machines, &self.entities.places).join();
+        let states = machines
+            .filter(|(_, (machine, place))| machine.kind == kind && place.on == ship)
+            .map(|(_, (machine, _))| machine.state());
+        let (sum, count) =
+            states.fold((0.0, 0.0), |(sum, count), state| (sum + state, count + 1.0));
+        if count > 0.0 { sum / count } else { 1.0 }
+    }
+
+    /// Everything that can be damaged on the same level as a place: which deck of what it is on, and
+    /// its shape there.
+    fn targets(&self, near: Place) -> Vec<(Target, Entity, usize, Slat)> {
+        let mut found = Vec::new();
+        for (on, structure) in self.entities.structures.iter() {
+            if !self.entities.walls.has(on) {
+                continue;
+            }
+            for (number, (deck, segment)) in structure.layout.segments().enumerate() {
+                if self.same_level(near, Place { on, deck, pos: Vec2::ZERO }) {
+                    found.push((Target::Segment(on, number), on, deck, segment.shape()));
+                }
+            }
+        }
+        for (entity, (machine, place)) in (&self.entities.machines, &self.entities.places).join() {
+            if self.same_level(near, *place) {
+                found.push((Target::Machine(entity), place.on, place.deck, machine.shape));
+            }
+        }
+        found
+    }
+
+    /// `at` is relative to what `place` is on. Returns the closest target up to `reach` from there.
+    fn target_near(
+        &self,
+        place: Place,
+        at: Vec2,
+        reach: f32,
+        wanted: impl Fn(Target, &Slat, Entity) -> bool,
+    ) -> Option<Target> {
+        let frames = &self.entities.frames;
+        let at = frames[place.on].to_world(at.extend(0.0));
+        self.targets(place)
+            .into_iter()
+            .filter(|(target, on, _, shape)| wanted(*target, shape, *on))
+            .map(|(target, on, _, shape)| {
+                (shape.distance(frames[on].to_local(at).truncate()), target)
+            })
+            .filter(|(distance, _)| *distance <= reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, target)| target)
+    }
+
+    /// What a bullet ended in, if it can be damaged.
+    pub(crate) fn struck(&self, place: Place, at: Vec2) -> Option<Target> {
+        self.target_near(place, at, TOUCHING, |target, _, _| self.state(target) > 0.0)
+    }
+
+    /// Damages something, and says so if that destroys it.
+    pub fn damage(&mut self, target: Target, damage: f32, by: Option<Entity>) -> Option<Event> {
+        let Toughness { armour, .. } = self.toughness(target);
+        let damage = after_armour(damage, armour).round();
+        let before = self.state(target);
+        if damage <= 0.0 || before <= 0.0 {
+            return None;
+        }
+        match target {
+            Target::Segment(on, number) => {
+                let health = &mut self.entities.walls[on].0[number];
+                *health = (f32::from(*health) - damage).max(0.0) as u8;
+            }
+            Target::Machine(machine) => {
+                let health = &mut self.entities.machines[machine].health;
+                *health = (*health - damage).max(0.0);
+            }
+        }
+        if self.state(target) > 0.0 {
+            return None;
+        }
+        let (on, deck, middle) = self.whereabouts(target);
+        Some(Event::Broke { on, deck, at: middle, by })
+    }
+
+    /// Relative to what it is on.
+    pub fn shape(&self, target: Target) -> Slat {
+        match target {
+            Target::Segment(on, number) => {
+                let mut segments = self.entities.structures[on].layout.segments();
+                segments.nth(number).expect("there is one").1.shape()
+            }
+            Target::Machine(machine) => self.entities.machines[machine].shape,
+        }
+    }
+
+    /// What it is on, which deck, and its middle.
+    pub fn whereabouts(&self, target: Target) -> (Entity, usize, Vec3) {
+        let (on, deck) = match target {
+            Target::Segment(on, number) => {
+                let mut segments = self.entities.structures[on].layout.segments();
+                (on, segments.nth(number).expect("there is one").0)
+            }
+            Target::Machine(machine) => {
+                let place = self.entities.places[machine];
+                (place.on, place.deck)
+            }
+        };
+        (on, deck, self.shape(target).middle.extend(Layout::deck_z(deck) + 0.7))
+    }
+
+    /// Something hit the hull of a ship, on all decks. `pos` is relative to it.
+    pub(crate) fn crash(&mut self, ship: Entity, pos: Vec2, severity: f32) -> Vec<Event> {
+        let reach = CRASH_REACH[0] + CRASH_REACH[1] * severity;
+        let mut hit = Vec::new();
+        let layout = &self.entities.structures[ship].layout;
+        for (number, (_, segment)) in layout.segments().enumerate() {
+            hit.push((Target::Segment(ship, number), segment.shape().distance(pos)));
+        }
+        let machines = (&self.entities.machines, &self.entities.places).join();
+        for (entity, (machine, place)) in machines {
+            if place.on == ship {
+                hit.push((Target::Machine(entity), machine.shape.distance(pos)));
+            }
+        }
+        let close = hit.into_iter().filter(|(_, distance)| *distance < reach);
+        let close = close.map(|(target, distance)| (target, 1.0 - distance / reach));
+        let close: Vec<_> = close.collect();
+        close
+            .into_iter()
+            .filter_map(|(target, part)| self.damage(target, CRASH * severity * part, None))
+            .collect()
+    }
+
+    /// What someone would repair now: something damaged in reach, the closest to where they point.
+    /// `at` is relative to what they are on.
+    pub fn repairable(&self, person: Entity, at: Vec2) -> Option<Target> {
+        let place = *self.entities.places.get(person)?;
+        let frames = &self.entities.frames;
+        let body = frames[place.on].to_world(place.pos.extend(0.0));
+        self.target_near(place, at, f32::INFINITY, |target, shape, on| {
+            let from = frames[on].to_local(body).truncate();
+            shape.distance(from) <= WRENCH_RANGE && self.state(target) < 1.0
+        })
+    }
+
+    /// Returns whether it is as good as new.
+    pub(crate) fn repair(&mut self, target: Target, amount: f32) -> bool {
+        let most = self.toughness(target).health;
+        match target {
+            Target::Segment(on, number) => {
+                let health = &mut self.entities.walls[on].0[number];
+                *health = (f32::from(*health) + amount).min(most) as u8;
+            }
+            Target::Machine(machine) => {
+                let health = &mut self.entities.machines[machine].health;
+                *health = (*health + amount).min(most);
+            }
+        }
+        self.state(target) >= 1.0
+    }
+
+    /// Damages what is closest to someone. For debugging.
+    pub(crate) fn wreck(&mut self, person: Entity, damage: f32) -> Option<Event> {
+        let place = self.entities.places[person];
+        let target =
+            self.target_near(place, place.pos, 3.0, |target, _, _| self.state(target) > 0.0)?;
+        self.damage(target, damage, Some(person))
+    }
+}

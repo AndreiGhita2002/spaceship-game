@@ -35,6 +35,8 @@ pub struct PlayerInput {
     pub biome: Option<Biome>,
     /// Takes this part off the player, or puts it back. For debugging, like `noclip`.
     pub toggle_part: Option<u8>,
+    /// Hits the wall or machine closest to the player this hard. For debugging, like `noclip`.
+    pub wreck: Option<f32>,
     /// Throws the player this way, as an angle from where they look. For debugging.
     pub knock: Option<f32>,
 }
@@ -92,6 +94,21 @@ pub enum Event {
     Gun {
         person: Entity,
         noise: GunNoise,
+    },
+    /// Someone hit something with a wrench. `done` means that it is as good as new.
+    Repair {
+        person: Entity,
+        on: Entity,
+        deck: usize,
+        at: Vec3,
+        done: bool,
+    },
+    /// A piece of wall or a machine was destroyed, maybe by someone.
+    Broke {
+        on: Entity,
+        deck: usize,
+        at: Vec3,
+        by: Option<Entity>,
     },
     /// A ship hit something. `pos` is on its hull, in its frame, and `severity` is 0..1.
     Impact {

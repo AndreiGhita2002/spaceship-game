@@ -2,12 +2,12 @@
 
 use glam::Vec2;
 
-use crate::{Frame, Rect, geom::ray_circle, megastructure::Column};
+use crate::{Frame, Slat, geom::ray_circle, megastructure::Column};
 
 /// A box lying flat, turned any way.
 pub(crate) struct Slab {
     pub frame: Frame,
-    pub rect: Rect,
+    pub shape: Slat,
     /// Heights in the world.
     pub bottom: f32,
     pub top: f32,
@@ -41,7 +41,7 @@ impl Surroundings {
             .filter(|slab| (slab.bottom..slab.top).contains(&height))
             .filter_map(|slab| {
                 let origin = slab.frame.to_local(origin.extend(0.0)).truncate();
-                slab.rect.raycast(origin, slab.frame.turn_to_local(dir))
+                slab.shape.raycast(origin, slab.frame.turn_to_local(dir))
             });
         columns.chain(wall).chain(slabs).fold(f32::INFINITY, f32::min)
     }

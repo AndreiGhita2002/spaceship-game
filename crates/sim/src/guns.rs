@@ -27,13 +27,17 @@ const WOBBLE: f32 = 0.07;
 /// How fast it wobbles, in radians per second.
 const WOBBLING: f32 = 1.1;
 const CLUMSY_TIME: f32 = 0.8;
+/// Seconds between hits with a wrench, and how much health each gives back.
+const SWING: f32 = 0.4;
+const REPAIR: f32 = 12.0;
 /// Aiming at something closer than this shoots straight ahead instead, in metres.
 const TOO_CLOSE: f32 = 0.5;
 
 /// What makes one gun different from another. Angles are in radians and times in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gun {
-    /// For each bullet.
+    /// For each bullet, before armour. The pistol is weaker than the armour of anything on ships, so
+    /// that it is safe to use there.
     pub damage: f32,
     /// How many leave at once.
     pub bullets: u32,
@@ -61,7 +65,7 @@ pub struct Gun {
 }
 
 const PISTOL: Gun = Gun {
-    damage: 20.0,
+    damage: 14.0,
     bullets: 1,
     speed: 110.0,
     automatic: false,
@@ -77,7 +81,7 @@ const PISTOL: Gun = Gun {
 };
 
 const RIFLE: Gun = Gun {
-    damage: 17.0,
+    damage: 20.0,
     bullets: 1,
     speed: 190.0,
     automatic: true,
@@ -93,8 +97,8 @@ const RIFLE: Gun = Gun {
 };
 
 const SHOTGUN: Gun = Gun {
-    damage: 11.0,
-    bullets: 9,
+    damage: 24.0,
+    bullets: 5,
     speed: 90.0,
     automatic: false,
     pause: 0.75,
@@ -114,6 +118,7 @@ impl Item {
             Self::Pistol => Some(&PISTOL),
             Self::Rifle => Some(&RIFLE),
             Self::Shotgun => Some(&SHOTGUN),
+            Self::Wrench => None,
         }
     }
 }
@@ -337,7 +342,7 @@ impl World {
                     distance = (frame.pos.z + height - from.z) / dir.z;
                 }
                 let pos = frame.to_local(from + dir * distance).truncate();
-                if distance >= 0.0 && layout.hull.contains(pos) {
+                if distance >= 0.0 && layout.covers(pos) {
                     closest = Some(closest.map_or(distance, |best| best.min(distance)));
                 }
             }
@@ -406,6 +411,9 @@ fn reload(tick: u64, gun: &Gun, clumsy: usize) -> (u64, u64) {
 
 /// Trigger and reloading of someone who is free to do so.
 pub(crate) fn handle(world: &mut World, person: Entity, input: &PlayerInput) -> Vec<Event> {
+    if world.entities.crews.get(person).and_then(|crew| crew.held()) == Some(Item::Wrench) {
+        return Vec::from_iter(repair(world, person, input));
+    }
     let held = world.held_gun(person);
     let clumsy = world.clumsiness(person);
     let tick = world.tick;
@@ -484,6 +492,26 @@ pub(crate) fn handle(world: &mut World, person: Entity, input: &PlayerInput) -> 
     events
 }
 
+/// Hits what is broken with a wrench, as long as the trigger is held.
+fn repair(world: &mut World, person: Entity, input: &PlayerInput) -> Option<Event> {
+    let (tick, clumsy) = (world.tick, world.clumsiness(person));
+    if !input.fire || tick < world.entities.crews[person].shooting.ready_at {
+        return None;
+    }
+    let goal = world.aim(person, input.sight, input.slope, 0.0).center.truncate();
+    let target = world.repairable(person, goal)?;
+    let pause = ticks(SWING * (1.0 + CLUMSY_TIME * clumsy as f32));
+    world.entities.crews[person].shooting.ready_at = tick + pause;
+    let done = world.repair(target, REPAIR);
+    let (on, deck, middle) = world.whereabouts(target);
+    // Where it is closest to them.
+    let place = world.entities.places[person];
+    let frames = &world.entities.frames;
+    let body = frames[on].to_local(frames[place.on].to_world(place.pos.extend(0.0))).truncate();
+    let at = world.shape(target).closest(body).extend(middle.z);
+    Some(Event::Repair { person, on, deck, at, done })
+}
+
 /// Bullets fly on, and hit what is in the way by then.
 pub(crate) fn bullets(world: &mut World) -> Vec<Event> {
     let mut events = Vec::new();
@@ -528,6 +556,7 @@ pub(crate) fn bullets(world: &mut World) -> Vec<Event> {
             }
             continue;
         };
+        let mut broke = None;
         let (at, hit) = match struck {
             Struck::Body(who, part) => {
                 let on = world.entities.places[who].on;
@@ -536,7 +565,14 @@ pub(crate) fn bullets(world: &mut World) -> Vec<Event> {
                 world.hurt(who, part, gun.damage, push * gun.push);
                 (at, Some((who, part)))
             }
-            Struck::Solid(at) => (at, None),
+            Struck::Solid(at) => {
+                if let Some(target) = world.struck(place, at.truncate()) {
+                    broke = world.damage(target, gun.damage, Some(bullet.shooter));
+                    // Others in this tick may already fly through.
+                    levels.clear();
+                }
+                (at, None)
+            }
         };
         events.push(Event::Hit {
             shooter: bullet.shooter,
@@ -547,6 +583,7 @@ pub(crate) fn bullets(world: &mut World) -> Vec<Event> {
             to: at,
             hit,
         });
+        events.extend(broke);
         world.entities.despawn(entity);
     }
     events

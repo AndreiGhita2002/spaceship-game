@@ -1,14 +1,19 @@
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{DT, Debris, Frame, Rect, megastructure::Column, surroundings::Slab};
+use crate::{
+    DT, Debris, Frame,
+    megastructure::Column,
+    shapes::{self, Nearest, Shape},
+    surroundings::Slab,
+};
 
 /// Impacts slower than this (m/s) do no damage.
 const SAFE_IMPACT: f32 = 2.0;
 /// Impacts this fast do the most damage a single hit can.
 const WORST_IMPACT: f32 = 25.0;
-/// Hits this close together (metres) make existing damage worse instead of adding more.
-const DAMAGE_MERGE_DISTANCE: f32 = 2.0;
+/// What is left of the thrust when all engines are destroyed. Never nothing, so nobody is stranded.
+const WEAKEST: f32 = 0.15;
 const BOUNCE: f32 = 0.3;
 /// Compared to `Debris::mass`.
 const MASS: f32 = 400.0;
@@ -46,37 +51,29 @@ impl FlightMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HullDamage {
-    /// On the edge of the hull, ship-local.
-    pub pos: Vec2,
-    /// 0..1
-    pub severity: f32,
-}
-
-/// The engines and hull of a ship. How it moves is in its `Frame`.
+/// How a ship is flown. How it moves is in its `Frame`, and damage is in `Walls` and `Machine`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ship {
     pub mode: FlightMode,
     /// 0..1. Only used in cruise mode.
     pub throttle: f32,
-    pub damage: Vec<HullDamage>,
 }
 
 /// A ship while it is being moved.
 pub(crate) struct Hull<'a> {
     pub ship: &'a mut Ship,
     pub frame: &'a mut Frame,
-    /// The outline.
-    pub rect: Rect,
+    /// See `Plan::shell`.
+    pub shell: &'a [Shape],
 }
 
 impl Hull<'_> {
     /// `controls`: x turns (positive is right), y is thrust, or changes the throttle in cruise
-    /// mode. Each in -1..=1.
-    pub fn step(&mut self, controls: Vec2) {
+    /// mode. Each in -1..=1. `engines` is how well they work, 0..1.
+    pub fn step(&mut self, controls: Vec2, engines: f32) {
         let Self { ship, frame, .. } = self;
         let handling = ship.mode.handling();
+        let power = WEAKEST + (1.0 - WEAKEST) * engines;
         let thrust = match ship.mode {
             FlightMode::Fine => {
                 ship.throttle = 0.0;
@@ -89,30 +86,35 @@ impl Hull<'_> {
         };
         frame.turn_rate +=
             (-controls.x * handling.turn_thrust - frame.turn_rate * handling.turn_drag) * DT;
-        let accel = frame.rotation() * Vec3::Y * (thrust * handling.thrust);
+        let accel = frame.rotation() * Vec3::Y * (thrust * handling.thrust * power);
         frame.vel += (accel - frame.vel * handling.drag) * DT;
         frame.vel.z = 0.0; // flight is locked to a plane for now
     }
 
-    /// Pushes the ship out of a column and dents the hull. Returns the place that was hit
-    /// (ship-local) and how badly (0..1), if it was hard enough to notice.
+    /// Where its surface is closest to a point.
+    fn nearest(&self, p: Vec2) -> Nearest {
+        let all = self.shell.iter().map(|shape| shapes::nearest(shape, p));
+        all.min_by(|a, b| a.distance.total_cmp(&b.distance)).expect("ships have a shell")
+    }
+
+    /// Pushes the ship out of a column. Returns the place that was hit (ship-local) and how badly
+    /// (0..1), if it was hard enough to do damage.
     pub fn collide(&mut self, column: &Column) -> Option<(Vec2, f32)> {
         let center = self.frame.to_local(column.pos.extend(self.frame.pos.z)).truncate();
-        let contact = center.clamp(self.rect.min, self.rect.max);
-        let gap = center.distance(contact);
-        if gap >= column.radius {
+        let Nearest { at, normal, distance } = self.nearest(center);
+        if distance >= column.radius {
             return None;
         }
-        let towards = (center - contact).try_normalize().unwrap_or(Vec2::Y);
-        let normal = self.frame.rotation() * towards.extend(0.0);
-        self.bump(contact, normal, column.radius - gap)
+        let normal = self.frame.rotation() * normal.extend(0.0);
+        self.bump(at, normal, column.radius - distance)
     }
 
     /// Like `collide`, for a wall that fills everything past some X.
     pub fn collide_wall(&mut self, wall: f32) -> Option<(Vec2, f32)> {
-        let corners =
-            self.rect.corners().map(|corner| (corner, self.frame.to_world(corner.extend(0.0)).x));
-        let furthest = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        let corners = self.shell.iter().flatten();
+        let furthest = corners
+            .map(|corner| self.frame.to_world(corner.extend(0.0)).x)
+            .fold(f32::NEG_INFINITY, f32::max);
         if furthest <= wall {
             return None;
         }
@@ -121,37 +123,23 @@ impl Hull<'_> {
 
     /// Like `collide`, for a rectangle turned any way.
     pub fn collide_slab(&mut self, slab: &Slab) -> Option<(Vec2, f32)> {
-        let outline = |frame: &Frame, rect: Rect| {
-            rect.corners().map(|corner| frame.to_world(corner.extend(0.0)).truncate())
-        };
-        let (ours, theirs) = (outline(self.frame, self.rect), outline(&slab.frame, slab.rect));
-        // Two rectangles are apart if they are along the direction of any of their sides. If they
-        // aren't, the quickest way out is where they overlap least.
-        let sides = [&*self.frame, &slab.frame]
-            .map(|frame| [Vec2::X, Vec2::Y].map(|side| frame.turn_to_world(side)));
-        let (depth, normal) = sides
-            .into_iter()
-            .flatten()
-            .flat_map(|side| [side, -side])
-            .map(|side| {
-                let front = ours.iter().map(|c| c.dot(side)).fold(f32::NEG_INFINITY, f32::max);
-                let back = theirs.iter().map(|c| c.dot(side)).fold(f32::INFINITY, f32::min);
-                (front - back, side)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))?;
-        if depth <= 0.0 {
-            return None;
-        }
+        let theirs = slab.shape.corners();
+        let theirs = theirs
+            .map(|corner| slab.frame.to_world(corner.extend(0.0)))
+            .map(|corner| self.frame.to_local(corner).truncate());
+        let overlaps = self.shell.iter().filter_map(|shape| shapes::overlap(shape, &theirs));
+        let (depth, normal) = overlaps.max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let normal = self.frame.turn_to_world(normal);
         self.bump(self.foremost(normal), normal.extend(0.0), depth)
     }
 
-    /// The place on the hull that is furthest in some direction in the world.
+    /// The place on the ship that is furthest in some direction in the world.
     fn foremost(&self, direction: Vec2) -> Vec2 {
         let direction = self.frame.turn_to_local(direction);
-        let corners = self.rect.corners();
-        let furthest = corners.iter().map(|c| c.dot(direction)).fold(f32::NEG_INFINITY, f32::max);
+        let corners = self.shell.iter().flatten();
+        let furthest = corners.clone().map(|c| c.dot(direction)).fold(f32::NEG_INFINITY, f32::max);
         // A whole side can hit at once, and then the middle of it gets the dent.
-        let touching = corners.iter().filter(|c| c.dot(direction) > furthest - 0.2);
+        let touching = corners.filter(|c| c.dot(direction) > furthest - 0.2);
         touching.clone().sum::<Vec2>() / touching.count() as f32
     }
 
@@ -168,16 +156,17 @@ impl Hull<'_> {
         }
         self.ship.throttle = 0.0; // don't keep ramming it
         let severity = (speed / WORST_IMPACT).min(1.0);
-        self.add_damage(contact, severity);
         Some((contact, severity))
     }
 
     /// Bounces a piece of debris off the hull. Returns the same as `collide`.
     pub fn hit_debris(&mut self, debris: &mut Debris) -> Option<(Vec2, f32)> {
         let center = self.frame.to_local(debris.pos.extend(self.frame.pos.z)).truncate();
-        let pushed = self.rect.push_out(center, debris.radius);
-        let outwards = (pushed - center).try_normalize()?;
-        let contact = center.clamp(self.rect.min, self.rect.max);
+        let Nearest { at: contact, normal: outwards, distance } = self.nearest(center);
+        if distance >= debris.radius {
+            return None;
+        }
+        let pushed = contact + outwards * debris.radius;
 
         let normal = self.frame.turn_to_world(outwards);
         // The hull also moves when the ship turns.
@@ -194,14 +183,6 @@ impl Hull<'_> {
             return None;
         }
         let severity = (speed / WORST_IMPACT).min(1.0) * (debris.radius / HEAVY_DEBRIS).min(1.0);
-        self.add_damage(contact, severity);
         Some((contact, severity))
-    }
-
-    fn add_damage(&mut self, pos: Vec2, severity: f32) {
-        match self.ship.damage.iter_mut().find(|d| d.pos.distance(pos) < DAMAGE_MERGE_DISTANCE) {
-            Some(damage) => damage.severity = (damage.severity + severity).min(1.0),
-            None => self.ship.damage.push(HullDamage { pos, severity }),
-        }
     }
 }

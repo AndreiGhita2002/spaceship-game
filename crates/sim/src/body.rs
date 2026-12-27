@@ -55,6 +55,8 @@ pub struct PartPlan {
     /// Only limbs of the same group are in the air at the same time while walking.
     pub group: u8,
     pub health: f32,
+    /// What every hit loses, see `after_armour`.
+    pub armour: f32,
     /// Is losing it fatal?
     pub vital: bool,
 }
@@ -283,7 +285,8 @@ pub enum Phase {
     /// Also sliding over the floor.
     Lying,
     Rising,
-    /// Falling into the abyss. Nobody comes back from there.
+    /// Falling outside. Onto another floor if there is one, or else into the abyss, and nobody comes
+    /// back from there.
     Lost,
 }
 

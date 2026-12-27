@@ -28,10 +28,14 @@ pub enum Sound {
     Shell,
     /// The gun is ready again.
     Loaded,
+    /// A wrench hits something.
+    Wrench,
+    /// A wall comes apart.
+    Break,
 }
 
 impl Sound {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Pistol,
         Self::Rifle,
         Self::Shotgun,
@@ -42,6 +46,8 @@ impl Sound {
         Self::Reload,
         Self::Shell,
         Self::Loaded,
+        Self::Wrench,
+        Self::Break,
     ];
 
     pub fn shot(gun: Item) -> Self {
@@ -251,6 +257,32 @@ fn make(sound: Sound) -> Vec<f32> {
             click(&mut tape, 0.17, 0.7, 2000.0);
             click(&mut tape, 0.25, 1.0, 1450.0);
             tape.finish(1.4)
+        }
+        Sound::Wrench => {
+            let mut tape = Tape::new(0.4, seed);
+            tape.noise(0.0, 0.7, 0.008, [900.0, 9000.0], 8.0);
+            for (pitch, volume, fade) in
+                [(410.0, 0.7, 0.05), (1130.0, 0.4, 0.08), (2470.0, 0.2, 0.05)]
+            {
+                tape.tone(0.0, volume, fade, [pitch * 1.03, pitch], 0.01);
+            }
+            tape.echo(0.08, 0.12);
+            tape.finish(1.5)
+        }
+        Sound::Break => {
+            let mut tape = Tape::new(1.4, seed);
+            tape.noise(0.0, 1.2, 0.16, [50.0, 3000.0], 9.0);
+            tape.tone(0.0, 1.0, 0.18, [120.0, 34.0], 0.06);
+            // Plates tear and fall.
+            for (start, volume, pitch) in
+                [(0.0, 0.9, 310.0), (0.07, 0.6, 520.0), (0.19, 0.5, 240.0), (0.42, 0.3, 700.0)]
+            {
+                tape.noise(start, volume * 0.6, 0.05, [400.0, 6000.0], 6.0);
+                tape.tone(start, volume * 0.5, 0.12, [pitch * 1.3, pitch], 0.05);
+                tape.tone(start, volume * 0.25, 0.09, [pitch * 2.9, pitch * 2.7], 0.05);
+            }
+            tape.echo(0.2, 0.3);
+            tape.finish(3.0)
         }
     }
 }

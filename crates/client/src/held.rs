@@ -14,6 +14,8 @@ pub const MEET: f32 = 4.0;
 /// How long guns keep pointing where they shot, and how long they take to go back.
 const POINTING: f32 = 0.15;
 const LOWERING: f32 = 0.25;
+/// How long tools take to go back up after hitting something.
+const SWING: f32 = 0.35;
 
 /// It points along +X, and is held at the origin.
 #[derive(Clone, Copy)]
@@ -29,6 +31,7 @@ impl Model {
             Item::Pistol => (vec3(0.34, 0.08, 0.13), vec3(0.08, 0.08, 0.1)),
             Item::Rifle => (vec3(0.85, 0.08, 0.14), vec3(0.09, 0.11, 0.08)),
             Item::Shotgun => (vec3(0.75, 0.13, 0.12), vec3(0.16, 0.09, 0.05)),
+            Item::Wrench => (vec3(0.5, 0.1, 0.06), vec3(0.5, 0.2, 0.12)),
         };
         Self { middle: Vec3::X * size.x * 0.25, size, color }
     }
@@ -88,6 +91,8 @@ pub struct Holding {
 #[derive(Default)]
 pub struct Held {
     shots: BTreeMap<Entity, Shot>,
+    /// Seconds since someone last hit something with a tool.
+    swings: BTreeMap<Entity, f32>,
     /// Of the guns that were drawn in this frame.
     muzzles: BTreeMap<Entity, Muzzle>,
 }
@@ -97,6 +102,12 @@ impl Held {
         self.muzzles.clear();
         self.shots.values_mut().for_each(|shot| shot.age += dt);
         self.shots.retain(|_, shot| shot.age < 1.0);
+        self.swings.values_mut().for_each(|age| *age += dt);
+        self.swings.retain(|_, age| *age < SWING);
+    }
+
+    pub fn swing(&mut self, who: Entity) {
+        self.swings.insert(who, 0.0);
     }
 
     /// Bullets fly from `from`, and the gun is at `hand`. `floor` is the height of the floor.
@@ -116,6 +127,13 @@ impl Held {
         let mut back = 0.0;
         if holding.reloading {
             turn *= Quat::from_rotation_y(0.7);
+        }
+        if let Some(age) = self.swings.get(&holding.person)
+            && holding.item.gun().is_none()
+        {
+            // Up and down again. The hit is at the start.
+            let up = (age / SWING * std::f32::consts::PI).sin();
+            turn *= Quat::from_rotation_y(0.35 - 1.3 * up);
         }
         let shot = self.shots.get_mut(&holding.person).filter(|_| holding.item.gun().is_some());
         if let Some(shot) = &shot {

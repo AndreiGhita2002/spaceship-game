@@ -47,7 +47,7 @@ impl Input {
         }
         self.held.insert(key);
         let digits: [KeyCode; INVENTORY_SLOTS] =
-            [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4];
+            [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
         match key {
             KeyCode::KeyE => self.interact = true,
             KeyCode::Space => self.jump = true,

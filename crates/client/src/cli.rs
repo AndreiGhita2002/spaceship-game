@@ -69,7 +69,7 @@ Without opening a window (any of these):
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, E, R, C, 1-4, SPACE, CTRL
+  W, A, S, D, E, R, C, 1-5, SPACE, CTRL
                           press a key. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
   aim:90                  look this way from now on: 0 is starboard, 90 is the bow
@@ -78,6 +78,7 @@ A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
   mouse:head              keep it on this part of whoever is closest
   part:left-leg           take off this part of the body, or put it back
   respawn                 get a new body
+  wreck:100               hit the closest wall or machine this hard
   knock:180               throw the player this way, compared to where they look
   zoom:-3                 turn the mouse wheel; negative zooms out
   wait:1                  do nothing for a second
@@ -95,6 +96,7 @@ enum Step {
     Part(String),
     Knock(f32),
     Respawn,
+    Wreck(f32),
     Zoom(f32),
     Wait(f32),
 }
@@ -223,7 +225,7 @@ fn world(options: &Options) -> Result<World, String> {
     if spawn.deck >= layout.decks.len() {
         return Err(format!("there are only {} decks, counted from 0", layout.decks.len()));
     }
-    if !layout.hull.contains(spawn.pos) {
+    if !layout.covers(spawn.pos) {
         return Err(format!("{} is outside the hull", spawn.pos));
     }
     world.spawn = spawn;
@@ -420,6 +422,7 @@ fn parse_step(step: &str) -> Result<Step, String> {
         "zoom" => Step::Zoom(required()?),
         "knock" => Step::Knock(required()?),
         "respawn" => Step::Respawn,
+        "wreck" => Step::Wreck(required()?),
         "wait" => Step::Wait(required()?),
         keys => {
             let keys = keys.split('+').map(key).collect::<Result<_, _>>()?;
@@ -443,6 +446,7 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "2" => KeyCode::Digit2,
         "3" => KeyCode::Digit3,
         "4" => KeyCode::Digit4,
+        "5" => KeyCode::Digit5,
         _ => return Err(format!("unknown step or key '{name}'")),
     })
 }
@@ -500,6 +504,10 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
             }
             Step::Respawn => {
                 settings.respawn = true;
+                advance(&mut input, &mut settings, 0.0)?;
+            }
+            Step::Wreck(damage) => {
+                settings.wreck = Some(*damage);
                 advance(&mut input, &mut settings, 0.0)?;
             }
             Step::Zoom(amount) => input.scroll += amount,

@@ -1,4 +1,4 @@
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec2Swizzles, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Axis-aligned rectangle on the deck.
@@ -72,26 +72,90 @@ impl Rect {
         }
         (near <= far).then_some(near)
     }
+}
 
-    /// Moves a circle out of this rectangle if they overlap.
-    pub fn push_out(&self, center: Vec2, radius: f32) -> Vec2 {
-        let closest = center.clamp(self.min, self.max);
-        let delta = center - closest;
-        let dist = delta.length();
-        if dist >= radius {
-            return center;
+/// A rectangle turned any way.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slat {
+    pub middle: Vec2,
+    /// Unit vector in the direction of its length.
+    pub along: Vec2,
+    /// Half of its length and width.
+    pub half: Vec2,
+}
+
+impl From<Rect> for Slat {
+    fn from(rect: Rect) -> Self {
+        Self { middle: rect.center(), along: Vec2::X, half: rect.size() * 0.5 }
+    }
+}
+
+impl Slat {
+    /// Around the line between two points.
+    pub fn between(a: Vec2, b: Vec2, width: f32) -> Self {
+        let (along, length) = (b - a).normalize_and_length();
+        Self { middle: a.midpoint(b), along, half: Vec2::new(length, width) * 0.5 }
+    }
+
+    /// The same as a `Rect`, if it isn't slanted.
+    pub(crate) fn straight(&self) -> Option<Rect> {
+        let half = if self.along.y.abs() < 1e-6 {
+            self.half
+        } else if self.along.x.abs() < 1e-6 {
+            self.half.yx()
+        } else {
+            return None;
+        };
+        Some(Rect { min: self.middle - half, max: self.middle + half })
+    }
+
+    fn own(&self) -> Rect {
+        Rect { min: -self.half, max: self.half }
+    }
+
+    fn turn_in(&self, dir: Vec2) -> Vec2 {
+        Vec2::new(self.along.dot(dir), self.along.perp_dot(dir))
+    }
+
+    /// Counter-clockwise.
+    pub fn corners(&self) -> [Vec2; 4] {
+        self.own().corners().map(|corner| self.middle + self.along.rotate(corner))
+    }
+
+    pub fn grow(&self, by: f32) -> Self {
+        Self { half: self.half + by, ..*self }
+    }
+
+    pub fn contains(&self, p: Vec2) -> bool {
+        self.own().contains(self.turn_in(p - self.middle))
+    }
+
+    /// The point in it that is closest to `p`.
+    pub fn closest(&self, p: Vec2) -> Vec2 {
+        let own = self.turn_in(p - self.middle).clamp(-self.half, self.half);
+        self.middle + self.along.rotate(own)
+    }
+
+    /// 0 inside.
+    pub fn distance(&self, p: Vec2) -> f32 {
+        let p = self.turn_in(p - self.middle);
+        p.distance(p.clamp(-self.half, self.half))
+    }
+
+    /// Like `Rect::raycast`.
+    pub fn raycast(&self, origin: Vec2, dir: Vec2) -> Option<f32> {
+        // Most are nowhere near.
+        let to = self.middle - origin;
+        if dir.perp_dot(to).abs() > self.half.element_sum() {
+            return None;
         }
-        if dist > 1e-6 {
-            return closest + delta * (radius / dist);
-        }
-        // Centre is inside: leave by the nearest side.
-        let exits = [
-            (center.x - self.min.x, Vec2::new(self.min.x - radius, center.y)),
-            (self.max.x - center.x, Vec2::new(self.max.x + radius, center.y)),
-            (center.y - self.min.y, Vec2::new(center.x, self.min.y - radius)),
-            (self.max.y - center.y, Vec2::new(center.x, self.max.y + radius)),
-        ];
-        exits.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
+        self.own().raycast(-self.turn_in(to), self.turn_in(dir))
+    }
+
+    /// Like `Rect::raycast_box`.
+    pub fn raycast_box(&self, origin: Vec3, dir: Vec3, bottom: f32, top: f32) -> Option<f32> {
+        let from = self.turn_in(origin.truncate() - self.middle).extend(origin.z);
+        self.own().raycast_box(from, self.turn_in(dir.truncate()).extend(dir.z), bottom, top)
     }
 }
 
@@ -142,6 +206,24 @@ mod tests {
     use glam::vec3;
 
     use super::*;
+
+    #[test]
+    fn turned_rectangles_work_like_straight_ones() {
+        let rect = Rect::new(Vec2::new(2.0, -1.0), Vec2::new(3.0, 5.0));
+        let turn = Vec2::from_angle(0.7);
+        let slat = Slat::from(rect);
+        let turned = Slat { middle: turn.rotate(slat.middle), along: turn, ..slat };
+        for angle in 0..60 {
+            let dir = Vec2::from_angle(angle as f32 * 0.1);
+            let (a, b) =
+                (rect.raycast(Vec2::ZERO, dir), turned.raycast(Vec2::ZERO, turn.rotate(dir)));
+            assert_eq!(a.is_some(), b.is_some(), "{angle}");
+            assert!((a.unwrap_or(0.0) - b.unwrap_or(0.0)).abs() < 1e-3);
+        }
+        assert!((turned.distance(Vec2::ZERO) - 2.0).abs() < 1e-5);
+        let upright = Slat::between(Vec2::ZERO, Vec2::Y * 4.0, 1.0).straight();
+        assert_eq!(upright, Some(Rect::new(Vec2::new(-0.5, 0.0), Vec2::new(0.5, 4.0))));
+    }
 
     #[test]
     fn rays_hit_the_side_and_the_ends_of_capsules() {

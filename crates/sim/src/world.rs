@@ -5,9 +5,9 @@ use glam::{Vec2, Vec3, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, Door, Entities, EntitiesPatch, Feet, Frame,
-    Gates, HANDS, Item, Layout, NavPoint, Npc, Parts, Place, Radar, Ship, Shooting, Station,
-    StationKind, Structure, TICK_RATE, creatures, debris,
+    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
+    Feet, Frame, Gates, HANDS, Item, Layout, Machine, NavPoint, Npc, Parts, Place, Radar, Ship,
+    Shooting, Station, StationKind, Structure, TICK_RATE, Walls, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
     megastructure::Biome,
@@ -118,7 +118,9 @@ impl World {
         }
         let landing = self.entities.spawn();
         self.entities.insert(landing, self.biome.landing());
-        self.entities.insert(landing, Structure::new(Layout::landing()));
+        let layout = Layout::landing();
+        self.entities.insert(landing, Walls::whole(&layout));
+        self.entities.insert(landing, Structure::new(layout));
     }
 
     /// Replaces the surroundings of the ships.
@@ -169,12 +171,17 @@ impl World {
         (self.level_z(a.on, a.deck) - self.level_z(b.on, b.deck)).abs() < SAME_LEVEL
     }
 
-    /// The hatches of a structure that can be walked through.
+    /// The hatches of a structure that can be walked through, and the walls that are gone.
     pub fn gates(&self, on: Entity) -> Gates {
         let mut gates = Gates::CLOSED;
         for (_, (door, place)) in (&self.entities.doors, &self.entities.places).join() {
             if place.on == on && door.lets_through() {
                 gates.open(door.gate);
+            }
+        }
+        if let Some(walls) = self.entities.walls.get(on) {
+            for (number, _) in walls.0.iter().enumerate().filter(|(_, health)| **health == 0) {
+                gates.open(number as u16);
             }
         }
         gates
@@ -205,12 +212,20 @@ impl World {
     /// The walls around a place that can stop sight or bullets, on everything at the same height.
     /// Positions are relative to `base`.
     pub fn level(&self, place: Place, base: &Frame) -> Level {
+        self.level_between(self.level_z(place.on, place.deck), SAME_LEVEL, base)
+    }
+
+    /// Like `level`, for someone who is falling past decks, by the height of their feet in the world.
+    pub fn level_at(&self, height: f32, base: &Frame) -> Level {
+        self.level_between(height, DECK_HEIGHT * 0.5, base)
+    }
+
+    fn level_between(&self, height: f32, reach: f32, base: &Frame) -> Level {
         let mut pieces = Vec::new();
         for (on, (frame, structure)) in (&self.entities.frames, &self.entities.structures).join() {
-            for (index, deck) in structure.layout.decks.iter().enumerate() {
-                let here = Place { on, deck: index, pos: Vec2::ZERO };
-                if self.same_level(here, place) {
-                    let mut blocks = deck.blocks.clone();
+            for index in 0..structure.layout.decks.len() {
+                if (self.level_z(on, index) - height).abs() < reach {
+                    let mut blocks = self.blocks(on, index);
                     blocks.extend(self.closed_doors(on, index));
                     pieces.push(LevelPiece {
                         frame: frame.seen_from(base),
@@ -225,7 +240,7 @@ impl World {
 
     /// Like `level`, but only the walls of one deck, in its own frame.
     pub fn deck_level(&self, on: Entity, deck: usize) -> Level {
-        let mut blocks = self.entities.structures[on].layout.decks[deck].blocks.clone();
+        let mut blocks = self.blocks(on, deck);
         blocks.extend(self.closed_doors(on, deck));
         let floor = Layout::deck_z(deck);
         Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks }] }
@@ -237,7 +252,7 @@ impl World {
             .filter(move |(_, (door, place))| {
                 place.on == on && place.deck == deck && door.blocks_sight()
             })
-            .map(|(_, (door, _))| Block { rect: door.hatch.rect, kind: BlockKind::Hatch })
+            .map(|(_, (door, _))| Block { shape: door.hatch.rect.into(), kind: BlockKind::Hatch })
     }
 
     /// Distance between two places on the same level, even if they are on different things.
@@ -316,15 +331,15 @@ impl World {
             let top = frame.pos.z;
             surroundings.slabs.push(Slab {
                 frame,
-                rect: layout.hull,
+                shape: layout.hull.into(),
                 bottom: top - SURFACE_DEPTH,
                 top,
             });
-            for (index, deck) in layout.decks.iter().enumerate() {
+            for index in 0..layout.decks.len() {
                 let bottom = top + Layout::deck_z(index);
-                surroundings.details.extend(deck.blocks.iter().map(|block| Slab {
+                surroundings.details.extend(self.blocks(on, index).iter().map(|block| Slab {
                     frame,
-                    rect: block.rect,
+                    shape: block.shape,
                     bottom,
                     top: bottom + block.kind.height(),
                 }));
@@ -336,7 +351,8 @@ impl World {
 
 fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
     let ship = entities.spawn();
-    let mut gates = 0..;
+    // After those of the walls.
+    let mut gates = layout.segments().count() as u16..;
     for (deck, floor) in layout.decks.iter().enumerate() {
         for spot in &floor.stations {
             let station = entities.spawn();
@@ -348,8 +364,15 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
             entities.insert(door, Place { on: ship, deck, pos: hatch.rect.center() });
             entities.insert(door, Door { hatch: *hatch, gate, opening: false, open: 0.0 });
         }
+        for spot in &floor.machines {
+            let machine = entities.spawn();
+            let health = spot.kind.toughness().health;
+            entities.insert(machine, Place { on: ship, deck, pos: spot.rect.center() });
+            entities.insert(machine, Machine { kind: spot.kind, shape: spot.rect.into(), health });
+        }
     }
     entities.insert(ship, frame);
+    entities.insert(ship, Walls::whole(&layout));
     entities.insert(ship, Structure::new(layout));
     entities.insert(ship, Ship::default());
     entities.insert(ship, Radar::default());
@@ -399,7 +422,7 @@ impl Level {
                 .iter()
                 .filter_map(|block| {
                     let top = floor + height(block.kind);
-                    block.rect.raycast_box(origin, dir, *floor, top)
+                    block.shape.raycast_box(origin, dir, *floor, top)
                 })
                 .fold(max, f32::min)
         })
@@ -421,7 +444,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 3;
+    const PROTOCOL: u32 = 4;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -436,7 +459,7 @@ impl Simulation for World {
         place.pos.x += side;
         let place = place.at(self.entities.structures[place.on].nav.nearest(place.point()));
         let person = self.add_body(self.crew.clone(), place, std::f32::consts::FRAC_PI_2);
-        let inventory = [None, Some(Pistol), Some(Rifle), Some(Shotgun)];
+        let inventory = [None, Some(Pistol), Some(Rifle), Some(Shotgun), Some(Wrench)];
         let shooting = Shooting::full(&inventory);
         self.entities
             .insert(person, Crew { player, inventory, selected: HANDS, carrying: None, shooting });
@@ -474,8 +497,12 @@ impl Simulation for World {
         match event {
             Event::Shot { shooter: person, .. }
             | Event::Hit { shooter: person, .. }
-            | Event::Gun { person, .. } => self.entities.crews.get(*person).map(|crew| crew.player),
-            Event::Impact { .. } => None,
+            | Event::Gun { person, .. }
+            | Event::Repair { person, .. }
+            | Event::Broke { by: Some(person), .. } => {
+                self.entities.crews.get(*person).map(|crew| crew.player)
+            }
+            Event::Impact { .. } | Event::Broke { by: None, .. } => None,
         }
     }
 
@@ -489,6 +516,7 @@ impl Simulation for World {
             biome: None,
             toggle_part: None,
             knock: None,
+            wreck: None,
             ..*input
         }
     }
@@ -505,6 +533,7 @@ impl Simulation for World {
             slot: newer.slot.or(older.slot),
             toggle_part: newer.toggle_part.or(older.toggle_part),
             knock: newer.knock.or(older.knock),
+            wreck: newer.wreck.or(older.wreck),
             biome: newer.biome.or(older.biome),
             ..*newer
         }
@@ -515,5 +544,6 @@ impl Simulation for World {
         input.biome = None;
         input.toggle_part = None;
         input.knock = None;
+        input.wreck = None;
     }
 }

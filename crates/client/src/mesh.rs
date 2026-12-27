@@ -88,13 +88,57 @@ pub fn sphere() -> Mesh {
     mesh
 }
 
+/// A box in slices along x, so that the shader can bend it. Without a bottom, which nobody sees.
+pub fn wall() -> Mesh {
+    const SLICES: u16 = 12;
+    let mut mesh: Mesh = Default::default();
+    let mut quad = |corners: [Vec3; 4], normal: Vec3| {
+        let base = mesh.0.len() as u16;
+        mesh.0.extend(corners.map(|pos| Vertex { pos, normal, arc: FLAT }));
+        mesh.1.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    };
+    for i in 0..SLICES {
+        let [a, b] = [i, i + 1].map(|i| i as f32 / SLICES as f32 - 0.5);
+        for (side, [a, b]) in [(-0.5, [a, b]), (0.5, [b, a])] {
+            let corners = [(a, 0.0), (b, 0.0), (b, 1.0), (a, 1.0)];
+            quad(corners.map(|(x, z)| vec3(x, side, z)), Vec3::Y * side.signum());
+        }
+        quad([(a, -0.5), (b, -0.5), (b, 0.5), (a, 0.5)].map(|(x, y)| vec3(x, y, 1.0)), Vec3::Z);
+    }
+    for (x, y) in [(0.5, 0.5), (-0.5, -0.5)] {
+        let corners = [(-y, 0.0), (y, 0.0), (y, 1.0), (-y, 1.0)];
+        quad(corners.map(|(y, z)| vec3(x, y, z)), Vec3::X * x.signum());
+    }
+    mesh
+}
+
+/// Half of a box, cut from corner to corner. Unlike the others, the origin is at the corner that is
+/// left, and it reaches 1 along x and y. Any triangle can be made of two.
+pub fn wedge() -> Mesh {
+    let mut mesh: Mesh = Default::default();
+    let corners = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let mut face = |corners: &[Vec3], normal: Vec3| {
+        let base = mesh.0.len() as u16;
+        mesh.0.extend(corners.iter().map(|pos| Vertex { pos: *pos, normal, arc: FLAT }));
+        for i in 2..corners.len() as u16 {
+            mesh.1.extend([0, i - 1, i].map(|i| base + i));
+        }
+    };
+    face(&corners.map(|c| c + Vec3::Z), Vec3::Z);
+    for i in 0..3 {
+        let (a, b) = (corners[i], corners[(i + 1) % 3]);
+        face(&[a, b, b + Vec3::Z, a + Vec3::Z], (b - a).cross(Vec3::Z).normalize());
+    }
+    mesh
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn triangles_face_their_normals() {
-        for (vertices, indices) in [cube(), cylinder(), sphere()] {
+        for (vertices, indices) in [cube(), cylinder(), sphere(), wall(), wedge()] {
             for tri in indices.chunks(3) {
                 let [a, b, c] = [0, 1, 2].map(|i| vertices[tri[i] as usize]);
                 let facing = (b.pos - a.pos).cross(c.pos - a.pos);

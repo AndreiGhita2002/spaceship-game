@@ -7,8 +7,9 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
-    Biome, BlockKind, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, NavMesh, NavPoint,
-    Rect, Rng, Stairs, World, megastructure,
+    Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, Machine,
+    MachineKind, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, WALL_THICKNESS, World,
+    megastructure,
 };
 
 use crate::displays;
@@ -171,6 +172,10 @@ pub struct Instance {
     pub wear: f32,
     /// See `Scene::within`.
     pub frame: f32,
+    /// How much it turns to the left from one end to the other, in radians. Only for walls.
+    pub bend: f32,
+    /// What is missing. See `tear` in `scene.wgsl`. Only for walls.
+    pub torn: [f32; 4],
 }
 
 #[derive(Default)]
@@ -183,6 +188,10 @@ pub struct Scene {
     /// What is on the displays, lowest first. Drawn as sharp as the screen is, even if the scene isn't.
     pub screens: Vec<Instance>,
     pub spheres: Vec<Instance>,
+    /// Can be bent and have holes.
+    pub walls: Vec<Instance>,
+    /// Halves of boxes, for floors of any shape.
+    pub wedges: Vec<Instance>,
     /// On the megastructure.
     pub lamps: Vec<Light>,
     /// On the ship's ceilings, in the same order as `vision::light_maps`.
@@ -214,6 +223,8 @@ pub fn instance(pos: Vec3, size: Vec3, yaw: f32, color: Vec3, layer: Layer) -> I
         material: Material::Plain as u8 as f32,
         wear: 0.0,
         frame: 0.0,
+        bend: 0.0,
+        torn: [0.0; 4],
     }
 }
 
@@ -250,19 +261,58 @@ impl Viewer {
     }
 }
 
-/// The parts of `rect` left after cutting `hole` out of it.
-fn cut_out(rect: Rect, hole: Rect) -> Vec<Rect> {
-    let hole = Rect { min: hole.min.max(rect.min), max: hole.max.min(rect.max) };
-    if hole.size().cmple(Vec2::ZERO).any() {
-        return vec![rect];
+/// Around its middle, wherever that is after bending it.
+fn wall(segment: &Segment, z: f32, height: f32, color: Vec3, wear: f32, layer: Layer) -> Instance {
+    let shape = segment.shape();
+    let (mut middle, mut length) = (shape.middle, shape.half.x * 2.0);
+    if segment.bend != 0.0 {
+        let radius = segment.length() * 0.5 / (segment.bend * 0.5).sin();
+        // It is longer than the straight line, and goes past it on the right.
+        length = radius * segment.bend;
+        middle -= shape.along.perp() * radius * (1.0 - (segment.bend * 0.5).cos());
     }
-    let pieces = [
-        Rect { min: rect.min, max: Vec2::new(rect.max.x, hole.min.y) },
-        Rect { min: Vec2::new(rect.min.x, hole.max.y), max: rect.max },
-        Rect { min: Vec2::new(rect.min.x, hole.min.y), max: Vec2::new(hole.min.x, hole.max.y) },
-        Rect { min: Vec2::new(hole.max.x, hole.min.y), max: Vec2::new(rect.max.x, hole.max.y) },
-    ];
-    pieces.into_iter().filter(|r| r.size().cmpgt(Vec2::ZERO).all()).collect()
+    let size = vec3(length, WALL_THICKNESS, height);
+    let straight = instance(middle.extend(z), size, shape.along.to_angle(), color, layer);
+    Instance { bend: segment.bend, ..worn(wear, straight) }
+}
+
+/// Anything low that is solid.
+fn clutter(shape: Slat, kind: BlockKind, z: f32, layer: Layer) -> Instance {
+    let (height, color, wear) = look(kind);
+    let size = (shape.half * 2.0).extend(height);
+    worn(wear, instance(shape.middle.extend(z), size, shape.along.to_angle(), color, layer))
+}
+
+/// 0..1, for things that don't get enough power.
+fn flicker(time: f32) -> f32 {
+    let wave = (time * 23.0).sin() + (time * 37.0).sin() + (time * 5.3).sin();
+    (0.5 + wave * 0.4).clamp(0.0, 1.0)
+}
+
+/// How bright the ceiling lights of a ship are, by how well its batteries work.
+pub fn room_light(world: &World, ship: Entity) -> f32 {
+    match Condition::of(world.working(ship, MachineKind::Battery)) {
+        Condition::Whole => 1.0,
+        Condition::Damaged => 0.5 + 0.3 * flicker(displays::seconds(world)),
+        // Something has to be left to see the way to it.
+        Condition::Destroyed => 0.3,
+    }
+}
+
+/// How hard the engines of a ship seem to work, 0..1. In fine mode only its speed shows that.
+fn thrust(world: &World, ship: Entity) -> f32 {
+    let Some(Ship { mode, throttle, .. }) = world.entities.ships.get(ship) else { return 0.0 };
+    let speed = world.entities.frames[ship].vel.length() / mode.top_speed();
+    throttle.max(speed * 0.5).clamp(0.0, 1.0)
+}
+
+/// Green, yellow or red. `state` is 0..1.
+pub fn condition_color(state: f32) -> Vec3 {
+    match Condition::of(state) {
+        Condition::Whole => vec3(0.25, 0.9, 0.4),
+        Condition::Damaged => vec3(1.0, 0.65, 0.15),
+        Condition::Destroyed => vec3(1.0, 0.15, 0.1),
+    }
 }
 
 impl Scene {
@@ -275,13 +325,24 @@ impl Scene {
         }
     }
 
-    fn instances(&mut self) -> [&mut Vec<Instance>; 5] {
+    /// Everything that `add` adds is partly dissolved.
+    fn fading(&mut self, opacity: f32, add: impl FnOnce(&mut Self)) {
+        let first = self.instances().map(|instances| instances.len());
+        add(self);
+        for (instances, first) in self.instances().into_iter().zip(first) {
+            instances[first..].iter_mut().for_each(|instance| instance.opacity *= opacity);
+        }
+    }
+
+    fn instances(&mut self) -> [&mut Vec<Instance>; 7] {
         [
             &mut self.solid_cubes,
             &mut self.cubes,
             &mut self.cylinders,
             &mut self.screens,
             &mut self.spheres,
+            &mut self.walls,
+            &mut self.wedges,
         ]
     }
 
@@ -291,27 +352,37 @@ impl Scene {
         for deck in 0..layout.decks.len() {
             let opacity = viewer.deck_opacity(deck);
             if opacity > 0.0 {
-                let first = self.solid_cubes.len();
-                self.add_deck(world, ship, deck, viewer);
-                self.solid_cubes[first..].iter_mut().for_each(|i| i.opacity = opacity);
+                self.fading(opacity, |scene| scene.add_deck(world, ship, deck, viewer));
             }
         }
         for stairs in &layout.stairs {
-            self.add_stairs(stairs, viewer);
+            // They belong to the lower deck, too.
+            let opacity = viewer.deck_opacity(stairs.upper_deck + 1);
+            if opacity > 0.0 {
+                self.fading(opacity, |scene| scene.add_stairs(stairs, viewer));
+            }
         }
     }
 
-    /// A surface outside, in its own frame.
-    pub fn add_platform(&mut self, layout: &Layout) {
+    /// A surface outside, in its own frame. It also dissolves for those who fall past it.
+    pub fn add_platform(&mut self, world: &World, platform: Entity, viewer: Viewer) {
+        let opacity = viewer.deck_opacity(0);
+        if opacity > 0.0 {
+            self.fading(opacity, |scene| scene.add_surface(world, platform));
+        }
+    }
+
+    fn add_surface(&mut self, world: &World, platform: Entity) {
+        let layout = &world.entities.structures[platform].layout;
         const DEPTH: f32 = 1.0;
         let layer = Layer::Platform;
         let color = vec3(0.34, 0.33, 0.32);
         self.solid_cubes.push(worn(0.8, on_deck(layout.hull, -DEPTH, DEPTH, color, layer)));
         for (index, deck) in layout.decks.iter().enumerate() {
             let z = Layout::deck_z(index);
-            for block in &deck.blocks {
-                let (height, color, wear) = look(block.kind);
-                self.solid_cubes.push(worn(wear, on_deck(block.rect, z, height, color, layer)));
+            self.add_walls(world, platform, index, layer, None);
+            for block in deck.fixed() {
+                self.solid_cubes.push(clutter(block.shape, block.kind, z, layer));
             }
             for light in &deck.lights {
                 let post = vec3(0.14, 0.14, CEILING_LIGHT_HEIGHT);
@@ -354,29 +425,19 @@ impl Scene {
         let z = Layout::deck_z(index);
         let layer = if index == viewer.deck { Layer::Ship } else { Layer::OtherDeck };
 
-        let mut floor = vec![layout.hull];
-        for stairs in layout.stairs.iter().filter(|s| s.upper_deck == index) {
-            floor = floor.into_iter().flat_map(|r| cut_out(r, stairs.rect)).collect();
+        for shape in &world.entities.structures[ship].floors[index] {
+            self.add_floor(shape, z, layer);
         }
-        for rect in floor {
-            let color = vec3(0.23, 0.24, 0.27);
-            let floor = on_deck(rect, z - FLOOR_DEPTH, FLOOR_DEPTH, color, layer);
-            self.solid_cubes.push(worn(0.6, floor));
+        // Seen from above, a deck is closed off by the ceiling its walls reach up to.
+        let closed = (index > viewer.deck).then_some(DECK_HEIGHT - FLOOR_DEPTH);
+        self.add_walls(world, ship, index, layer, closed);
+        for rect in &deck.furniture {
+            self.solid_cubes.push(clutter((*rect).into(), BlockKind::Furniture, z, layer));
         }
-
-        for block in &deck.blocks {
-            let (mut height, color, wear) = look(block.kind);
-            // Seen from above, a deck is closed off by the ceiling its walls reach up to.
-            if index > viewer.deck && matches!(block.kind, BlockKind::Wall | BlockKind::Window) {
-                height = DECK_HEIGHT - FLOOR_DEPTH;
-            }
-            self.solid_cubes.push(worn(wear, on_deck(block.rect, z, height, color, layer)));
-            // The hull sticks out past the floor, so it needs something to join it to the deck below.
-            let from_middle = (block.rect.center() - layout.hull.center()).abs();
-            if (from_middle - layout.hull.size() * 0.5).abs().min_element() < 0.01 {
-                let below = z - FLOOR_DEPTH;
-                let skirt = on_deck(block.rect, below, FLOOR_DEPTH, WALL_COLOR, layer);
-                self.solid_cubes.push(worn(WALL_WEAR, skirt));
+        let machines = (&world.entities.machines, &world.entities.places).join();
+        for (_, (machine, place)) in machines {
+            if place.on == ship && place.deck == index {
+                self.add_machine(world, ship, machine, z, layer);
             }
         }
         let entities = &world.entities;
@@ -404,6 +465,139 @@ impl Scene {
                 .push(Instance { layer: layer as u8 as f32, ..displays::background(display, z) });
             if index == viewer.deck {
                 self.add_display_contents(world, ship, display, z);
+            }
+        }
+    }
+
+    /// A convex piece of the floor.
+    fn add_floor(&mut self, shape: &[Vec2], z: f32, layer: Layer) {
+        /// They overlap a bit, so that no gaps show between them.
+        const OVERLAP: f32 = 0.004;
+        let mut add = |corner: Vec2, a: Vec2, b: Vec2| {
+            // Along x and y of the wedge.
+            let (x, y) = (a - corner, b - corner);
+            let along = x.normalize_or_zero();
+            let size = Vec2::new(x.length(), y.length());
+            if size.min_element() < 1e-3 {
+                return;
+            }
+            let corner = corner - (along + along.perp()) * OVERLAP;
+            let size = (size + OVERLAP * 4.0).extend(FLOOR_DEPTH);
+            let color = vec3(0.23, 0.24, 0.27);
+            let pos = corner.extend(z - FLOOR_DEPTH);
+            self.wedges.push(worn(0.6, instance(pos, size, along.to_angle(), color, layer)));
+        };
+        for pair in shape[1..].windows(2) {
+            // Two triangles with a right angle, on both sides of the height of this one.
+            let corners = [shape[0], pair[0], pair[1]];
+            let side = |i: usize| (corners[(i + 1) % 3], corners[(i + 2) % 3]);
+            let length = |i: &usize| side(*i).0.distance(side(*i).1);
+            let top = (0..3).max_by(|a, b| length(a).total_cmp(&length(b))).unwrap_or(0);
+            let (top, (a, b)) = (corners[top], side(top));
+            let foot = a + (b - a) * ((top - a).dot(b - a) / a.distance_squared(b));
+            add(foot, b, top);
+            add(foot, top, a);
+        }
+    }
+
+    /// `height` is for those that aren't cut off.
+    fn add_walls(
+        &mut self,
+        world: &World,
+        on: Entity,
+        deck: usize,
+        layer: Layer,
+        height: Option<f32>,
+    ) {
+        let (layout, walls) = (&world.entities.structures[on].layout, &world.entities.walls[on]);
+        let z = Layout::deck_z(deck);
+        let conditions = walls.conditions(layout).skip(layout.first_segment(deck));
+        let conditions: Vec<Condition> = conditions.collect();
+        let segments = &layout.decks[deck].segments;
+        for (i, (segment, condition)) in segments.iter().zip(&conditions).enumerate() {
+            let (shown, color, wear) = look(segment.kind);
+            let size = height.unwrap_or(shown);
+            // Whole walls hold on to pieces of those that are gone.
+            let held = |end: Vec2| {
+                segments.iter().zip(&conditions).enumerate().any(|(j, (other, condition))| {
+                    i != j
+                        && *condition != Condition::Destroyed
+                        && other.ends.iter().any(|other| other.distance(end) < 0.01)
+                })
+            };
+            let torn = match condition {
+                Condition::Whole => [0.0; 4],
+                Condition::Damaged => {
+                    let mut torn = [0.0; 4];
+                    for (hole, torn) in segment.holes().iter().zip(torn.chunks_mut(2)) {
+                        torn.copy_from_slice(&[hole.at, hole.half]);
+                    }
+                    torn
+                }
+                Condition::Destroyed => {
+                    let mut rng = Rng((segment.middle().element_sum() * 977.0) as i64 as u64);
+                    let ends = segment.ends.map(|end| {
+                        let stub = rng.range(0.16, 0.42);
+                        if held(end) { stub } else { 0.0 }
+                    });
+                    [ends[0], -1.0, ends[1], 0.0]
+                }
+            };
+            if torn != [0.0, -1.0, 0.0, 0.0] {
+                self.walls.push(Instance { torn, ..wall(segment, z, size, color, wear, layer) });
+            }
+            // The hull sticks out past the floor, so it needs something to join it to the deck below.
+            if segment.hull && world.entities.ships.has(on) {
+                let below = z - FLOOR_DEPTH;
+                self.walls.push(wall(segment, below, FLOOR_DEPTH, WALL_COLOR, WALL_WEAR, layer));
+            }
+        }
+    }
+
+    /// Placeholders.
+    fn add_machine(&mut self, world: &World, on: Entity, machine: &Machine, z: f32, layer: Layer) {
+        let (shape, state) = (machine.shape, machine.state());
+        let (yaw, size) = (shape.along.to_angle(), shape.half * 2.0);
+        let time = displays::seconds(world);
+        // Broken ones flicker, and those that are gone are dark.
+        let works = match Condition::of(state) {
+            Condition::Whole => 1.0,
+            Condition::Damaged => 0.35 + 0.35 * flicker(time),
+            Condition::Destroyed => 0.0,
+        };
+        let shade = 0.35 + 0.65 * state;
+        let mut add = |offset: Vec3, size: Vec3, color: Vec3, layer: Layer| {
+            let pos = (shape.middle + shape.along.rotate(offset.truncate())).extend(z + offset.z);
+            let wear = if layer == Layer::Glow { 0.0 } else { 1.0 - 0.5 * state };
+            self.solid_cubes.push(worn(wear, instance(pos, size, yaw, color, layer)));
+        };
+        match machine.kind {
+            MachineKind::Engine => {
+                let color = vec3(0.36, 0.36, 0.4) * shade;
+                add(Vec3::Y * 0.3, vec3(size.x, size.y - 0.6, 1.7), color, layer);
+                let nozzle = vec3(size.x * 0.75, 0.6, 1.2);
+                let back = -size.y * 0.5 + 0.3;
+                add(vec3(0.0, back, 0.25), nozzle, color * 0.55, layer);
+                if works > 0.0 {
+                    let power = works * thrust(world, on);
+                    let flame = vec3(size.x * 0.5, 0.15 + 2.4 * power, 0.7);
+                    let color = vec3(1.0, 0.55, 0.2) * (0.35 + 1.4 * power);
+                    add(vec3(0.0, back - 0.3 - flame.y * 0.5, 0.5), flame, color, Layer::Glow);
+                }
+            }
+            MachineKind::Battery => {
+                let color = vec3(0.3, 0.34, 0.27) * shade;
+                add(Vec3::ZERO, size.extend(1.1), color, layer);
+                // As many lights as there is health left.
+                const LIGHTS: usize = 4;
+                let color = condition_color(state) * works.max(0.25);
+                for i in 0..LIGHTS {
+                    if state * LIGHTS as f32 > i as f32 {
+                        let x = ((i as f32 + 0.5) / LIGHTS as f32 - 0.5) * size.x;
+                        let light = vec3(size.x / LIGHTS as f32 - 0.14, size.y * 0.5, 0.03);
+                        add(vec3(x, 0.0, 1.1), light, color, Layer::Glow);
+                    }
+                }
             }
         }
     }
@@ -629,7 +823,9 @@ fn look(kind: BlockKind) -> (f32, Vec3, f32) {
     let (color, wear) = match kind {
         BlockKind::Wall | BlockKind::Hatch => (WALL_COLOR, WALL_WEAR),
         BlockKind::Window => (vec3(0.2, 0.75, 0.9), 0.0),
-        BlockKind::Furniture => (vec3(0.45, 0.33, 0.2), 0.36),
+        BlockKind::Furniture | BlockKind::Machine | BlockKind::Breach => {
+            (vec3(0.45, 0.33, 0.2), 0.36)
+        }
     };
     (kind.shown_height(), color, wear)
 }
@@ -697,16 +893,31 @@ mod tests {
     }
 
     #[test]
-    fn cut_out_removes_exactly_the_hole() {
-        let area = |r: &Rect| r.size().x * r.size().y;
-        let floor = Rect::new(vec2(0.0, 0.0), vec2(10.0, 8.0));
-        let inside = Rect::new(vec2(2.0, 3.0), vec2(4.0, 6.0));
-        let pieces = cut_out(floor, inside);
-        assert_eq!(pieces.iter().map(area).sum::<f32>(), 80.0 - 6.0);
-        assert!(!pieces.iter().any(|r| r.contains(inside.center())));
+    fn floors_cover_exactly_their_shape() {
+        let mut scene = Scene::default();
+        let shape =
+            [vec2(0.0, 0.0), vec2(5.0, 0.0), vec2(6.0, 2.0), vec2(3.0, 4.0), vec2(0.0, 3.0)];
+        scene.add_floor(&shape, 0.0, Layer::Ship);
+        // By how much they overlap, twice.
+        let size = |i: &Instance| (i.size.x - 0.016) * (i.size.y - 0.016) * 0.5;
+        let area: f32 = scene.wedges.iter().map(size).sum();
+        assert!((area - 18.5).abs() < 0.01, "{area}");
+    }
 
-        let outside = Rect::new(vec2(20.0, 0.0), vec2(21.0, 1.0));
-        assert_eq!(cut_out(floor, outside), [floor]);
+    #[test]
+    fn bent_walls_go_from_one_end_to_the_other() {
+        let layout = Layout::demo();
+        let mut bent = layout.segments().filter(|(_, segment)| segment.bend != 0.0);
+        let segment = bent.next().unwrap().1;
+        let wall = wall(segment, 0.0, 1.0, Vec3::ONE, 0.0, Layer::Ship);
+        for (end, side) in segment.ends.iter().zip([-0.5, 0.5]) {
+            // As in the shader.
+            let (sin, cos) = (side * wall.bend).sin_cos();
+            let radius = wall.size.x / wall.bend;
+            let own = vec3(sin * radius, radius - cos * radius, 0.0);
+            let at = wall.pos + Quat::from_array(wall.rotation) * own;
+            assert!(at.truncate().distance(*end) < 1e-3, "{at} and {end}");
+        }
     }
 
     #[test]

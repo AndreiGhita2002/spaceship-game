@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{DT, Rng, geom::ray_circle, surroundings::Surroundings};
+use crate::{DT, Rng, geom::ray_circle, shapes, surroundings::Surroundings};
 
 const COUNT: usize = 40;
 /// Debris stays in a square around the ship, this far to each side. Further than the radar reaches,
@@ -113,10 +113,10 @@ impl Debris {
 
         for slab in &surroundings.slabs {
             let local = slab.frame.to_local(self.pos.extend(0.0)).truncate();
-            let pushed = slab.rect.push_out(local, self.radius);
-            if let Some(normal) = (pushed - local).try_normalize() {
-                let normal = slab.frame.turn_to_world(normal);
-                self.pos += normal * pushed.distance(local);
+            let edge = shapes::nearest(&slab.shape.corners(), local);
+            if edge.distance < self.radius {
+                let normal = slab.frame.turn_to_world(edge.normal);
+                self.pos += normal * (self.radius - edge.distance);
                 self.vel -= normal * (2.0 * self.vel.dot(normal).min(0.0));
             }
         }

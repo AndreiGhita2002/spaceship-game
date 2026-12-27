@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, f32::consts::PI, f32::consts::TAU, sync::Arc};
 use engine::net::{Client, Server, Status, memory_pair};
 use glam::{Vec2, Vec3, vec2};
 use sim::{
-    Biome, DT, Entity, Event, Frame, GunNoise, Join, Layout, Place, PlayerInput, Rect, Rng, Sight,
-    StationKind, World,
+    Biome, DT, Entity, Event, Frame, GunNoise, Item, Join, Layout, Place, PlayerInput, Rect, Rng,
+    Sight, StationKind, Target, World,
 };
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
     input::Input,
     scene::{
         CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, LAMP_COLOR, Layer, Light, MAX_FRAMES,
-        MAX_LIGHTS, Scene, Viewer,
+        MAX_LIGHTS, Scene, Viewer, room_light,
     },
     sounds::{Noise, Sound},
     vision::{self, DeckLight, LightMaps},
@@ -96,6 +96,8 @@ struct Aiming {
     /// Only with a mouse.
     sight: Option<Sight>,
     crosshair: Option<Crosshair>,
+    /// With a wrench in hand.
+    repairing: Option<Target>,
 }
 
 /// Smoothed zoom, in metres from the centre to the top of the screen.
@@ -193,6 +195,7 @@ pub struct Game {
     /// Shots push the view back a bit.
     recoil: Vec2,
     crosshair: Option<Crosshair>,
+    repairing: Option<Target>,
     rng: Rng,
     hurt: BTreeMap<Entity, f32>,
     motions: Motions,
@@ -240,6 +243,7 @@ impl Game {
             noises: Vec::new(),
             recoil: Vec2::ZERO,
             crosshair: None,
+            repairing: None,
             rng: Rng(3),
             hurt: BTreeMap::new(),
             motions: Motions::default(),
@@ -338,6 +342,7 @@ impl Game {
         self.receive();
         let aiming = self.aim(self.interpolated(), input, screen);
         self.crosshair = aiming.crosshair;
+        self.repairing = aiming.repairing;
         self.unsimulated += dt;
         while self.unsimulated >= DT {
             self.unsimulated -= DT;
@@ -379,6 +384,7 @@ impl Game {
             noclip: settings.debug,
             biome: (settings.biome != biome).then_some(settings.biome),
             knock: settings.knock.take(),
+            wreck: settings.wreck.take(),
             respawn: std::mem::take(&mut settings.respawn),
             toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });
@@ -440,6 +446,24 @@ impl Game {
                         self.hear_passing(on, from, to);
                     }
                 }
+                Event::Repair { person, on, deck, at, done } => {
+                    self.held.swing(person);
+                    let floor = at.z - 0.7;
+                    self.effects.debris((on, deck), at, 0.0, floor);
+                    self.hear(Sound::Wrench, 0.7, on, at);
+                    if done {
+                        self.hear(Sound::Loaded, 0.8, on, at);
+                    }
+                }
+                Event::Broke { on, deck, at, .. } => {
+                    self.effects.debris((on, deck), at, 1.0, Layout::deck_z(deck));
+                    self.hear(Sound::Break, 1.0, on, at);
+                    let away = (self.world().entities.frames.get(on)).map(|frame| {
+                        frame.to_world(at).distance(self.world().position(self.my_place()))
+                    });
+                    let shake = 0.25 / (1.0 + away.unwrap_or(f32::MAX) / 5.0);
+                    self.shake = self.shake.max(shake);
+                }
                 Event::Gun { person, noise } => {
                     let Some(place) = self.world().entities.places.get(person).copied() else {
                         continue;
@@ -496,6 +520,11 @@ impl Game {
         self.crosshair
     }
 
+    /// What the player could repair now.
+    pub fn repairing(&self) -> Option<Target> {
+        self.repairing
+    }
+
     fn my_place(&self) -> Place {
         self.world().entities.places[self.me()]
     }
@@ -525,8 +554,18 @@ impl Game {
         {
             above += old - floor;
         }
-        above = above.min(self.world().entities.bodies[me].height).max(0.0);
+        // The last moment before landing is still to be drawn.
+        let in_air = |world: &World| world.entities.bodies.get(me).is_some_and(|b| b.in_air());
+        if !in_air(self.world()) && !self.client.before().is_some_and(in_air) {
+            above = 0.0;
+        }
         self.fallen = (above, Some((me, floor)));
+    }
+
+    /// How far the camera is above the floor that the player belongs to, or below it, if they fell off.
+    fn lift(&self, view: &World) -> f32 {
+        // Jumping doesn't move it. And at some point there is nothing more to see.
+        view.entities.bodies[self.me()].height.min(self.fallen.0).max(-DARK * 1.2)
     }
 
     fn picture(
@@ -562,10 +601,12 @@ impl Game {
         let mut scene = Scene::default();
         for (i, (on, frame)) in structures.iter().enumerate() {
             let layout = &entities.structures[*on].layout;
-            let viewer = viewer(layout, *on, frame, place, floor_z);
+            // Those who fell off aren't really on a deck.
+            let on_deck = *on == place.on && !entities.bodies[me].is_lost();
+            let viewer = viewer(layout, on_deck.then_some(place.deck), frame, floor_z);
             scene.within(i + 1, |scene| match entities.ships.has(*on) {
                 true => scene.add_ship(view, *on, viewer),
-                false => scene.add_platform(layout),
+                false => scene.add_platform(view, *on, viewer),
             });
         }
         scene.add_outside(view, &base, self.camera(eye, screen).eye);
@@ -584,6 +625,7 @@ impl Game {
             scene.within(1, |scene| scene.add_nav(nav, place.deck));
         }
         self.add_shots(&stage, &mut scene);
+        self.add_repair(&stage, &frames, &mut scene);
         let (lights, light_maps) = self.room_lights(&stage);
         scene.ceiling_lights = lights;
 
@@ -593,6 +635,10 @@ impl Game {
         let (hull, hull_place) =
             ship.map_or(nothing, |(on, frame)| (entities.structures[*on].layout.hull, *frame));
 
+        let around = match entities.bodies[me].is_lost() {
+            true => view.level_at(floor_z, &base),
+            false => view.level(place, &base),
+        };
         // It should ease in and out as slowly as it moves.
         let danger = self.danger * self.danger * (3.0 - 2.0 * self.danger);
         Picture {
@@ -604,7 +650,7 @@ impl Game {
             time,
             eye,
             facing: Vec2::from_angle(aim),
-            visibility: vision::visibility_map(&view.level(place, &base), eye.truncate()),
+            visibility: vision::visibility_map(&around, eye.truncate()),
             light_maps,
             noises: std::mem::take(&mut self.noises),
             see_all: settings.debug,
@@ -666,6 +712,18 @@ impl Game {
         }
     }
 
+    /// How healthy what the player could repair is.
+    fn add_repair(&self, stage: &Stage, frames: &[Frame], scene: &mut Scene) {
+        let Some(target) = self.repairing.filter(|_| !stage.settings.hidden) else { return };
+        let (on, _, at) = stage.view.whereabouts(target);
+        let Some(frame) = stage.number(on) else { return };
+        let yaw = CAMERA_YAW + self.turning - frames[frame].heading;
+        let state = stage.view.state(target);
+        scene.within(frame, |scene| {
+            scene.add_health_bar(at + Vec3::Z * 1.1, state, yaw, Layer::Always);
+        });
+    }
+
     /// Bullets, and what they leave behind.
     fn add_shots(&mut self, stage: &Stage, scene: &mut Scene) {
         let Stage { view, place, structures, .. } = *stage;
@@ -692,11 +750,16 @@ impl Game {
         let entities = &view.entities;
         let mut lights = Vec::new();
         for (on, frame) in structures {
+            let power = match entities.ships.has(*on) {
+                true => room_light(view, *on),
+                false => 1.0,
+            };
             for (deck, floor) in entities.structures[*on].layout.decks.iter().enumerate() {
                 for (index, light) in floor.lights.iter().enumerate() {
                     let height = Layout::deck_z(deck) + CEILING_LIGHT_HEIGHT;
                     let pos = frame.to_world(light.extend(height));
-                    let light = Light { pos, range: 8.5, color: LAMP_COLOR, turn: frame.heading };
+                    let color = LAMP_COLOR * power;
+                    let light = Light { pos, range: 8.5, color, turn: frame.heading };
                     lights.push((DeckLight { on: *on, deck, index }, light));
                 }
             }
@@ -744,6 +807,19 @@ impl Game {
                 place.pos = start.lerp(place.pos, alpha);
             }
         }
+        // How high everyone was in the world, no matter which floor that was compared to.
+        let feet = |world: &World, id: Entity| {
+            let place = world.entities.places.get(id)?;
+            Some(world.floor_z(*place) + world.entities.bodies.get(id)?.height)
+        };
+        let falling = |world: &World, id| world.entities.bodies.get(id).is_some_and(|b| b.in_air());
+        let heights: Vec<(Entity, f32)> = (self.world().entities.bodies.entities())
+            .filter(|id| falling(self.world(), *id) || falling(previous, *id))
+            .filter_map(|id| {
+                let (from, to) = (feet(previous, id)?, feet(self.world(), id)?);
+                Some((id, from + (to - from) * alpha))
+            })
+            .collect();
         for (_, (body, before)) in (&mut new.bodies, &old.bodies).join() {
             for (now, before) in [(&mut body.facing, before.facing), (&mut body.hips, before.hips)]
             {
@@ -765,6 +841,10 @@ impl Game {
         for (_, (door, before)) in (&mut new.doors, &old.doors).join() {
             door.open = before.open + (door.open - before.open) * alpha;
         }
+        for (id, height) in heights {
+            let floor = view.floor_z(view.entities.places[id]);
+            view.entities.bodies[id].height = height - floor;
+        }
         self.corrections.apply(&mut view);
         view
     }
@@ -784,7 +864,7 @@ impl Game {
     /// The local player's eyes, relative to `base`.
     fn eye(&self, world: &World, base: &Frame) -> Vec3 {
         let feet = world.position(world.entities.places[self.me()]);
-        base.to_local(feet) + Vec3::Z * (EYE_HEIGHT + self.fallen.0)
+        base.to_local(feet) + Vec3::Z * (EYE_HEIGHT + self.lift(world))
     }
 
     fn camera(&self, focus: Vec3, screen: Vec2) -> Camera {
@@ -841,7 +921,9 @@ impl Game {
                 empty: shooting.loaded[slot] == 0,
             }
         });
-        Aiming { facing, slope: input.slope, sight, crosshair }
+        let wrench = view.entities.crews[me].held() == Some(Item::Wrench);
+        let repairing = wrench.then(|| view.repairable(me, aim.center.truncate())).flatten();
+        Aiming { facing, slope: input.slope, sight, crosshair, repairing }
     }
 
     /// Where on the screen this part of the closest other body is. Only for testing.
@@ -911,20 +993,19 @@ fn shows(view: &World, me: Place, there: Place, at: Vec3) -> bool {
     let entities = &view.entities;
     let at = entities.frames[there.on].to_world(at);
     let mut ships = (&entities.ships, &entities.frames, &entities.structures).join();
-    let aboard = ships.any(|(_, (_, frame, structure))| {
-        structure.layout.hull.contains(frame.to_local(at).truncate())
-    });
+    let aboard = ships
+        .any(|(_, (_, frame, structure))| structure.layout.covers(frame.to_local(at).truncate()));
     // From above.
     !aboard && view.floor_z(there) < view.floor_z(me)
 }
 
-/// How the player at `place` looks at something with decks. `floor_z` is the height of their floor
+/// How the player looks at something with decks. `on_deck` is where they are, if they are on it. `floor_z` is the height of their floor
 /// in the world.
-fn viewer(layout: &Layout, on: Entity, frame: &Frame, place: Place, floor_z: f32) -> Viewer {
+fn viewer(layout: &Layout, on_deck: Option<usize>, frame: &Frame, floor_z: f32) -> Viewer {
     let floor_z = floor_z - frame.pos.z;
     let off = |deck: &usize| (Layout::deck_z(*deck) - floor_z).abs();
     let closest = (0..layout.decks.len()).min_by(|a, b| off(a).total_cmp(&off(b)));
-    let deck = if on == place.on { place.deck } else { closest.unwrap_or(0) };
+    let deck = on_deck.or(closest).unwrap_or(0);
     Viewer { deck, floor_z }
 }
 
@@ -1029,6 +1110,46 @@ mod tests {
             let hit = view.raycast_bodies(ship, aim.from, dir, 0.0, |person| person == other);
             assert_eq!(hit.map(|(_, _, part)| part), Some(part), "{name}");
         }
+    }
+
+    /// Where the camera looks while someone walks to starboard out of a hole in the hull, at a
+    /// frame rate that doesn't fit the ticks.
+    fn fall_out(platform: bool, seconds: f32) -> (Game, Vec<Vec3>) {
+        let mut world = World::demo(SEED);
+        world.spawn = Place { pos: vec2(5.4, -5.1), ..world.spawn };
+        world.entities.debris = Default::default();
+        if !platform {
+            let outside: Vec<Entity> = world.surfaces().collect();
+            outside.into_iter().for_each(|on| world.entities.frames[on].pos.x += 100.0);
+        }
+        let mut game = Game::alone(world);
+        let mut settings = Settings { wreck: Some(1000.0), ..Default::default() };
+        let mut input = Input::scripted(0.0);
+        for key in [KeyCode::KeyW, KeyCode::KeyD] {
+            input.key(key, true);
+        }
+        let fps = 100.0;
+        let eyes = (0..(seconds * fps) as u32).map(|_| {
+            let picture = game.frame(&mut input, vec2(1280.0, 800.0), &mut settings, 1.0 / fps);
+            picture.base.to_world(picture.eye)
+        });
+        let eyes = eyes.collect();
+        (game, eyes)
+    }
+
+    #[test]
+    fn the_camera_falls_with_the_player_without_jumps() {
+        let (game, eyes) = fall_out(true, 3.0);
+        assert!(!game.world().entities.ships.has(game.my_place().on), "landed outside");
+        for pair in eyes.windows(2) {
+            let step = pair[1] - pair[0];
+            assert!(step.length() < 0.12 && step.z < 0.02, "{} to {}", pair[0], pair[1]);
+        }
+        let (first, last) = (eyes[0].z, eyes[eyes.len() - 1].z);
+        assert!((first - last - 2.6).abs() < 0.05, "{first} to {last}");
+
+        let (_, eyes) = fall_out(false, 3.0);
+        assert!(eyes[eyes.len() - 1].z < -20.0, "it follows into the abyss");
     }
 
     #[test]

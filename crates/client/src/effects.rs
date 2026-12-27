@@ -178,6 +178,25 @@ impl Effects {
         self.add(on, deck, at, HOLE_TIME, Kind::Stain { size, color });
     }
 
+    /// Something solid was hit so hard that pieces fly off. `strength` is 1 for a wall that breaks.
+    pub fn debris(&mut self, (on, deck): (Entity, usize), at: Vec3, strength: f32, floor: f32) {
+        self.add(on, deck, at, RING_TIME, Kind::Ring { color: vec3(0.75, 0.8, 0.9) });
+        for i in 0..(8.0 + 34.0 * strength) as usize {
+            let mut any = || self.rng.range(-1.0, 1.0);
+            let any = vec3(any(), any(), any());
+            let (at, vel) =
+                (at + any * 0.6 * strength, any * (2.0 + 2.5 * strength) + Vec3::Z * 1.5);
+            // Mostly sparks, but walls also come apart.
+            let glows = strength < 0.5 || i % 3 > 0;
+            let (size, color) = match glows {
+                true => (0.035, vec3(2.0, 1.3, 0.4)),
+                false => (0.13, vec3(0.2, 0.21, 0.24)),
+            };
+            let life = if glows { 0.4 } else { 2.5 } * self.rng.range(0.5, 1.2);
+            self.add(on, deck, at, life, Kind::Bit { vel, size, color, glows, floor });
+        }
+    }
+
     /// Bright flashes: what they are on, and which deck, where, and how strong.
     pub fn flashes(&self) -> impl Iterator<Item = (Entity, usize, Vec3, f32)> {
         self.all.iter().filter_map(|effect| match effect.kind {
