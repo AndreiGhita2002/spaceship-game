@@ -6,14 +6,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
-    Feet, Frame, Gates, HANDS, Item, Layout, Machine, NavPoint, Npc, Parts, Place, Radar, Ship,
-    Shooting, Station, StationKind, Structure, TICK_RATE, Walls, creatures, debris,
+    Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, NavPoint, Npc, Parts,
+    Place, Printer, Radar, Ship, Shooting, Station, StationKind, Structure, TICK_RATE, Turret,
+    Walls, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
     megastructure::Biome,
     surroundings::{Slab, Surroundings},
     systems,
 };
+
+/// How many colours there are for `Crew::suit`.
+pub const SUITS: u32 = 6;
 
 const INTERACT_RANGE: f32 = 1.6;
 /// Hatches can also be worked from the other side of a gap.
@@ -97,6 +101,18 @@ impl World {
         let npc = self.add_body(plan, Place { on, deck, pos }, 0.0);
         self.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new(), pace });
         npc
+    }
+
+    /// A new body for a player, with everything they need. They leave the old one, if any.
+    pub(crate) fn add_crew(&mut self, player: PlayerId, place: Place, suit: u8) {
+        use Item::*;
+        let person = self.add_body(self.crew.clone(), place, std::f32::consts::FRAC_PI_2);
+        let inventory = [None, Some(Pistol), Some(Rifle), Some(Shotgun), Some(Wrench)];
+        let shooting = Shooting::full(&inventory);
+        let selected = HANDS;
+        self.entities
+            .insert(person, Crew { player, suit, inventory, selected, carrying: None, shooting });
+        self.players.insert(player, person);
     }
 
     /// Gives a player a new body where they started. The old one disappears.
@@ -358,6 +374,11 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
             let station = entities.spawn();
             entities.insert(station, Place { on: ship, deck, pos: spot.pos });
             entities.insert(station, Station { kind: spot.kind, user: None });
+            match spot.kind {
+                StationKind::Printer => entities.insert(station, Printer::default()),
+                StationKind::Locker => entities.insert(station, Locker::default()),
+                _ => {}
+            }
         }
         for (hatch, gate) in floor.hatches.iter().zip(gates.by_ref()) {
             let door = entities.spawn();
@@ -369,6 +390,9 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
             let health = spot.kind.toughness().health;
             entities.insert(machine, Place { on: ship, deck, pos: spot.shape.middle });
             entities.insert(machine, Machine { kind: spot.kind, shape: spot.shape, health });
+            if let MachineKind::Turret(_) = spot.kind {
+                entities.insert(machine, Turret::default());
+            }
         }
     }
     entities.insert(ship, frame);
@@ -444,7 +468,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 5;
+    const PROTOCOL: u32 = 6;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -452,18 +476,12 @@ impl Simulation for World {
     }
 
     fn join(&mut self, player: PlayerId) {
-        use Item::*;
         // Beside each other, so that everyone can be seen.
         let side = [0.0, -1.0, 1.0, -2.0, 2.0][self.players.len() % 5];
         let mut place = self.spawn;
         place.pos.x += side;
         let place = place.at(self.entities.structures[place.on].nav.nearest(place.point()));
-        let person = self.add_body(self.crew.clone(), place, std::f32::consts::FRAC_PI_2);
-        let inventory = [None, Some(Pistol), Some(Rifle), Some(Shotgun), Some(Wrench)];
-        let shooting = Shooting::full(&inventory);
-        self.entities
-            .insert(person, Crew { player, inventory, selected: HANDS, carrying: None, shooting });
-        self.players.insert(player, person);
+        self.add_crew(player, place, (player.0 % SUITS) as u8);
     }
 
     fn leave(&mut self, player: PlayerId) {

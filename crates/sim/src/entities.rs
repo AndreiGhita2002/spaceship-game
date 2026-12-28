@@ -7,8 +7,9 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Machine, NavMesh, NavPoint, Parts,
-    Piece, Radar, Ship, Shooting, StationKind, Walls, megastructure::Column, shapes::Shape,
+    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, NavMesh, NavPoint,
+    Parts, Piece, Printer, Radar, Ship, Shooting, StationKind, Turret, Walls,
+    megastructure::Column, shapes::Shape,
 };
 
 components! {
@@ -17,9 +18,9 @@ components! {
     /// - surface to walk on: `Frame`, `Structure`, `Walls`
     /// - person or creature: `Place`, `Anatomy`, `Parts`, `Body`, `Feet`, and `Crew` or `Npc`
     /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
-    /// - station: `Place`, `Station`
+    /// - station: `Place`, `Station`, and `Printer` or `Locker` for those
     /// - hatch: `Place`, `Door`
-    /// - engine or battery: `Place`, `Machine`
+    /// - engine, battery and so on: `Place`, `Machine`, and `Turret` for those
     /// - obstacle: `Column` or `Debris`
     /// - bullet: `Bullet`
     pub struct Entities, EntitiesPatch {
@@ -39,6 +40,9 @@ components! {
         stations: Station,
         doors: Door,
         machines: Machine,
+        turrets: Turret,
+        printers: Printer,
+        lockers: Locker,
         columns: Column,
         debris: Debris,
         bullets: Bullet,
@@ -48,7 +52,7 @@ components! {
 // `Radar` and `Feet` have their own way.
 whole_components!(
     Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Npc, Station, Door,
-    Machine, Column, Debris, Bullet,
+    Machine, Turret, Printer, Locker, Column, Debris, Bullet,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.
@@ -129,6 +133,8 @@ pub enum Item {
     Shotgun,
     /// Repairs walls and machines.
     Wrench,
+    /// On the hull. Nobody carries it, it only says what shells came from. See `Turret`.
+    Turret,
 }
 
 impl Item {
@@ -137,6 +143,7 @@ impl Item {
         match self {
             Self::Rifle | Self::Shotgun => 2,
             Self::Pistol | Self::Wrench => 1,
+            Self::Turret => 0,
         }
     }
 }
@@ -148,6 +155,8 @@ pub const HANDS: usize = 0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crew {
     pub player: PlayerId,
+    /// Which colour they wear, of those that the client has.
+    pub suit: u8,
     pub inventory: [Option<Item>; INVENTORY_SLOTS],
     pub selected: usize,
     /// A severed part, held in both hands instead of an item.

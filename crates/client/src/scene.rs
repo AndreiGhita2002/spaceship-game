@@ -9,7 +9,7 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
     Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, Machine,
     MachineKind, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
-    WALL_THICKNESS, World, megastructure,
+    TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, World, megastructure,
 };
 
 use crate::displays;
@@ -451,9 +451,9 @@ impl Scene {
             self.solid_cubes.push(clutter((*rect).into(), BlockKind::Furniture, z, layer));
         }
         let machines = (&world.entities.machines, &world.entities.places).join();
-        for (_, (machine, place)) in machines {
+        for (entity, (machine, place)) in machines {
             if place.on == ship && place.deck == index {
-                self.add_machine(world, ship, machine, z, layer);
+                self.add_machine(world, ship, (entity, machine), z, layer);
             }
         }
         let entities = &world.entities;
@@ -462,7 +462,7 @@ impl Scene {
                 self.add_hatch(door, z, layer);
             }
         }
-        for (_, (station, place)) in (&entities.stations, &entities.places).join() {
+        for (entity, (station, place)) in (&entities.stations, &entities.places).join() {
             if place.on != ship || place.deck != index {
                 continue;
             }
@@ -470,16 +470,21 @@ impl Scene {
             let color = if in_use { vec3(0.2, 0.9, 0.3) } else { vec3(0.9, 0.7, 0.1) };
             let pad = Rect::new(place.pos - 0.35, place.pos + 0.35);
             self.solid_cubes.push(on_deck(pad, z, 0.04, color, layer));
-            if station.kind == StationKind::Helm {
-                // A seat, facing the bow. Placeholder.
-                let mut part = |at: Vec3, size: Vec3| {
-                    let at = place.pos.extend(z) + at;
-                    let color = vec3(0.32, 0.22, 0.16);
-                    self.solid_cubes.push(worn(0.4, instance(at, size, 0.0, color, layer)));
-                };
-                part(vec3(0.0, -0.45, 0.0), vec3(0.8, 0.16, 1.15));
-                part(vec3(-0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
-                part(vec3(0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
+            let at = place.pos.extend(z);
+            match station.kind {
+                StationKind::Helm => self.add_seat(at, 0.0, layer),
+                StationKind::Turret(number) => {
+                    // Facing the same way as the turret on the hull.
+                    let turret = world.turret(ship, number);
+                    let along = turret.map(|turret| entities.machines[turret].shape.along);
+                    self.add_seat(at, along.map_or(0.0, Vec2::to_angle), layer);
+                }
+                StationKind::Healer => self.add_tube(at, in_use, layer),
+                StationKind::Printer => {
+                    let printing = entities.printers.get(entity).and_then(|p| p.printing);
+                    self.add_printer(at, printing.map(|(_, progress)| progress), layer);
+                }
+                StationKind::Radar | StationKind::Locker => {}
             }
             if index == viewer.deck {
                 self.add_station_label(station.kind, place.pos, z);
@@ -493,6 +498,46 @@ impl Scene {
             if index == viewer.deck {
                 self.add_display_contents(world, ship, display, z);
             }
+        }
+    }
+
+    /// Placeholder. With a yaw of 0 it faces the bow.
+    fn add_seat(&mut self, at: Vec3, yaw: f32, layer: Layer) {
+        let mut part = |offset: Vec3, size: Vec3| {
+            let at = at + Vec2::from_angle(yaw).rotate(offset.truncate()).extend(offset.z);
+            let color = vec3(0.32, 0.22, 0.16);
+            self.solid_cubes.push(worn(0.4, instance(at, size, yaw, color, layer)));
+        };
+        part(vec3(0.0, -0.45, 0.0), vec3(0.8, 0.16, 1.15));
+        part(vec3(-0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
+        part(vec3(0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
+    }
+
+    /// Placeholder for the healing tube.
+    fn add_tube(&mut self, at: Vec3, in_use: bool, layer: Layer) {
+        let base = vec3(1.3, 1.3, 0.06);
+        self.cylinders.push(instance(at, base, 0.0, vec3(0.5, 0.52, 0.55), layer));
+        let light = if in_use { vec3(0.3, 1.0, 0.8) } else { vec3(0.08, 0.3, 0.26) };
+        let ring = vec3(1.1, 1.1, 0.03);
+        self.cylinders.push(instance(at + Vec3::Z * 0.06, ring, 0.0, light, Layer::Glow));
+        let glass = instance(at, vec3(1.3, 1.3, 1.9), 0.0, vec3(0.5, 0.8, 0.85), layer);
+        self.cylinders.push(Instance { opacity: 0.25, ..glass });
+    }
+
+    /// Placeholder. `progress` is 0..1.
+    fn add_printer(&mut self, at: Vec3, progress: Option<f32>, layer: Layer) {
+        let mut part = |offset: Vec3, size: Vec3, color: Vec3, layer: Layer| {
+            self.solid_cubes.push(instance(at + offset, size, 0.0, color, layer));
+        };
+        let color = vec3(0.45, 0.42, 0.36);
+        for x in [-0.7, 0.7] {
+            part(vec3(x, 0.0, 0.0), vec3(0.2, 0.3, 2.0), color, layer);
+        }
+        part(vec3(0.0, 0.45, 0.0), vec3(1.6, 0.2, 0.9), color, layer);
+        if let Some(progress) = progress {
+            // It goes up as the new body does.
+            let bar = vec3(1.2, 0.05, 0.05);
+            part(vec3(0.0, 0.0, 0.1 + 1.7 * progress), bar, vec3(1.0, 0.5, 0.2), Layer::Glow);
         }
     }
 
@@ -587,7 +632,14 @@ impl Scene {
     }
 
     /// Placeholders.
-    fn add_machine(&mut self, world: &World, on: Entity, machine: &Machine, z: f32, layer: Layer) {
+    fn add_machine(
+        &mut self,
+        world: &World,
+        on: Entity,
+        (entity, machine): (Entity, &Machine),
+        z: f32,
+        layer: Layer,
+    ) {
         let (shape, state) = (machine.shape, machine.state());
         let (yaw, size) = (shape.along.to_angle(), shape.half * 2.0);
         let time = displays::seconds(world);
@@ -627,6 +679,34 @@ impl Scene {
                     let color = condition_color(state) * works;
                     add(Vec3::Z * 1.46, Vec3::splat(0.07), color, Layer::Glow);
                 }
+            }
+            MachineKind::LifeSupport => {
+                let color = vec3(0.3, 0.38, 0.42) * shade;
+                add(Vec3::ZERO, size.extend(0.8), color, layer);
+                for x in [-0.3, 0.3] {
+                    let tank = vec3(size.x * 0.32, size.y * 0.7, 0.3);
+                    add(vec3(size.x * x, 0.0, 0.8), tank, color * 1.4, layer);
+                }
+                if works > 0.0 {
+                    // Breathing.
+                    let pulse = 0.6 + 0.4 * (time * 1.5).sin();
+                    let light = vec3(0.14, size.y * 0.7, 0.05);
+                    add(Vec3::Z * 0.8, light, condition_color(state) * works * pulse, Layer::Glow);
+                }
+            }
+            MachineKind::Turret(_) => {
+                let color = vec3(0.42, 0.4, 0.36) * shade;
+                add(Vec3::ZERO, size.extend(1.0), color, layer);
+                let yaw = world.turret_aim(entity);
+                let dir = Vec2::from_angle(yaw);
+                let mut part = |out: f32, size: Vec3| {
+                    let height = z + TURRET_HEIGHT - size.z * 0.5;
+                    let pos = (shape.middle + dir * out).extend(height);
+                    let wear = 1.0 - 0.5 * state;
+                    self.solid_cubes.push(worn(wear, instance(pos, size, yaw, color, layer)));
+                };
+                part(0.0, vec3(0.6, 0.5, 0.4));
+                part(TURRET_BARREL * 0.5, vec3(TURRET_BARREL, 0.14, 0.14));
             }
             MachineKind::Battery => {
                 let color = vec3(0.3, 0.34, 0.27) * shade;

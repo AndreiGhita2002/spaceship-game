@@ -11,6 +11,7 @@ use crate::{
     input::{Event, PlayerInput},
     limbs,
     ship::Hull,
+    stations,
     surroundings::Surroundings,
 };
 
@@ -45,6 +46,8 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     limbs::steps(world);
     limbs::pieces(world);
     hatches(world);
+    stations::printers(world);
+    stations::air(world);
     let surroundings = world.surroundings();
     ships(world, &controls, &surroundings, &mut events);
     debris(world, &surroundings, &mut events);
@@ -108,8 +111,7 @@ fn players(
         world.entities.bodies[person].facing = input.aim;
         if let Some((station, kind)) = world.station_used_by(person) {
             // Hands are busy, so no walking or shooting.
-            let ship = world.entities.places[station].on;
-            operate(world, ship, kind, &input, &mut controls);
+            events.extend(operate(world, person, (station, kind), &input, &mut controls));
             world.entities.bodies[person].crouching = false;
             continue;
         }
@@ -179,18 +181,20 @@ fn toggle_part(world: &mut World, person: Entity, part: usize) {
 
 fn operate(
     world: &mut World,
-    ship: Entity,
-    kind: StationKind,
+    person: Entity,
+    (station, kind): (Entity, StationKind),
     input: &PlayerInput,
     controls: &mut Controls,
-) {
+) -> Option<Event> {
     let mode = input.slot;
+    let place = world.entities.places[station];
+    let ship = place.on;
     match kind {
         StationKind::Helm => {
             // With several helms, everyone steers.
             let sum: &mut Vec2 = controls.entry(ship).or_default();
             *sum = (*sum + input.movement).clamp(Vec2::NEG_ONE, Vec2::ONE);
-            let Some(ship) = world.entities.ships.get_mut(ship) else { return };
+            let ship = world.entities.ships.get_mut(ship)?;
             match mode {
                 Some(0) => ship.mode = FlightMode::Fine,
                 Some(1) => ship.mode = FlightMode::Cruise,
@@ -198,7 +202,7 @@ fn operate(
             }
         }
         StationKind::Radar => {
-            let Some(radar) = world.entities.radars.get_mut(ship) else { return };
+            let radar = world.entities.radars.get_mut(ship)?;
             radar.aim = input.aim;
             match mode {
                 Some(0) => radar.mode = RadarMode::Auto,
@@ -207,7 +211,25 @@ fn operate(
                 _ => {}
             }
         }
+        StationKind::Turret(number) => {
+            return stations::turret(world, person, ship, number, input);
+        }
+        StationKind::Healer => match stations::step_in(world.entities.places[person], place) {
+            Some(step) => go(world, person, step),
+            None => stations::heal(world, person),
+        },
+        StationKind::Printer => {
+            if let (Some(suit), Some(crew)) = (mode, world.entities.crews.get_mut(person)) {
+                crew.suit = suit.min(INVENTORY_SLOTS - 1) as u8;
+            }
+        }
+        StationKind::Locker => {
+            if let Some(slot) = mode {
+                stations::swap(world, person, station, slot);
+            }
+        }
     }
+    None
 }
 
 fn walk(world: &mut World, person: Entity, input: &PlayerInput, vel: Vec2) {

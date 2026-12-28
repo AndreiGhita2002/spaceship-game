@@ -30,6 +30,11 @@ impl Biome {
         }
     }
 
+    /// Can people breathe outside? If not, ships lose air through holes.
+    pub fn breathable(self) -> bool {
+        self != Self::Space
+    }
+
     /// Where the landing platform is. Its near edge is beside the ship at the start, level with the
     /// lower deck.
     pub fn landing(self) -> Frame {

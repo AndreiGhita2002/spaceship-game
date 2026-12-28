@@ -358,4 +358,6 @@ pub struct Piece {
     pub drop: f32,
     /// Whose it was.
     pub player: Option<PlayerId>,
+    /// See `Crew::suit`.
+    pub suit: Option<u8>,
 }

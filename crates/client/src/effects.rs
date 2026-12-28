@@ -29,7 +29,7 @@ enum Kind {
     /// Where a bullet flew. Without `shooter` once it is known where the muzzle was.
     Trail { shooter: Option<Entity>, to: Vec3 },
     /// Fire at the barrel of someone, in this direction.
-    Flash { shooter: Entity, dir: Vec3, size: f32 },
+    Flash { shooter: Option<Entity>, dir: Vec3, size: f32 },
     /// Flies and falls. Sparks glow.
     Bit { vel: Vec3, size: f32, color: Vec3, glows: bool, floor: f32 },
     /// Left where a bullet hit, or where blood landed.
@@ -89,7 +89,9 @@ impl Effects {
         for effect in &mut self.all {
             match &mut effect.kind {
                 Kind::Flash { shooter, dir, .. } => {
-                    if let Some(muzzle) = held.muzzle(*shooter).filter(|m| m.on == effect.on) {
+                    if let Some(muzzle) =
+                        shooter.and_then(|who| held.muzzle(who)).filter(|m| m.on == effect.on)
+                    {
                         (effect.at, *dir) = (muzzle.at, muzzle.dir);
                     }
                 }
@@ -110,7 +112,7 @@ impl Effects {
 
     pub fn shot(
         &mut self,
-        shooter: Entity,
+        shooter: Option<Entity>,
         place: (Entity, usize),
         from: Vec3,
         dir: Vec3,
@@ -118,6 +120,7 @@ impl Effects {
     ) {
         let (on, deck) = place;
         let size = match gun {
+            Item::Turret => 3.0,
             Item::Shotgun => 1.5,
             Item::Rifle => 1.1,
             _ => 0.8,
@@ -130,7 +133,7 @@ impl Effects {
     /// `floor` is the height of the floor there.
     pub fn hit(
         &mut self,
-        shooter: Entity,
+        shooter: Option<Entity>,
         place: Place,
         from: Vec3,
         to: Vec3,
@@ -139,7 +142,7 @@ impl Effects {
     ) {
         let (on, deck) = (place.on, place.deck);
         let dir = (to - from).normalize_or(Vec3::X);
-        self.add(on, deck, from, TRAIL_TIME, Kind::Trail { shooter: Some(shooter), to });
+        self.add(on, deck, from, TRAIL_TIME, Kind::Trail { shooter, to });
         // The many bullets of one shot sound like one.
         let same = |other: &Effect| {
             matches!(other.kind, Kind::Ring { .. })
@@ -317,9 +320,9 @@ mod tests {
         let (from, to, hand) = (Vec3::Z, vec3(3.0, 0.0, 0.0), vec3(0.42, 0.1, 1.0));
         let dir = (to - from).normalize();
         held.shoot(shooter, hand, from, dir, 0.0, 0.4);
-        effects.shot(shooter, (ship, 0), from, dir, Item::Rifle);
+        effects.shot(Some(shooter), (ship, 0), from, dir, Item::Rifle);
         let place = Place { on: ship, deck: 0, pos: to.truncate() };
-        effects.hit(shooter, place, from, to, false, 0.0);
+        effects.hit(Some(shooter), place, from, to, false, 0.0);
         let item = Item::Rifle;
         let holding = Holding {
             person: shooter,

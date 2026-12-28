@@ -417,24 +417,25 @@ impl Game {
                 Event::Impact { .. } => {}
                 Event::Shot { shooter, gun, on, deck, from, dir } => {
                     let push = gun.gun().map_or(0.0, |gun| gun.kick);
-                    if self.world().entities.bodies.has(shooter) {
+                    let hand = holder(shooter, gun);
+                    if hand.is_some() && self.world().entities.bodies.has(shooter) {
                         let pose = self.world().pose(shooter, 0.0);
                         self.held.shoot(shooter, pose.hold, from, dir, pose.floor, push);
                     }
-                    self.effects.shot(shooter, (on, deck), from, dir, gun);
+                    self.effects.shot(hand, (on, deck), from, dir, gun);
                     self.hear(Sound::shot(gun), 1.0, on, from);
                     if shooter == self.me() {
                         self.recoil -= dir.truncate() * (0.05 + push * 0.4);
                         self.shake = self.shake.max(push * 0.12);
                     }
                 }
-                Event::Hit { shooter, on, deck, from, to, hit, .. } => {
+                Event::Hit { shooter, gun, on, deck, from, to, hit } => {
                     let Some(structure) = self.world().entities.structures.get(on) else {
                         continue;
                     };
                     let place = Place { on, deck, pos: to.truncate() };
                     let floor = structure.nav.height(place.point());
-                    self.effects.hit(shooter, place, from, to, hit.is_some(), floor);
+                    self.effects.hit(holder(shooter, gun), place, from, to, hit.is_some(), floor);
                     let sound = if hit.is_some() { Sound::Flesh } else { Sound::Metal };
                     self.hear(sound, if hit.is_some() { 0.9 } else { 0.5 }, on, to);
                     if let Some((target, _)) = hit {
@@ -693,8 +694,8 @@ impl Game {
             }
             let hurt = self.hurt.get(&entity).map_or(0.0, |t| t / HURT_TIME);
             let pose = self.motions.pose(view, entity, now, hurt, dt);
-            let player = entities.crews.get(entity).map(|crew| crew.player);
-            let look = Look::new(player, layer, view.alive(entity), hurt);
+            let suit = entities.crews.get(entity).map(|crew| crew.suit);
+            let look = Look::new(suit, layer, view.alive(entity), hurt);
             let life = entities.parts[entity].life(plan);
             let above = pose.at(plan, plan.root().tip).z.max(pose.pivot.z) + 0.5;
             let yaw = CAMERA_YAW + self.turning - frames[frame].heading;
@@ -739,7 +740,8 @@ impl Game {
                 bullet.on == *on && shows(view, place, there, at)
             });
             boxes.extend(bullets.filter_map(|bullet| {
-                let muzzle = self.held.shot_from(bullet.shooter);
+                let hand = holder(bullet.shooter, bullet.gun);
+                let muzzle = hand.and_then(|who| self.held.shot_from(who));
                 effects::bullet(bullet, muzzle, view.tick, now)
             }));
             scene.within(i + 1, |scene| scene.add_boxes(boxes));
@@ -984,6 +986,11 @@ impl Stage<'_> {
 pub fn clock(tick: u64, now: f32) -> f32 {
     const PERIOD: u64 = 4 * 3600 * sim::TICK_RATE as u64;
     ((tick % PERIOD) as f32 + now) * DT
+}
+
+/// Whose hands a gun is in. Turrets are in nobody's.
+fn holder(shooter: Entity, gun: Item) -> Option<Entity> {
+    (gun != Item::Turret).then_some(shooter)
 }
 
 /// Can someone at `me` see what is `at` this point, or hear it? It is relative to what `there` is on.

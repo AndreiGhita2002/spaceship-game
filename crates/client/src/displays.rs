@@ -115,6 +115,7 @@ impl Scene {
             DisplayKind::Telemetry => telemetry(&mut canvas, world, ship, display),
             DisplayKind::ShipMap => ship_map(&mut canvas, world, ship, display),
             DisplayKind::EnvironmentMap => environment_map(&mut canvas, world, ship, display),
+            DisplayKind::Air => air(&mut canvas, world, ship, display),
         }
         // They can be drawn without a depth buffer.
         self.screens[first..].sort_by(|a, b| a.pos.z.total_cmp(&b.pos.z));
@@ -125,10 +126,16 @@ impl Scene {
         let text = match kind {
             StationKind::Helm => "HELM",
             StationKind::Radar => "RADAR",
+            StationKind::Turret(_) => "TURRET",
+            StationKind::Healer => "HEAL",
+            StationKind::Printer => "CLONE",
+            StationKind::Locker => "LOCKER",
         };
         let width = (text.len() * 4 - 1) as f32 * TEXT;
         let mut canvas = Canvas { out: &mut self.cubes, z: floor_z };
-        canvas.text(text, pos + vec2(-width * 0.5, -0.42), AMBER);
+        // Not under the tube.
+        let below = if kind == StationKind::Healer { -0.72 } else { -0.42 };
+        canvas.text(text, pos + vec2(-width * 0.5, below), AMBER);
     }
 }
 
@@ -176,6 +183,19 @@ fn telemetry(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display
     if drift.length() > 0.2 {
         let reach = (drift / ship.mode.top_speed()).clamp_length_max(1.0) * radius;
         canvas.line(dial, dial + reach, 0.05, 2, AMBER);
+    }
+}
+
+fn air(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display) {
+    let air = world.entities.ships[ship].air;
+    let color = if air < 0.3 { RED } else { GREEN };
+    let start = top_left(display);
+    canvas.text(&format!("AIR {:03.0}", air * 100.0), start, color);
+    let from = start + vec2(0.0, -0.5);
+    let length = display.rect.size().x - 0.3;
+    canvas.line(from, from + vec2(length, 0.0), 0.2, 0, DIM_GREEN);
+    if air > 0.0 {
+        canvas.line(from, from + vec2(length * air, 0.0), 0.2, 1, color);
     }
 }
 

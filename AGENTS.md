@@ -138,7 +138,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   shape. Walls are cut into `Segment`s of about 1.5 m, which can be bent. For the sim they are straight, and only the
   drawing is round. `Deck::wall` makes walls along any line.
 - Each segment is whole, damaged at half of its health (`Segment::holes`: people see and shoot through, but don't fit), or
-  destroyed. The numbers of segments count through all decks, in `Walls`, as gates and in `Target::Segment`. There is no air yet.
+  destroyed. The numbers of segments count through all decks, in `Walls`, as gates and in `Target::Segment`.
 - Things like engines and the battery are entities with a `Machine`. A new one is a `MachineKind`, its place in the layout, and a look in
   `Scene::add_machine`. What it does depends on `World::working`: engines push less, and lights flicker. Never make it 0, so
   that nobody is stranded.
@@ -210,6 +210,16 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   keys pick its mode instead of an item, and the user can't walk, jump or shoot.
 - Helm: a ship can have several, and what their pilots do is added up. Fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
   never changes the camera or what the pilot can see; they rely on the telemetry display.
+- `stations.rs` has the other stations. All of its numbers are placeholders:
+  - Turrets: a seat (`StationKind::Turret(number)`) controls the machine on the hull with the same number. They shoot `Item::Turret`,
+    which nobody carries, over everything on their own hull and never towards it. Damaged ones shoot slower, destroyed ones not at all.
+  - Healing tube: heals what is still attached to whoever stands in it. They can't do anything else, but can leave with E.
+  - Clone printer: brings dead players back by itself, one after the other. They get a new body and new items, and the old ones stay
+    where they died. Using it changes the colour (`Crew::suit`). It costs only time, as there are no resources yet.
+  - Lockers: a number key swaps what is in that slot with what the locker has in it.
+- Life support is a machine that fills `Ship::air`. Where people can't breathe outside (`Biome::breathable`), it gets out through damaged
+  walls and open hatches. Too little only makes people slower, never kills them. There is one number for the whole ship, not for each room.
+- Not made yet: the forklift and cargo containers, decorating bedrooms, and hydroponics and the workshop, which Iulia wants to wait with.
 - Radar (`radar.rs`): automatic, manual (narrower and further, where the user looks) or off. It works
   unattended. It casts level rays at three heights against the real surfaces, so the environment
   map shows shapes. Fixed things are remembered forever (`echoes`); moving things (`contacts`) are

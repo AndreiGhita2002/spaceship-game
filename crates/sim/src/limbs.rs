@@ -488,7 +488,8 @@ impl World {
             return 0.0;
         }
         let crouch = self.entities.bodies[person].crouching && parts.count(plan, Role::Leg) > 0;
-        plan.speed * plan.stance(parts).speed * if crouch { plan.crouch.speed } else { 1.0 }
+        let crouch = if crouch { plan.crouch.speed } else { 1.0 };
+        plan.speed * plan.stance(parts).speed * crouch * self.breath(person)
     }
 
     /// Hurts one part of someone. It comes off if there is nothing left of it, and flies away with
@@ -550,6 +551,7 @@ impl World {
             since: self.tick,
             drop: (middle.z - floor).max(0.0),
             player: entities.crews.get(person).map(|crew| crew.player),
+            suit: entities.crews.get(person).map(|crew| crew.suit),
         };
         let place = self.walk(from, middle.truncate() - from.pos);
         let facing_change =

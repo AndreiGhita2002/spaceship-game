@@ -112,12 +112,31 @@ const SHOTGUN: Gun = Gun {
     push: 5.0,
 };
 
+/// The turrets on the hull. What it takes to aim them is in `stations.rs`, so only some of this
+/// matters. It is loaded by itself.
+const TURRET: Gun = Gun {
+    damage: 90.0,
+    bullets: 1,
+    speed: 120.0,
+    automatic: true,
+    pause: 0.8,
+    magazine: 1,
+    reload: 0.0,
+    shells: false,
+    spread: [0.0, 0.0],
+    walking: 0.0,
+    kick: 0.6,
+    recovery: 1.0,
+    push: 9.0,
+};
+
 impl Item {
     pub fn gun(self) -> Option<&'static Gun> {
         match self {
             Self::Pistol => Some(&PISTOL),
             Self::Rifle => Some(&RIFLE),
             Self::Shotgun => Some(&SHOTGUN),
+            Self::Turret => Some(&TURRET),
             Self::Wrench => None,
         }
     }

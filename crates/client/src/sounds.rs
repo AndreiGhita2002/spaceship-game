@@ -53,7 +53,7 @@ impl Sound {
     pub fn shot(gun: Item) -> Self {
         match gun {
             Item::Rifle => Self::Rifle,
-            Item::Shotgun => Self::Shotgun,
+            Item::Shotgun | Item::Turret => Self::Shotgun,
             _ => Self::Pistol,
         }
     }

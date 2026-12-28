@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    f32::consts::{FRAC_PI_2, PI},
+    f32::consts::{FRAC_PI_2, PI, TAU},
 };
 
 use glam::{Vec2, Vec3, vec2, vec3};
@@ -406,6 +406,7 @@ fn the_abyss_kills_and_the_dead_can_start_again() {
     // Off the far side of the platform, and into the gap between it and the ship.
     for (start, dir) in [(vec2(9.0, 0.0), 1.0), (vec2(-9.0, -14.5), -1.0)] {
         let (mut world, me, on) = outside();
+        world.entities.printers = Store::default(); // or they would be back on their own
         world.entities.places[me].pos = start;
         run(&mut world, 30, walk(dir, 0.0));
         assert!(world.alive(me) && !world.in_control(me), "still falling from {start}");
@@ -498,8 +499,9 @@ fn mode(number: usize) -> PlayerInput {
 /// A world with the player using a station.
 fn at_station(kind: StationKind) -> (World, Entity) {
     let (mut world, me) = world();
-    let station = world.layout().decks[0].stations.iter().find(|s| s.kind == kind).unwrap();
-    world.entities.places[me].pos = station.pos;
+    let is_kind = |(_, station): &(Entity, &Station)| station.kind == kind;
+    let station = world.entities.stations.iter().find(is_kind).unwrap().0;
+    world.entities.places[me] = world.entities.places[station];
     run(&mut world, 1, interact());
     assert_eq!(world.station_used_by(me).map(|(_, kind)| kind), Some(kind));
     (world, me)
@@ -1905,4 +1907,202 @@ fn both_helms_steer_the_ship() {
         assert!(now > speed + 0.1, "{now} after {speed}");
         speed = now;
     }
+}
+
+#[test]
+fn every_station_can_be_reached_and_only_from_its_own_room() {
+    let (mut world, me) = world();
+    let ship = world.ship_id();
+    let stations: Vec<Entity> = world.entities.stations.entities().collect();
+    for station in stations {
+        let place = world.entities.places[station];
+        let nearest = world.structure().nav.nearest(place.point());
+        assert!(nearest.pos.distance(place.pos) < 1e-3, "{place:?} is inside something");
+        world.entities.places[me] = place;
+        assert_eq!(world.in_reach(me).map(|(entity, _)| entity), Some(station));
+        let spawn = world.spawn.point();
+        assert!(world.structure().nav.path(spawn, place.point(), world.gates(ship)).is_some());
+        // Not through walls, for those that move people or their things.
+        let kind = world.entities.stations[station].kind;
+        if matches!(kind, StationKind::Healer | StationKind::Printer | StationKind::Locker) {
+            for i in 0..64 {
+                let dir = Vec2::from_angle(i as f32 / 64.0 * TAU);
+                let wall = world.layout().decks[place.deck]
+                    .raycast(place.pos, dir, 9.0, |kind| kind == BlockKind::Wall);
+                assert!(wall + 0.3 + 0.4 > 1.6, "{kind:?} reaches through a wall");
+            }
+        }
+    }
+}
+
+/// On the seat of a turret, and which ways its shells can go.
+fn at_turret(number: u8, outwards: Vec2) -> (World, Entity, Vec<Vec3>) {
+    let (mut world, me) = at_station(StationKind::Turret(number));
+    let mut shots = Vec::new();
+    for turn in [-3.0, -1.0, 0.0, 1.0, 3.0] {
+        let aim = outwards.to_angle() + turn;
+        for event in run(&mut world, 240, PlayerInput { aim, fire: true, ..Default::default() }) {
+            match event {
+                Event::Shot { shooter, dir, .. } if shooter == me => shots.push(dir),
+                Event::Shot { .. } => panic!("someone else shot"),
+                _ => {}
+            }
+        }
+    }
+    (world, me, shots)
+}
+
+#[test]
+fn turrets_never_hit_their_own_ship() {
+    for (number, outwards) in [(0, Vec2::NEG_X), (1, Vec2::X)] {
+        let (world, me, shots) = at_turret(number, outwards);
+        assert!(shots.len() > 15, "{}", shots.len());
+        assert!(shots.iter().all(|dir| dir.truncate().dot(outwards) > 0.2), "{shots:?}");
+        assert!(dents(&world).is_empty());
+        assert!(world.entities.machines.values().all(|machine| machine.state() == 1.0));
+        // The gunner doesn't use what they hold.
+        assert_eq!(world.entities.crews[me].shooting.unsteady, 0.0);
+    }
+}
+
+#[test]
+fn turrets_shoot_other_ships_and_need_repairs() {
+    let (mut world, _) = at_station(StationKind::Turret(1));
+    let other = world.add_ship(Layout::demo(), Frame::at(vec3(40.0, -9.0, 0.0)));
+    let before = world.entities.walls[other].clone();
+    let input = PlayerInput { aim: 0.0, fire: true, ..Default::default() };
+    let shot = shots(&run(&mut world, 300, input));
+    assert_ne!(world.entities.walls[other], before);
+    let turret = world.turret(world.ship_id(), 1).unwrap();
+    world.entities.machines[turret].health *= 0.3;
+    assert!((1..shot).contains(&shots(&run(&mut world, 300, input))));
+    world.entities.machines[turret].health = 0.0;
+    assert_eq!(shots(&run(&mut world, 300, input)), 0);
+}
+
+#[test]
+fn gunners_shoot_at_what_the_cursor_covers() {
+    let (mut world, _) = at_station(StationKind::Turret(1));
+    let turret = world.turret(world.ship_id(), 1).unwrap();
+    let goal = vec3(20.0, 0.0, TURRET_HEIGHT);
+    let from = vec3(5.0, -30.0, 25.0);
+    let sight = Some(Sight { from, dir: goal - from });
+    run(&mut world, 120, PlayerInput { sight, ..Default::default() });
+    let to_goal = goal.truncate() - world.entities.places[turret].pos;
+    assert!((world.turret_aim(turret) - to_goal.to_angle()).abs() < 1e-3);
+}
+
+#[test]
+fn the_tube_heals_what_is_still_attached() {
+    let (mut world, me) = at_station(StationKind::Healer);
+    let start = world.entities.places[me].pos + vec2(0.9, 0.0);
+    world.entities.places[me].pos = start;
+    let arm = part(&world, me, "left arm");
+    world.sever(me, arm, Vec2::ZERO);
+    let torso = world.entities.anatomies[me].parts[0].health;
+    world.entities.parts[me].0[0] = Some(torso * 0.5);
+    // Walking doesn't do anything.
+    run(&mut world, 300, walk(1.0, 0.0));
+    let after = world.entities.parts[me].0[0].unwrap();
+    assert!(after > torso * 0.55 && after < torso, "{after}");
+    assert!(world.entities.places[me].pos.distance(start) > 0.7);
+    run(&mut world, 600, PlayerInput::default());
+    assert_eq!(world.entities.parts[me].0[0], Some(torso));
+    assert!(!world.entities.parts[me].has(arm));
+    run(&mut world, 1, interact());
+    assert_eq!(world.user(StationKind::Healer), None);
+}
+
+#[test]
+fn the_dead_are_printed_one_by_one_and_leave_a_corpse() {
+    let (mut world, me) = at_station(StationKind::Printer);
+    run(&mut world, 1, mode(4));
+    let suit = world.entities.crews[me].suit;
+    assert_eq!(suit, 3);
+    let other = world.add_player(PlayerId(9));
+    for person in [me, other] {
+        world.entities.parts[person].0[0] = Some(0.0);
+    }
+    assert!(!world.alive(me) && !world.alive(other));
+    let alive = |world: &World| {
+        let players = world.players.values();
+        players.filter(|person| world.alive(**person)).count()
+    };
+    run(&mut world, 300, PlayerInput::default());
+    assert_eq!(alive(&world), 0);
+    assert!(world.printed(P1).is_some_and(|progress| (0.4..0.6).contains(&progress)));
+    run(&mut world, 330, PlayerInput::default());
+    assert_eq!(alive(&world), 1);
+    run(&mut world, 600, PlayerInput::default());
+    assert_eq!(alive(&world), 2);
+    let new = world.player(P1).unwrap();
+    assert!(new != me && world.entities.bodies.has(me) && !world.alive(me));
+    assert_eq!(world.entities.crews[new].suit, suit);
+    let saved = serde_json::to_string(&world).unwrap();
+    assert_eq!(serde_json::from_str::<World>(&saved).unwrap(), world);
+}
+
+#[test]
+fn nothing_is_left_of_those_in_the_abyss_when_they_are_printed() {
+    let (mut world, me, _) = outside();
+    world.entities.places[me].pos = vec2(9.0, 0.0);
+    run(&mut world, 30, walk(1.0, 0.0));
+    run(&mut world, 16 * TICK_RATE, PlayerInput::default());
+    let new = world.player(P1).unwrap();
+    assert!(new != me && world.in_control(new) && !world.entities.bodies.has(me));
+    assert_eq!(world.entities.places[new].on, world.ship_id());
+}
+
+#[test]
+fn corpses_do_not_pile_up_forever() {
+    let (mut world, _) = world();
+    for _ in 0..12 {
+        let me = world.player(P1).unwrap();
+        world.entities.parts[me].0[0] = Some(0.0);
+        run(&mut world, 610, PlayerInput::default());
+        assert!(world.alive(world.player(P1).unwrap()));
+    }
+    assert!(world.entities.crews.len() < 11, "{}", world.entities.crews.len());
+}
+
+#[test]
+fn lockers_keep_items_and_their_shots() {
+    let (mut world, me) = at_station(StationKind::Locker);
+    let slot = pick(Item::Rifle).slot.unwrap();
+    world.entities.crews[me].shooting.loaded[slot] = 7;
+    run(&mut world, 1, mode(slot + 1));
+    let locker = world.station_used_by(me).unwrap().0;
+    assert_eq!(world.entities.crews[me].inventory[slot], None);
+    assert_eq!(world.entities.lockers[locker].items[slot], Some((Item::Rifle, 7)));
+    // Empty hands are not an item.
+    run(&mut world, 1, mode(HANDS + 1));
+    run(&mut world, 1, mode(slot + 1));
+    assert_eq!(world.entities.crews[me].inventory[slot], Some(Item::Rifle));
+    assert_eq!(world.entities.crews[me].shooting.loaded[slot], 7);
+    assert_eq!(world.entities.lockers[locker], Locker::default());
+}
+
+#[test]
+fn air_gets_out_through_holes_in_space_and_people_get_slower() {
+    let (mut world, me) = world();
+    let ship = world.ship_id();
+    let air = |world: &World| world.entities.ships[ship].air;
+    let hull = world.layout().segments().position(|(_, segment)| segment.hull).unwrap();
+    let machines = world.entities.machines.iter();
+    let support = machines.filter(|(_, m)| m.kind == MachineKind::LifeSupport).map(|(e, _)| e);
+    let support = support.last().unwrap();
+    set_health(&mut world, hull, 0);
+    world.entities.machines[support].health = 0.0;
+    run(&mut world, 600, PlayerInput::default());
+    assert_eq!(air(&world), 1.0, "there is air outside");
+
+    world.biome = Biome::Space;
+    let speed = world.speed(me);
+    run(&mut world, 5000, PlayerInput::default());
+    assert_eq!(air(&world), 0.0);
+    assert!(world.alive(me) && world.speed(me) < speed && world.speed(me) > speed * 0.4);
+    set_health(&mut world, hull, 150);
+    world.entities.machines[support].health = MachineKind::LifeSupport.toughness().health;
+    run(&mut world, 5000, PlayerInput::default());
+    assert_eq!((air(&world), world.speed(me)), (1.0, speed));
 }

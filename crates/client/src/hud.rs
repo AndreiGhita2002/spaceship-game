@@ -4,8 +4,8 @@ use std::f32::consts::PI;
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
 use sim::{
-    Biome, BlockKind, Crew, Entity, FlightMode, Item, MachineKind, StationKind, Target, Usable,
-    World,
+    Biome, BlockKind, Crew, Entity, FlightMode, Item, Locker, MachineKind, StationKind, Target,
+    Usable, World,
 };
 
 use crate::input::CTRL_CROUCHES;
@@ -127,6 +127,10 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
         // Readable in front of both dark and bright places.
         egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
+            Some((_, StationKind::Turret(_))) => "Mouse: aim\nHold click: shoot",
+            Some((_, StationKind::Healer)) => "Stand still to heal\nLost parts have to be put back on first",
+            Some((_, StationKind::Printer)) => "1-5: change your colour\nPrints a new body for whoever dies",
+            Some((_, StationKind::Locker)) => "2-5: swap what is in that slot",
             Some((station, StationKind::Helm)) => match world.entities.ships[world.entities.places[station].on].mode {
                 FlightMode::Fine => "W/S: thrust\nA/D: turn\n1: fine mode\n2: cruise mode",
                 FlightMode::Cruise => "W/S: throttle\nA/D: turn\n1: fine mode\n2: cruise mode",
@@ -149,7 +153,9 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
         draw_crosshair(&ctx, crosshair);
     }
 
-    let prompt = prompt(world, me, using).map(String::from).or_else(|| repair_prompt(game));
+    let prompt = being_printed(world, me)
+        .or_else(|| prompt(world, me, using).map(String::from))
+        .or_else(|| repair_prompt(game));
     if let Some(prompt) = prompt {
         label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {
             ui.label(RichText::new(prompt).size(20.0).strong());
@@ -159,6 +165,11 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     label(&ctx, "body", Align2::LEFT_BOTTOM, vec2(12.0, -12.0), |ui| body(ui, world, me));
     if let Some(crew) = world.entities.crews.get(me) {
         label(&ctx, "inventory", Align2::CENTER_BOTTOM, vec2(0.0, -12.0), |ui| {
+            if let Some((station, _)) = using
+                && let Some(open) = world.entities.lockers.get(station)
+            {
+                locker(ui, open);
+            }
             inventory(ui, crew);
         });
     }
@@ -278,9 +289,28 @@ fn repair_prompt(game: &Game) -> Option<String> {
             MachineKind::Engine => "engine",
             MachineKind::Battery => "battery",
             MachineKind::Camera(_) => "camera",
+            MachineKind::LifeSupport => "life support",
+            MachineKind::Turret(_) => "turret",
         },
     };
     Some(format!("[Hold click] Repair {name}: {:.0}%", world.state(target) * 100.0))
+}
+
+/// For the dead, how far their new body is.
+fn being_printed(world: &World, me: Entity) -> Option<String> {
+    let player = world.entities.crews.get(me)?.player;
+    let progress = world.printed(player).filter(|_| !world.alive(me))?;
+    Some(format!("Printing your new body: {:.0}%", progress * 100.0))
+}
+
+/// What is in a locker, by slot.
+fn locker(ui: &mut Ui, locker: &Locker) {
+    let name =
+        |item: Option<(Item, u8)>| item.map_or("empty".to_string(), |(i, _)| item_name(i).into());
+    let items = locker.items.iter().enumerate().skip(1);
+    let items: Vec<String> =
+        items.map(|(slot, item)| format!("{}: {}", slot + 1, name(*item))).collect();
+    ui.label(RichText::new(format!("In the locker:  {}", items.join("   "))).strong());
 }
 
 /// What E does now, or why nothing works.
@@ -297,10 +327,18 @@ fn prompt(world: &World, me: Entity, using: Option<(Entity, StationKind)>) -> Op
         }),
         (Some((_, StationKind::Helm)), _) => Some("[E] Leave helm"),
         (Some((_, StationKind::Radar)), _) => Some("[E] Leave radar"),
+        (Some((_, StationKind::Turret(_))), _) => Some("[E] Leave turret"),
+        (Some((_, StationKind::Healer)), _) => Some("[E] Step out"),
+        (Some((_, StationKind::Printer)), _) => Some("[E] Leave clone printer"),
+        (Some((_, StationKind::Locker)), _) => Some("[E] Close locker"),
         (None, Some((station, Usable::Station(kind)))) => Some(match kind {
             _ if stations[station].user.is_some() => "In use",
             StationKind::Helm => "[E] Pilot ship",
             StationKind::Radar => "[E] Control radar",
+            StationKind::Turret(_) => "[E] Control turret",
+            StationKind::Healer => "[E] Step into the healing tube",
+            StationKind::Printer => "[E] Use clone printer",
+            StationKind::Locker => "[E] Open locker",
         }),
         (None, Some((hatch, Usable::Hatch))) => Some(match world.entities.doors[hatch].opening {
             true if world.is_blocked(hatch) => "Someone is in the way of the hatch",
@@ -529,6 +567,7 @@ fn item_name(item: Item) -> &'static str {
         Item::Rifle => "Rifle",
         Item::Shotgun => "Shotgun",
         Item::Wrench => "Wrench",
+        Item::Turret => "Turret",
     }
 }
 

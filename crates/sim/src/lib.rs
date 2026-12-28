@@ -18,6 +18,7 @@ mod radar;
 mod rng;
 mod shapes;
 mod ship;
+mod stations;
 mod surroundings;
 mod systems;
 mod world;
@@ -44,6 +45,7 @@ pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
 pub use ship::{FlightMode, Ship};
+pub use stations::{Locker, Printer, TURRET_BARREL, TURRET_HEIGHT, Turret};
 pub use world::*;
 
 /// Simulation steps per second.
