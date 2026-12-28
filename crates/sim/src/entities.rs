@@ -7,8 +7,8 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Machine, NavMesh, NavPoint, Parts,
-    Piece, Radar, Ship, Shooting, StationKind, Walls, megastructure::Column, shapes::Shape,
+    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Machine, Mind, NavMesh, NavPoint,
+    Parts, Piece, Radar, Ship, Shooting, StationKind, Walls, megastructure::Column, shapes::Shape,
 };
 
 components! {
@@ -16,6 +16,7 @@ components! {
     /// - ship: `Frame`, `Structure`, `Walls`, `Ship`, `Radar`
     /// - surface to walk on: `Frame`, `Structure`, `Walls`
     /// - person or creature: `Place`, `Anatomy`, `Parts`, `Body`, `Feet`, and `Crew` or `Npc`
+    /// - enemy: like a person, with all of `Crew`, `Npc` and `Mind`
     /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
     /// - station: `Place`, `Station`
     /// - hatch: `Place`, `Door`
@@ -36,6 +37,7 @@ components! {
         pieces: Piece,
         crews: Crew,
         npcs: Npc,
+        minds: Mind,
         stations: Station,
         doors: Door,
         machines: Machine,
@@ -47,8 +49,8 @@ components! {
 
 // `Radar` and `Feet` have their own way.
 whole_components!(
-    Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Npc, Station, Door,
-    Machine, Column, Debris, Bullet,
+    Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Npc, Mind, Station,
+    Door, Machine, Column, Debris, Bullet,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.
@@ -145,9 +147,11 @@ pub const INVENTORY_SLOTS: usize = 5;
 /// This slot is always empty, for putting things away.
 pub const HANDS: usize = 0;
 
+/// Someone who carries things.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crew {
-    pub player: PlayerId,
+    /// Who controls them, if anyone.
+    pub player: Option<PlayerId>,
     pub inventory: [Option<Item>; INVENTORY_SLOTS],
     pub selected: usize,
     /// A severed part, held in both hands instead of an item.
@@ -165,7 +169,7 @@ impl Crew {
     }
 }
 
-/// Walks back and forth between two places, wherever they are on what it stands on.
+/// Walks back and forth between two places, wherever they are on what it stands on. See `Mind` for enemies.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Npc {
     pub patrol: [NavPoint; 2],
@@ -174,6 +178,9 @@ pub struct Npc {
     pub path: Vec<NavPoint>,
     /// Compared to how fast its body can go.
     pub pace: f32,
+    /// How many seconds they stay at each end and look around, and until which tick.
+    pub rest: f32,
+    pub rests_until: u64,
 }
 
 /// Used by one person at a time.

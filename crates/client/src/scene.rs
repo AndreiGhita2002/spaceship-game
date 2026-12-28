@@ -2,13 +2,13 @@
 //! as `Scene::within` says. Outside of that, it is the one of whatever the local player stands on, but
 //! with the heights of the megastructure.
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
     Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, Machine,
-    MachineKind, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
+    MachineKind, Mood, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
     WALL_THICKNESS, World, megastructure,
 };
 
@@ -47,6 +47,8 @@ pub enum Layer {
     Heard = 12,
     /// Like `Ship`, but `Scene::screens` can be put on it later, see `post.wgsl`.
     Screen = 13,
+    /// Always fully drawn, and not lit. For debugging.
+    Overlay = 14,
 }
 
 /// What a surface is made of. The shader draws them: values match `materials.wgsl`.
@@ -837,6 +839,92 @@ impl Scene {
         }
     }
 
+    /// A mark over the head of someone who knows that something is wrong: "!" if they are fighting,
+    /// and otherwise "?", which fills with colour as they notice someone.
+    pub fn add_alarm(
+        &mut self,
+        at: Vec3,
+        sure: f32,
+        fighting: bool,
+        camera_yaw: f32,
+        layer: Layer,
+    ) {
+        let right = Vec2::from_angle(camera_yaw);
+        // Sideways and up from the bottom of the mark, and how wide and high.
+        let (strokes, color): (&[[f32; 4]], Vec3) = match fighting {
+            true => (&[[0.0, 0.0, 0.13, 0.12], [0.0, 0.2, 0.13, 0.42]], vec3(2.4, 0.25, 0.12)),
+            false => (
+                &[
+                    [0.0, 0.0, 0.12, 0.12],
+                    [0.0, 0.18, 0.12, 0.14],
+                    [0.06, 0.28, 0.24, 0.1],
+                    [0.13, 0.34, 0.1, 0.18],
+                    [0.0, 0.5, 0.36, 0.1],
+                    [-0.13, 0.42, 0.1, 0.12],
+                ],
+                vec3(1.1, 1.1, 0.9).lerp(vec3(2.4, 1.1, 0.1), sure),
+            ),
+        };
+        for [aside, up, width, height] in strokes {
+            let pos = at + (right * *aside).extend(*up);
+            self.cubes.push(instance(pos, vec3(*width, 0.06, *height), camera_yaw, color, layer));
+        }
+    }
+
+    /// For debugging: what an enemy sees and hears, relative to what they are on. `low` is whether
+    /// the player hides behind low walls, and `noise` how far their steps are heard.
+    pub fn add_senses(&mut self, world: &World, enemy: Entity, low: bool, noise: f32) {
+        let mind = &world.entities.minds[enemy];
+        let place = world.entities.places[enemy];
+        let floor = |pos: Vec2, on: Entity| {
+            let nav = &world.entities.structures[on].nav;
+            pos.extend(nav.height(NavPoint { deck: place.deck, pos }) + 0.08)
+        };
+        let middle = floor(place.pos, place.on);
+        let color = match mind.mood {
+            Mood::Calm => vec3(0.75, 0.85, 0.25),
+            Mood::Searching => vec3(1.0, 0.55, 0.1),
+            Mood::Fighting(_) => vec3(1.0, 0.12, 0.08),
+        };
+        let mut line = |a: Vec3, b: Vec3, width: f32, color: Vec3| {
+            let Some(dir) = (b - a).try_normalize() else { return };
+            let size = vec3(a.distance(b), width, 0.01);
+            let turn = Quat::from_rotation_arc(Vec3::X, dir);
+            self.cubes.push(tumbling(a.midpoint(b), size, turn, color, Layer::Overlay));
+        };
+
+        let rim: Vec<Vec3> = world
+            .sight_area(enemy, low, 41)
+            .into_iter()
+            .map(|(dir, far)| middle + (dir * far).extend(0.0))
+            .collect();
+        rim.iter().for_each(|end| line(middle, *end, 0.02, color * 0.6));
+        rim.windows(2).for_each(|ends| line(ends[0], ends[1], 0.06, color));
+        line(middle, rim[0], 0.06, color);
+        line(middle, rim[rim.len() - 1], 0.06, color);
+
+        const RAYS: usize = 72;
+        let hears: Vec<Vec3> = (world.hearing_area(enemy, noise, RAYS).iter().enumerate())
+            .map(|(i, far)| {
+                middle + (Vec2::from_angle(i as f32 / RAYS as f32 * TAU) * *far).extend(0.02)
+            })
+            .collect();
+        for (i, end) in hears.iter().enumerate() {
+            line(*end, hears[(i + 1) % RAYS], 0.05, vec3(0.2, 0.6, 1.0));
+        }
+
+        // Where they think the player is.
+        if let Some(there) = mind.suspect.filter(|there| there.on == place.on) {
+            let at = floor(there.pos, there.on);
+            line(middle, at, 0.03, vec3(0.9, 0.3, 0.9));
+            let size = vec3(0.35, 0.35, 1.5);
+            self.cubes.push(Instance {
+                opacity: 0.6,
+                ..instance(at, size, FRAC_PI_4, vec3(0.9, 0.3, 0.9), Layer::Overlay)
+            });
+        }
+    }
+
     /// Outlines of the navmesh of one deck, and brighter lines where its polygons are connected.
     pub fn add_nav(&mut self, nav: &NavMesh, deck: usize) {
         let mut line = |a: Vec3, b: Vec3, width: f32, lift: f32, color| {
@@ -868,6 +956,7 @@ fn look(kind: BlockKind) -> (f32, Vec3, f32) {
         BlockKind::Window => (vec3(0.2, 0.75, 0.9), 0.0),
         // Without a picture.
         BlockKind::Screen => (vec3(0.17, 0.18, 0.21), 0.4),
+        BlockKind::Cover => (vec3(0.5, 0.44, 0.3), WALL_WEAR),
         BlockKind::Furniture | BlockKind::Machine | BlockKind::Breach => {
             (vec3(0.45, 0.33, 0.2), 0.36)
         }

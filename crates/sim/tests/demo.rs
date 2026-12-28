@@ -76,7 +76,7 @@ fn world() -> (World, Entity) {
     let mut world = World::demo(7);
     world.entities.debris = Store::default();
     let platform = world.surfaces().next().unwrap();
-    world.entities.despawn(platform);
+    world.remove(platform);
     let me = world.add_player(P1);
     (world, me)
 }
@@ -98,6 +98,8 @@ fn interact() -> PlayerInput {
 fn outside() -> (World, Entity, Entity) {
     let mut world = World::demo(7);
     world.entities.debris = Store::default();
+    let enemies: Vec<Entity> = world.enemies().map(|(who, ..)| who).collect();
+    enemies.into_iter().for_each(|who| world.entities.despawn(who));
     let me = world.add_player(P1);
     let on = world.surfaces().next().unwrap();
     world.entities.places[me] = Place { on, deck: 0, pos: Vec2::ZERO };
@@ -204,7 +206,10 @@ fn walls_stop_shots() {
     let npc = world.npc_id();
     world.entities.places[npc].pos = vec2(0.0, 4.0);
     let patrol = [NavPoint { deck: 0, pos: vec2(0.0, 4.0) }; 2];
-    world.entities.insert(npc, Npc { patrol, target: 0, path: Vec::new(), pace: 0.4 });
+    world.entities.insert(
+        npc,
+        Npc { patrol, target: 0, path: Vec::new(), pace: 0.4, rest: 0.0, rests_until: 0 },
+    );
     run(&mut world, 1, gun());
     let events = shoot(&mut world, PlayerInput { aim: -FRAC_PI_2, ..Default::default() });
     assert_eq!(hits(&events), [None]);
@@ -228,7 +233,10 @@ fn npc_finds_its_way_to_another_deck_and_back() {
     let patrol =
         [(0, vec2(-3.0, 7.0)), (1, vec2(4.5, -9.0))].map(|(deck, pos)| NavPoint { deck, pos });
     let npc = world.npc_id();
-    world.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new(), pace: 0.4 });
+    world.entities.insert(
+        npc,
+        Npc { patrol, target: 1, path: Vec::new(), pace: 0.4, rest: 0.0, rests_until: 0 },
+    );
     let mut reached = |goal: NavPoint| {
         (0..3000).any(|_| {
             world.step(&BTreeMap::new());
@@ -766,6 +774,11 @@ fn switching_biome_changes_only_the_surroundings() {
     assert_eq!(switched.biome, Biome::Concrete);
     assert!(switched.entities.columns.is_empty(), "the column belongs to the towers");
     assert_eq!(switched.surfaces().count(), 1);
+    // Whoever guards the surroundings is replaced too.
+    for world in [&mut world, &mut switched] {
+        let platform = world.surfaces().next().unwrap();
+        world.remove(platform);
+    }
     assert_eq!(switched.frame(), world.frame());
     let (new, old) = (&switched.entities, &world.entities);
     assert_eq!((&new.places, &new.crews, &new.npcs), (&old.places, &old.crews, &old.npcs));

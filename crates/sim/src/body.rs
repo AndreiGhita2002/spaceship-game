@@ -7,6 +7,8 @@ use engine::PlayerId;
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::Senses;
+
 /// Describes a kind of body. Positions are of the body at rest: x is forward, y is to its left, and
 /// z is up from the floor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +35,7 @@ pub struct BodyPlan {
     pub lunge: f32,
     /// How fast it leaves the floor when it jumps.
     pub jump: f32,
+    pub senses: Senses,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

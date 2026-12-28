@@ -35,7 +35,7 @@ enum Kind {
     /// Left where a bullet hit, or where blood landed.
     Stain { size: Vec3, color: Vec3 },
     /// An impact out of sight: a ring that grows.
-    Ring { color: Vec3 },
+    Ring { color: Vec3, size: f32 },
     /// A shot out of sight, the same to all sides.
     Burst { size: f32 },
 }
@@ -127,6 +127,12 @@ impl Effects {
         self.add(on, deck, from, BURST_TIME, Kind::Burst { size });
     }
 
+    /// A step out of sight. `loud` is 0..1.
+    pub fn step(&mut self, (on, deck): (Entity, usize), at: Vec3, loud: f32) {
+        let size = 0.2 + 0.35 * loud;
+        self.add(on, deck, at, RING_TIME, Kind::Ring { color: vec3(0.5, 0.52, 0.55), size });
+    }
+
     /// `floor` is the height of the floor there.
     pub fn hit(
         &mut self,
@@ -149,7 +155,7 @@ impl Effects {
         };
         if !self.all.iter().any(same) {
             let color = if flesh { vec3(0.75, 0.16, 0.13) } else { vec3(0.75, 0.8, 0.9) };
-            self.add(on, deck, to, RING_TIME, Kind::Ring { color });
+            self.add(on, deck, to, RING_TIME, Kind::Ring { color, size: RING });
         }
         let count = if flesh { 9 } else { 7 };
         for _ in 0..count {
@@ -180,7 +186,7 @@ impl Effects {
 
     /// Something solid was hit so hard that pieces fly off. `strength` is 1 for a wall that breaks.
     pub fn debris(&mut self, (on, deck): (Entity, usize), at: Vec3, strength: f32, floor: f32) {
-        self.add(on, deck, at, RING_TIME, Kind::Ring { color: vec3(0.75, 0.8, 0.9) });
+        self.add(on, deck, at, RING_TIME, Kind::Ring { color: vec3(0.75, 0.8, 0.9), size: RING });
         for i in 0..(8.0 + 34.0 * strength) as usize {
             let mut any = || self.rng.range(-1.0, 1.0);
             let any = vec3(any(), any(), any());
@@ -250,9 +256,9 @@ impl Effects {
                         boxes.push(instance(at, Vec3::splat(size), 0.0, color, Layer::Creature));
                     }
                 }
-                Kind::Ring { color } => {
+                Kind::Ring { color, size } => {
                     // Fast at first.
-                    let radius = RING * (1.0 - left * left);
+                    let radius = size * (1.0 - left * left);
                     boxes.push(heard(at, radius, 0.6, color, left));
                 }
                 Kind::Burst { size } => {

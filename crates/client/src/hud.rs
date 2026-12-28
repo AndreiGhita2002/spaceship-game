@@ -47,6 +47,8 @@ pub struct Settings {
     pub debug: bool,
     /// Draw the floor that crew walk on, which is separate from the one they see.
     pub show_nav: bool,
+    /// Draw what enemies see, how far they hear the player walk, and where they think that the player is.
+    pub show_senses: bool,
     /// Take off this part of the player, or put it back, in the next tick. For debugging.
     pub toggle_part: Option<usize>,
     /// The same, but throws the player this way, as an angle from where they look.
@@ -76,6 +78,7 @@ impl Default for Settings {
             look: Look::default(),
             debug: false,
             show_nav: false,
+            show_senses: false,
             toggle_part: None,
             knock: None,
             wreck: None,
@@ -201,6 +204,12 @@ fn settings_window(
                         }
                     });
                 ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
+                ui.checkbox(&mut settings.show_senses, "Debug: what enemies see and hear")
+                    .on_hover_text(
+                        "Yellow, orange or red: what they see, which is less while you crouch\n\
+                         Blue: where they hear you walk\n\
+                         Purple: where they think you are",
+                    );
             });
             if settings.debug {
                 ui.collapsing("Take off body parts", |ui| {
@@ -271,6 +280,7 @@ fn repair_prompt(game: &Game) -> Option<String> {
             match segments.nth(number)?.1.kind {
                 BlockKind::Window => "window",
                 BlockKind::Screen => "screen",
+                BlockKind::Cover => "cover",
                 _ => "wall",
             }
         }

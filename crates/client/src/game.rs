@@ -323,6 +323,7 @@ impl Game {
         }
         if !self.is_trusted() {
             settings.debug = false;
+            settings.show_senses = false;
             settings.biome = self.world().biome;
         }
         self.elevation = settings.camera_angle.to_radians();
@@ -390,6 +391,7 @@ impl Game {
             toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });
         self.show(events);
+        self.hear_steps();
         if let Some((server, _)) = &mut self.alone {
             server.tick();
         }
@@ -497,6 +499,29 @@ impl Game {
         let speed = self.rng.range(0.94, 1.06);
         if volume > 0.01 {
             self.noises.push(Noise { sound, volume, pan, speed });
+        }
+    }
+
+    /// The steps of everyone who could be dangerous, or in danger. Those of others are also seen
+    /// where the player can't look, by the same rules as for enemies.
+    fn hear_steps(&mut self) {
+        let (world, me) = (self.world(), self.me());
+        let last = world.tick.saturating_sub(1);
+        let steps = world.entities.crews.entities().filter_map(|who| {
+            let reach = world.step_noise(who, last)?;
+            let place = *world.entities.places.get(who)?;
+            let heard = who == me || world.hears(me, place, reach, &mut None).is_some();
+            heard.then_some((who, place, reach))
+        });
+        for (who, place, reach) in steps.collect::<Vec<_>>() {
+            let floor = self.floor(self.world(), who);
+            let at = place.pos.extend(floor + 0.05);
+            // From how loud running is.
+            let loud = (reach / self.world().running_noise()).min(1.0);
+            self.hear(Sound::Step, 0.3 * loud, place.on, at);
+            if who != me {
+                self.effects.step((place.on, place.deck), at, loud);
+            }
         }
     }
 
@@ -626,6 +651,13 @@ impl Game {
             let nav = &entities.structures[place.on].nav;
             scene.within(1, |scene| scene.add_nav(nav, place.deck));
         }
+        if settings.show_senses {
+            let (low, noise) = (view.is_low(me), view.walking_noise(me));
+            for (enemy, _, there) in view.enemies() {
+                let Some(frame) = stage.number(there.on) else { continue };
+                scene.within(frame, |scene| scene.add_senses(view, enemy, low, noise));
+            }
+        }
         self.add_shots(&stage, &mut scene);
         self.add_repair(&stage, &frames, &mut scene);
         let (lights, light_maps) = self.room_lights(&stage);
@@ -693,7 +725,7 @@ impl Game {
             }
             let hurt = self.hurt.get(&entity).map_or(0.0, |t| t / HURT_TIME);
             let pose = self.motions.pose(view, entity, now, hurt, dt);
-            let player = entities.crews.get(entity).map(|crew| crew.player);
+            let player = entities.crews.get(entity).and_then(|crew| crew.player);
             let look = Look::new(player, layer, view.alive(entity), hurt);
             let life = entities.parts[entity].life(plan);
             let above = pose.at(plan, plan.root().tip).z.max(pose.pivot.z) + 0.5;
@@ -709,6 +741,10 @@ impl Game {
                 scene.add_boxes(boxes);
                 if life > 0.0 && life < 1.0 {
                     scene.add_health_bar(there.pos.extend(above), life, yaw, layer);
+                }
+                if let Some((sure, fighting)) = view.alarm(entity).filter(|_| !settings.hidden) {
+                    let at = there.pos.extend(above + 0.15);
+                    scene.add_alarm(at, sure, fighting, yaw, layer);
                 }
             });
         }

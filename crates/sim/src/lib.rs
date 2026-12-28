@@ -11,7 +11,9 @@ mod guns;
 mod input;
 mod layout;
 mod limbs;
+mod maze;
 pub mod megastructure;
+mod minds;
 mod nav;
 mod pose;
 mod radar;
@@ -35,10 +37,11 @@ pub use geom::{Rect, Slat};
 pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
 pub use input::{Event, GunNoise, PlayerInput};
 pub use layout::{
-    Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout, MachineKind,
-    MachineSpot, Screen, Segment, Stairs, StationKind, StationSpot, WALL_THICKNESS,
+    Block, BlockKind, COVER_HEIGHT, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout,
+    MachineKind, MachineSpot, Screen, Segment, Stairs, StationKind, StationSpot, WALL_THICKNESS,
 };
 pub use megastructure::{Biome, Column};
+pub use minds::{Mind, Mood, Senses};
 pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};

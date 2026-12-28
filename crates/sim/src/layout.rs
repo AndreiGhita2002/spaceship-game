@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AGENT_RADIUS, Condition, Gates, Ledge, NavMesh, NavPolygon, Rect, Rng, Slat, Toughness,
+    maze::{Maze, Run},
     shapes::{self, Shape},
 };
 
@@ -13,6 +14,8 @@ pub enum BlockKind {
     Window,
     /// A wall that shows what a camera outside sees, as if it was a window. See `Screen`.
     Screen,
+    /// A low wall. Whoever crouches behind it can't be seen, and whoever stands can shoot over it.
+    Cover,
     /// Low clutter: blocks bodies, and bullets that fly low.
     Furniture,
     /// See `Machine`. Like furniture.
@@ -34,6 +37,7 @@ impl BlockKind {
             Self::Wall | Self::Window | Self::Screen | Self::Hatch => DECK_HEIGHT,
             Self::Furniture => 0.6,
             Self::Machine => 1.1,
+            Self::Cover => COVER_HEIGHT,
             Self::Breach => BREACH_HEIGHT,
         }
     }
@@ -44,7 +48,7 @@ impl BlockKind {
         match self {
             Self::Wall | Self::Screen | Self::Hatch => 1.3,
             Self::Window => 0.35,
-            Self::Furniture | Self::Machine | Self::Breach => self.height(),
+            Self::Cover | Self::Furniture | Self::Machine | Self::Breach => self.height(),
         }
     }
 }
@@ -67,7 +71,7 @@ pub struct Segment {
     pub bend: f32,
     /// How far it sticks out past its ends, to close corners.
     pub past: [f32; 2],
-    /// `Wall`, `Window` or `Screen`.
+    /// `Wall`, `Window`, `Screen` or `Cover`.
     pub kind: BlockKind,
     /// Is the outside on the other side?
     pub hull: bool,
@@ -95,6 +99,7 @@ impl Segment {
     pub fn toughness(&self) -> Toughness {
         match self.kind {
             BlockKind::Window | BlockKind::Screen => Toughness { health: 60.0, armour: 15.0 },
+            BlockKind::Cover => Toughness { health: 100.0, armour: 15.0 },
             _ => Toughness { health: 150.0, armour: 15.0 },
         }
     }
@@ -310,6 +315,8 @@ pub const DECK_HEIGHT: f32 = 2.5;
 pub const WALL_THICKNESS: f32 = 0.3;
 /// Walls are cut into segments of about this length.
 const SEGMENT: f32 = 1.5;
+/// Guns are held above this by those who stand, and below it by those who crouch.
+pub const COVER_HEIGHT: f32 = 0.92;
 /// Below holes in damaged walls.
 const BREACH_HEIGHT: f32 = 0.4;
 /// Between stairs and the edge of the floor above them.
@@ -322,8 +329,10 @@ enum Gap {
     Window(f32, f32),
     /// Like a window with the picture of a camera. On the left?
     Monitor(f32, f32, u8, bool),
+    /// Low, to hide behind.
+    Low(f32, f32),
 }
-use Gap::{Door, Monitor, Window};
+use Gap::{Door, Low, Monitor, Window};
 
 /// Of the demo ship, at the bow on the starboard side.
 const CURVE: f32 = 4.0;
@@ -355,8 +364,9 @@ impl Layout {
         ship
     }
 
-    /// An open platform next to where the ship starts. Placeholder: a hut and some crates.
-    pub fn landing() -> Self {
+    /// An open platform next to where the ship starts, with a maze at one end. Placeholder: a hut and
+    /// some crates.
+    pub fn landing(maze: &Maze) -> Self {
         let mut deck = Deck::default();
         let corners = [true; 2];
         deck.wall_x(4.0, [3.0, 8.0], corners, &[]);
@@ -368,9 +378,29 @@ impl Layout {
         deck.furniture(vec2(1.0, -13.0), vec2(4.0, -11.6));
         deck.furniture(vec2(5.6, 8.0), vec2(7.6, 9.4));
         deck.lights.extend([vec2(-3.0, 9.0), vec2(0.0, -4.0)]);
-        let outline = Rect::new(vec2(-9.5, -17.0), vec2(9.5, 17.0)).corners().to_vec();
+        let end = Self::MAZE.y - maze.depth();
+        let outline = Rect::new(vec2(-9.5, end), vec2(9.5, 17.0)).corners().to_vec();
+
+        let doors = maze.entrances().map(|x| Door(x - 0.9, x + 0.9));
+        deck.wall_x(Self::MAZE.y, [-9.5, 9.5], corners, &doors);
+        deck.wall_x(end, [-9.5, 9.5], corners, &[]);
+        deck.wall_y(-9.5, [end, Self::MAZE.y], corners, &[]);
+        deck.wall_y(9.5, [end, Self::MAZE.y], corners, &[]);
+        for Run { along_x, at, range, low } in maze.runs() {
+            let gaps = Vec::from_iter(low.then_some(Low(range[0], range[1])));
+            match along_x {
+                true => deck.wall_x(at, range, corners, &gaps),
+                false => deck.wall_y(at, range, corners, &gaps),
+            }
+        }
+        deck.wall_x(-13.4, [-6.4, -2.4], [false; 2], &[Low(-6.4, -2.4)]);
+        deck.lights.extend(maze.lamps());
         Self::new(outline, vec![deck])
     }
+
+    /// The corner of the landing where the maze starts, and how wide it is.
+    pub(crate) const MAZE: Vec2 = vec2(-9.5, -17.0);
+    pub(crate) const MAZE_WIDTH: f32 = 19.0;
 
     /// Is this above or below its floors?
     pub fn covers(&self, pos: Vec2) -> bool {
@@ -753,11 +783,13 @@ impl Deck {
         };
         let mut cursor = from;
         for gap in gaps {
-            let (Door(start, end) | Window(start, end) | Monitor(start, end, ..)) = *gap;
+            let (Door(start, end) | Window(start, end) | Low(start, end) | Monitor(start, end, ..)) =
+                *gap;
             add(cursor, start, BlockKind::Wall);
             match *gap {
                 Door(..) => {}
                 Window(..) => _ = add(start, end, BlockKind::Window),
+                Low(..) => _ = add(start, end, BlockKind::Cover),
                 Monitor(_, _, camera, left) => {
                     let numbers = add(start, end, BlockKind::Screen);
                     let (first, count) = (numbers.start, numbers.len());

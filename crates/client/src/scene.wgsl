@@ -568,7 +568,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         color *= concrete_ambient() * (1.0 + 0.5 * normal.z) + CONCRETE_SUNLIGHT * sun;
     } else if outdoors {
         color *= sunlight * 0.6 * globals.outside.x + lamp_light(in.world, normal);
-    } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW && in.layer != HEARD {
+    } else if in.layer != GLOW && in.layer != OUTSIDE_GLOW && in.layer != HEARD && in.layer != OVERLAY {
         let light = ceiling_light(in.world, normal, surface.gloss);
         color = color * (sunlight * 0.3 + light.diffuse) + surface.reflection * light.reflected + surface.glow;
     }
