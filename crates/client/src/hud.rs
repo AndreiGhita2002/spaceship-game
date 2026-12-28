@@ -131,7 +131,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
         // Readable in front of both dark and bright places.
         egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
-            Some((_, StationKind::Turret(_))) => "Mouse: aim\nHold click: shoot",
+            Some((_, StationKind::Turret(_))) => "Mouse: aim the turret and its radar\nHold click: shoot",
             Some((_, StationKind::Healer)) => "Stand still to heal\nLost parts have to be put back on first",
             Some((_, StationKind::Printer)) => "1-5: change your colour\nPrints a new body for whoever dies",
             Some((_, StationKind::Locker)) => "2-5: swap what is in that slot",

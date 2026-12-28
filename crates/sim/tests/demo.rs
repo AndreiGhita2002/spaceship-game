@@ -2122,3 +2122,35 @@ fn panels_hang_on_walls_and_face_a_room() {
     }
     assert!(count > 0);
 }
+
+#[test]
+fn the_radar_of_a_turret_only_sees_where_it_points() {
+    let (mut world, me) = at_station(StationKind::Turret(1));
+    let turret = world.turret(world.ship_id(), 1).unwrap();
+    let from = world.entities.places[turret].pos;
+    let column = from + vec2(60.0, 0.0);
+    *world.column() = Column { pos: column, radius: 3.0 };
+    let look = |world: &mut World, aim: f32| {
+        // Not what it sees while turning.
+        run(world, 100, PlayerInput { aim, ..Default::default() });
+        world.entities.radars[turret] = Radar::default();
+        run(world, 100, PlayerInput { aim, ..Default::default() });
+        let radar = &world.entities.radars[turret];
+        assert_eq!(radar.mode, RadarMode::Directed);
+        assert!((radar.aim - world.turret_aim(turret)).abs() < 1e-6);
+        radar.echoes().count()
+    };
+    assert_eq!(look(&mut world, 0.9), 0);
+    assert!(look(&mut world, 0.0) > 0);
+    let radar = &world.entities.radars[turret];
+    assert!(radar.echoes().all(|echo| (echo.pos.distance(column) - 3.0).abs() < Radar::CELL));
+
+    // It stays where it was left.
+    run(&mut world, 1, interact());
+    run(&mut world, 60, PlayerInput { aim: 2.0, ..Default::default() });
+    assert_eq!(world.station_used_by(me), None);
+    assert!(world.entities.radars[turret].aim.abs() < 1e-3);
+    world.entities.machines[turret].health = 0.0;
+    run(&mut world, 1, PlayerInput::default());
+    assert_eq!(world.entities.radars[turret].mode, RadarMode::Off);
+}

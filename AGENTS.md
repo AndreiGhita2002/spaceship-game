@@ -212,7 +212,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   never changes the camera or what the pilot can see; they rely on the telemetry display.
 - `stations.rs` has the other stations. All of its numbers are placeholders:
   - Turrets: a seat (`StationKind::Turret(number)`) controls the machine on the hull with the same number. They shoot `Item::Turret`,
-    which nobody carries, over everything on their own hull and never towards it. Damaged ones shoot slower, destroyed ones not at all.
+    which nobody carries, over everything on their own hull and never towards it. Each has a `Radar` of its own (`RadarMode::Directed`), narrower than that of the bridge, which
+    always looks where the barrel points. What it sees is only on the display next to the seat (`DisplayKind::GunRadar`). Damaged ones shoot slower, destroyed ones not at all.
   - Healing tube: heals what is still attached to whoever stands in it. They can't do anything else, but can leave with E.
   - Clone printer: brings dead players back by itself, one after the other. They get a new body and new items, and the old ones stay
     where they died. Using it changes the colour (`Crew::suit`). It costs only time, as there are no resources yet.

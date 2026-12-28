@@ -265,6 +265,8 @@ pub enum DisplayKind {
     EnvironmentMap,
     /// How much air there is.
     Air,
+    /// What the radar of the turret with this number sees.
+    GunRadar(u8),
 }
 
 /// A screen set into the floor. It can be walked on, which blocks the view of it.
@@ -650,6 +652,8 @@ impl Deck {
             display(DisplayKind::Telemetry, vec2(-1.7, 7.9), vec2(1.7, 9.6)),
             display(DisplayKind::ShipMap, vec2(-5.6, 6.7), vec2(-2.1, 9.5)),
             display(DisplayKind::EnvironmentMap, vec2(1.95, 6.3), vec2(4.55, 8.9)),
+            display(DisplayKind::GunRadar(0), vec2(-5.75, 1.15), vec2(-3.85, 3.05)),
+            display(DisplayKind::GunRadar(1), vec2(2.5, -8.0), vec2(4.4, -6.1)),
         ]);
         deck.lights.extend([
             vec2(-3.0, 7.5), // lookout

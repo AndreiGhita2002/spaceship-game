@@ -354,7 +354,7 @@ impl Game {
             && let Some(panel) = aiming.panel
         {
             // The same again closes it.
-            settings.panel = Some(panel).filter(|_| settings.panel != Some(panel));
+            settings.panel = (settings.panel != Some(panel)).then_some(panel);
         }
         // It is only a closer look, so it needs to be in sight.
         settings.panel = settings.panel.filter(|panel| self.sees(self.world(), *panel));

@@ -153,6 +153,7 @@ fn contents(world: &World, ship: Entity, display: &Display, z: f32) -> Vec<Insta
         DisplayKind::ShipMap => ship_map(&mut canvas, world, ship, display),
         DisplayKind::EnvironmentMap => environment_map(&mut canvas, world, ship, display),
         DisplayKind::Air => air(&mut canvas, world, ship, display),
+        DisplayKind::GunRadar(number) => gun_radar(&mut canvas, world, (ship, number), display),
     }
     out.sort_by(|a, b| a.pos.z.total_cmp(&b.pos.z));
     out
@@ -242,9 +243,12 @@ impl Hanging {
     }
 }
 
-/// A panel for the HUD: its size, and the corners and colours of everything on it, lowest first, with
-/// the middle at zero and y up. In metres, before it is shrunk.
-pub fn flat(world: &World, id: PanelId) -> Option<(Vec2, Vec<([Vec2; 4], Vec3)>)> {
+/// The corners and the colour of something on a display.
+pub type FlatPart = ([Vec2; 4], Vec3);
+
+/// A panel for the HUD: its size, and everything on it, lowest first, with the middle at zero and y up. In
+/// metres, before it is shrunk.
+pub fn flat(world: &World, id: PanelId) -> Option<(Vec2, Vec<FlatPart>)> {
     let hanging = Hanging::new(world, id)?;
     let display = hanging.display();
     let mut parts = vec![background(&display, 0.0)];
@@ -403,7 +407,7 @@ fn environment_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &D
 
     let status = match radar.mode {
         RadarMode::Auto => "AUTO",
-        RadarMode::Manual => "MANUAL",
+        RadarMode::Manual | RadarMode::Directed => "MANUAL",
         RadarMode::Off => "OFF",
     };
     let status_color = if radar.mode == RadarMode::Off { RED } else { GREEN };
@@ -422,6 +426,49 @@ fn environment_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &D
         if offset.length() <= radius {
             let shade = [0.4, 0.7, 1.0][blip.level];
             canvas.blip(center + offset, blip.level, color * shade * (0.3 + 0.7 * blip.freshness));
+        }
+    };
+    radar.echoes().for_each(|blip| plot(blip, AMBER));
+    radar.contacts(world.tick).for_each(|blip| plot(blip, CONTACT));
+}
+
+/// Like the environment map, with the turret at the edge of it, as it only sees one side.
+fn gun_radar(canvas: &mut Canvas, world: &World, (ship, number): (Entity, u8), display: &Display) {
+    canvas.text(&format!("GUN {}", number + 1), top_left(display), GREEN);
+    let entities = &world.entities;
+    let Some(turret) = world.turret(ship, number) else { return };
+    let (Some(radar), frame) = (entities.radars.get(turret), &entities.frames[ship]) else {
+        return;
+    };
+    let pos = entities.places[turret].pos;
+    let half = display.rect.size() * 0.5 - 0.1;
+    let outwards = entities.machines[turret].shape.along.perp();
+    // How far the edge of the display is from its middle, that way.
+    let edge = (half / outwards.abs().max(Vec2::splat(1e-3))).min_element();
+    let start = display.rect.center() - outwards * edge;
+    let scale = edge * 2.0 / RadarMode::Directed.range();
+    let is_on = |at: Vec2| (at - display.rect.center()).abs().cmple(half + 1e-3).all();
+    canvas.rect(start, vec2(0.12, 0.12), outwards.to_angle(), 2, WHITE);
+    if radar.mode == RadarMode::Off {
+        canvas.text("OFF", top_left(display) - vec2(0.0, 0.36), RED);
+        return;
+    }
+
+    // As far as it goes before the edge of the display.
+    let ray = |angle: f32| {
+        let way = Vec2::from_angle(angle);
+        let to_edge = (half * way.signum() - (start - display.rect.center())) / way;
+        start + way * to_edge.min_element().clamp(0.0, edge * 2.0)
+    };
+    canvas.line(start, ray(radar.beam()), 0.03, 1, GREEN * 0.6);
+    // Where shells go.
+    canvas.line(start, ray(world.turret_aim(turret)), 0.015, 2, AMBER * 0.7);
+    let mut plot = |blip: Blip, color: Vec3| {
+        let offset = frame.to_local(blip.pos.extend(frame.pos.z)).truncate() - pos;
+        let at = start + offset * scale;
+        if is_on(at) {
+            let shade = [0.4, 0.7, 1.0][blip.level];
+            canvas.blip(at, blip.level, color * shade * (0.3 + 0.7 * blip.freshness));
         }
     };
     radar.echoes().for_each(|blip| plot(blip, AMBER));

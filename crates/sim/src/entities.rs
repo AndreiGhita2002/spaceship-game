@@ -20,7 +20,7 @@ components! {
     /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
     /// - station: `Place`, `Station`, and `Printer` or `Locker` for those
     /// - hatch: `Place`, `Door`
-    /// - engine, battery and so on: `Place`, `Machine`, and `Turret` for those
+    /// - engine, battery and so on: `Place`, `Machine`, and `Turret` and `Radar` for turrets
     /// - obstacle: `Column` or `Debris`
     /// - bullet: `Bullet`
     pub struct Entities, EntitiesPatch {

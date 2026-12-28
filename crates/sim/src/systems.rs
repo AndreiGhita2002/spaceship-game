@@ -410,4 +410,5 @@ fn radars(world: &mut World, surroundings: &Surroundings) {
     for (_, (radar, frame)) in (&mut entities.radars, &entities.frames).join() {
         radar.step(world.tick, frame, surroundings, &debris);
     }
+    stations::turret_radars(world, surroundings, &debris);
 }

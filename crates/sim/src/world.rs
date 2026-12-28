@@ -392,6 +392,7 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
             entities.insert(machine, Machine { kind: spot.kind, shape: spot.shape, health });
             if let MachineKind::Turret(_) = spot.kind {
                 entities.insert(machine, Turret::default());
+                entities.insert(machine, Radar::default());
             }
         }
     }

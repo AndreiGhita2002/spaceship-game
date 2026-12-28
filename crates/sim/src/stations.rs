@@ -8,8 +8,8 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Bullet, Condition, DT, HANDS, INVENTORY_SLOTS, Item, Layout, MachineKind, Place, PlayerInput,
-    Sight, TICK_RATE, World, input::Event,
+    Bullet, Condition, DT, Debris, Frame, HANDS, INVENTORY_SLOTS, Item, Layout, MachineKind, Place,
+    PlayerInput, RadarMode, Sight, TICK_RATE, World, input::Event, surroundings::Surroundings,
 };
 
 /// Turrets are mounted this high above the floor of their deck, in metres. Shells have to pass over
@@ -143,6 +143,21 @@ pub(crate) fn turret(
         .entities
         .insert(bullet, Bullet { shooter: gunner, gun: item, on, deck, from, vel, since: tick });
     Some(Event::Shot { shooter: gunner, gun: item, on, deck, from, dir })
+}
+
+/// They look where the barrels point, so gunners control both at once. Destroyed turrets see nothing.
+pub(crate) fn turret_radars(world: &mut World, surroundings: &Surroundings, debris: &[Debris]) {
+    let all: Vec<Entity> = world.entities.turrets.entities().collect();
+    for turret in all {
+        let works = world.entities.machines[turret].state() > 0.0;
+        let (aim, place) = (world.turret_aim(turret), world.entities.places[turret]);
+        let frame = world.entities.frames[place.on];
+        let frame = Frame { pos: frame.to_world(place.pos.extend(0.0)), ..frame };
+        let Some(radar) = world.entities.radars.get_mut(turret) else { continue };
+        radar.mode = if works { RadarMode::Directed } else { RadarMode::Off };
+        radar.aim = aim;
+        radar.step(world.tick, &frame, surroundings, debris);
+    }
 }
 
 /// Where someone who looks down points at, at some height.
