@@ -274,6 +274,28 @@ pub struct Display {
     pub rect: Rect,
 }
 
+/// A small display on a wall. It breaks together with the segment that it hangs on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Panel {
+    pub kind: DisplayKind,
+    /// Among the segments of the deck.
+    pub segment: usize,
+    /// Is it on the left, on the way from the first end of the segment to the second?
+    pub left: bool,
+}
+
+impl Panel {
+    /// The middle of the wall behind it, and which way it faces.
+    pub fn spot(&self, deck: &Deck) -> (Vec2, Vec2) {
+        let segment = &deck.segments[self.segment];
+        let left = segment.shape().along.perp();
+        // The middle of round walls is further to the right than that of their ends.
+        let out = segment.length() * 0.5 * (segment.bend * 0.25).tan();
+        let facing = if self.left { left } else { -left };
+        (segment.middle() - left * out, facing)
+    }
+}
+
 /// One floor.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
@@ -286,6 +308,7 @@ pub struct Deck {
     pub stations: Vec<StationSpot>,
     pub hatches: Vec<Hatch>,
     pub displays: Vec<Display>,
+    pub panels: Vec<Panel>,
     /// Ceiling lights, or lamp posts where there is no ceiling.
     pub lights: Vec<Vec2>,
 }
@@ -627,7 +650,6 @@ impl Deck {
             display(DisplayKind::Telemetry, vec2(-1.7, 7.9), vec2(1.7, 9.6)),
             display(DisplayKind::ShipMap, vec2(-5.6, 6.7), vec2(-2.1, 9.5)),
             display(DisplayKind::EnvironmentMap, vec2(1.95, 6.3), vec2(4.55, 8.9)),
-            display(DisplayKind::Air, vec2(0.4, -8.1), vec2(2.6, -7.1)),
         ]);
         deck.lights.extend([
             vec2(-3.0, 7.5), // lookout
@@ -654,6 +676,8 @@ impl Deck {
         deck.wall_x(2.5, [-3.5, 2.0], corners, &[Monitor(-3.2, 1.7, 0, false)]);
         deck.wall_y(2.0, [-4.0, 2.5], ends, &[Door(-3.7, -2.0), Monitor(-1.8, 2.2, 2, true)]);
         deck.wall_y(-3.5, [-4.0, 2.5], ends, &[Monitor(-3.7, 2.2, 3, false)]);
+        // In the engine room, next to the door.
+        deck.panel(DisplayKind::Air, vec2(5.1, -4.0), Vec2::NEG_Y);
         deck.camera(0, vec2(1.65, 10.0), Vec2::Y);
         deck.camera(1, vec2(0.0, -10.0), Vec2::NEG_Y);
         deck.camera(2, vec2(6.0, 4.0), Vec2::X);
@@ -736,6 +760,16 @@ impl Deck {
         let middle = at + facing * (WALL_THICKNESS * 0.5 + half.y);
         let shape = Slat { middle, along: -facing.perp(), half };
         self.machines.push(MachineSpot { kind: MachineKind::Camera(number), shape });
+    }
+
+    /// In the middle of the segment that is closest to a point. The walls have to be there already.
+    fn panel(&mut self, kind: DisplayKind, near: Vec2, facing: Vec2) {
+        let away = |segment: &Segment| segment.shape().distance(near);
+        let segments = self.segments.iter().enumerate();
+        let closest = segments.min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b)));
+        let (number, segment) = closest.expect("there are walls");
+        let left = segment.shape().along.perp().dot(facing) > 0.0;
+        self.panels.push(Panel { kind, segment: number, left });
     }
 
     /// Like `camera`.

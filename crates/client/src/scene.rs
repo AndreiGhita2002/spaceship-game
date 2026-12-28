@@ -12,7 +12,7 @@ use sim::{
     TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, World, megastructure,
 };
 
-use crate::displays;
+use crate::displays::{self, PanelId};
 use crate::feeds::Feed;
 
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
@@ -489,6 +489,10 @@ impl Scene {
             if index == viewer.deck {
                 self.add_station_label(station.kind, place.pos, z);
             }
+        }
+        for number in 0..deck.panels.len() {
+            let id = PanelId { on: ship, deck: index, index: number };
+            self.add_panel(world, id, index == viewer.deck, layer);
         }
         for display in &deck.displays {
             // Only those on this deck have contents.

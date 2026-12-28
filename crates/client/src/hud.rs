@@ -11,6 +11,7 @@ use sim::{
 use crate::input::CTRL_CROUCHES;
 use crate::{
     bodies,
+    displays::{self, PanelId},
     game::{Crosshair, Game},
     held::Model,
     look::{Choice, Look, Style},
@@ -57,6 +58,8 @@ pub struct Settings {
     pub blind: Option<u8>,
     /// Get a new body in the next tick.
     pub respawn: bool,
+    /// The display on a wall that is shown over the game.
+    pub panel: Option<PanelId>,
     /// 0..100
     pub volume: f32,
     /// Start over in the next frame. Only when playing alone.
@@ -81,6 +84,7 @@ impl Default for Settings {
             wreck: None,
             blind: None,
             respawn: false,
+            panel: None,
             volume: 60.0,
             restart: false,
         }
@@ -156,6 +160,11 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     let prompt = being_printed(world, me)
         .or_else(|| prompt(world, me, using).map(String::from))
         .or_else(|| repair_prompt(game));
+    let prompt = prompt.or_else(|| {
+        let pointed = game.pointed().filter(|panel| settings.panel != Some(*panel))?;
+        displays::Hanging::new(world, pointed).map(|_| "[Right click] Look closer".into())
+    });
+    show_panel(&ctx, world, &mut settings.panel);
     if let Some(prompt) = prompt {
         label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {
             ui.label(RichText::new(prompt).size(20.0).strong());
@@ -270,6 +279,43 @@ fn settings_window(
             }
         },
     )
+}
+
+/// A copy of a display on a wall, large enough to read.
+fn show_panel(ctx: &egui::Context, world: &World, panel: &mut Option<PanelId>) {
+    /// Pixels for each metre of the display.
+    const SCALE: f32 = 220.0;
+    let Some((size, shapes)) = panel.and_then(|panel| displays::flat(world, panel)) else {
+        return;
+    };
+    let mut open = true;
+    let window = egui::Window::new("Display")
+        .id(Id::unique("panel"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_pos(egui::pos2(12.0, 190.0))
+        .show(ctx, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(size.x, size.y) * SCALE, Sense::click());
+            // One mesh, so that no gaps show between the pixels of letters.
+            let mut mesh = egui::Mesh::default();
+            for (corners, color) in shapes {
+                let [r, g, b] = (color.clamp(glam::Vec3::ZERO, glam::Vec3::ONE) * 255.0).to_array();
+                let first = mesh.vertices.len() as u32;
+                for corner in corners {
+                    let at = rect.center() + vec2(corner.x, -corner.y) * SCALE;
+                    mesh.colored_vertex(at, Color32::from_rgb(r as u8, g as u8, b as u8));
+                }
+                mesh.add_triangle(first, first + 1, first + 2);
+                mesh.add_triangle(first, first + 2, first + 3);
+            }
+            ui.painter().with_clip_rect(rect).add(mesh);
+            response.secondary_clicked()
+        });
+    if !open || window.is_some_and(|window| window.inner == Some(true)) {
+        *panel = None;
+    }
 }
 
 /// What the wrench does now.

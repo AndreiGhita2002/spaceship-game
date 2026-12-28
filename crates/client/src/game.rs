@@ -11,6 +11,7 @@ use sim::{
 
 use crate::{
     bodies::{self, Look, Motions},
+    displays::{Hanging, PanelId},
     effects::{self, Effects},
     held::Held,
     hud::{Settings, Unseen},
@@ -98,6 +99,8 @@ struct Aiming {
     crosshair: Option<Crosshair>,
     /// With a wrench in hand.
     repairing: Option<Target>,
+    /// The display that the mouse points at.
+    panel: Option<PanelId>,
 }
 
 /// Smoothed zoom, in metres from the centre to the top of the screen.
@@ -196,6 +199,8 @@ pub struct Game {
     recoil: Vec2,
     crosshair: Option<Crosshair>,
     repairing: Option<Target>,
+    /// The display on a wall that the mouse points at.
+    pointed: Option<PanelId>,
     rng: Rng,
     hurt: BTreeMap<Entity, f32>,
     motions: Motions,
@@ -244,6 +249,7 @@ impl Game {
             recoil: Vec2::ZERO,
             crosshair: None,
             repairing: None,
+            pointed: None,
             rng: Rng(3),
             hurt: BTreeMap::new(),
             motions: Motions::default(),
@@ -343,6 +349,15 @@ impl Game {
         let aiming = self.aim(self.interpolated(), input, screen);
         self.crosshair = aiming.crosshair;
         self.repairing = aiming.repairing;
+        self.pointed = aiming.panel;
+        if input.take_right_click()
+            && let Some(panel) = aiming.panel
+        {
+            // The same again closes it.
+            settings.panel = Some(panel).filter(|_| settings.panel != Some(panel));
+        }
+        // It is only a closer look, so it needs to be in sight.
+        settings.panel = settings.panel.filter(|panel| self.sees(self.world(), *panel));
         self.unsimulated += dt;
         while self.unsimulated >= DT {
             self.unsimulated -= DT;
@@ -927,7 +942,42 @@ impl Game {
         });
         let wrench = view.entities.crews[me].held() == Some(Item::Wrench);
         let repairing = wrench.then(|| view.repairable(me, aim.center.truncate())).flatten();
-        Aiming { facing, slope: input.slope, sight, crosshair, repairing }
+        let panel = sight.and_then(|sight| self.panel_along(&view, sight));
+        Aiming { facing, slope: input.slope, sight, crosshair, repairing, panel }
+    }
+
+    /// The display on a wall that a line from the camera hits, if the player sees it.
+    fn panel_along(&self, view: &World, sight: Sight) -> Option<PanelId> {
+        let place = view.entities.places[self.me()];
+        let level = view.deck_level(place.on, place.deck);
+        let solid =
+            level.raycast_solid(sight.from, sight.dir, f32::MAX, |kind| kind.shown_height());
+        let panels = &view.entities.structures[place.on].layout.decks[place.deck].panels;
+        let ids = (0..panels.len()).map(|index| PanelId { on: place.on, deck: place.deck, index });
+        let hits = ids.filter_map(|id| {
+            let distance = Hanging::new(view, id)?.raycast(sight.from, sight.dir)?;
+            // The wall is right behind it.
+            (distance < solid + 0.01 && self.sees(view, id)).then_some((distance, id))
+        });
+        hits.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id)| id)
+    }
+
+    /// Can the player see the front of a display on a wall?
+    fn sees(&self, view: &World, id: PanelId) -> bool {
+        let me = self.me();
+        let place = view.entities.places[me];
+        if (place.on, place.deck) != (id.on, id.deck) || !view.alive(me) {
+            return false;
+        }
+        let Some(hanging) = Hanging::new(view, id) else { return false };
+        let (way, distance) = (hanging.front() - place.pos).normalize_and_length();
+        let level = view.deck_level(place.on, place.deck);
+        way.dot(hanging.facing) < 0.0
+            && level.raycast(place.pos, way, distance, |kind| kind.blocks_sight()) >= distance
+    }
+
+    pub fn pointed(&self) -> Option<PanelId> {
+        self.pointed
     }
 
     /// Where on the screen this part of the closest other body is. Only for testing.
@@ -936,6 +986,20 @@ impl Game {
         let view = self.interpolated();
         let (me, base) = (self.me(), self.base(&view));
         let (entities, place) = (&view.entities, self.my_place());
+        let on_screen = |at: Vec3| {
+            let camera = self.camera(self.eye(&view, &base), screen);
+            let ndc = camera.view_proj.project_point3(at).truncate();
+            (ndc * vec2(1.0, -1.0) + 1.0) * 0.5 * screen
+        };
+        if part == "display" {
+            let panels = entities.structures[place.on].layout.decks[place.deck].panels.len();
+            let ids = (0..panels).map(|index| PanelId { on: place.on, deck: place.deck, index });
+            let all = ids.filter_map(|id| Hanging::new(&view, id)).map(|hanging| hanging.middle());
+            let away = |at: &Vec3| at.truncate().distance(place.pos);
+            let lift = Vec3::Z * entities.frames[place.on].pos.z;
+            let closest = all.min_by(|a, b| away(a).total_cmp(&away(b)));
+            return closest.map(|at| on_screen(at + lift));
+        }
         let bodies = (&entities.anatomies, &entities.parts, &entities.places).join();
         let found = bodies.filter_map(|(who, (plan, parts, there))| {
             let part = plan.part(part)?;
@@ -950,9 +1014,7 @@ impl Game {
             Some((at.truncate().distance(place.pos), at))
         });
         let (_, at) = found.min_by(|a, b| a.0.total_cmp(&b.0))?;
-        let camera = self.camera(self.eye(&view, &base), screen);
-        let ndc = camera.view_proj.project_point3(at).truncate();
-        Some((ndc * vec2(1.0, -1.0) + 1.0) * 0.5 * screen)
+        Some(on_screen(at))
     }
 
     /// Height of the floor below someone, relative to what it belongs to.

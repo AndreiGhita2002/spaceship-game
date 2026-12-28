@@ -72,10 +72,12 @@ A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
   W, A, S, D, E, R, C, 1-5, SPACE, CTRL
                           press a key. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
+  rclick                  right click, which opens the display on a wall below the mouse
   aim:90                  look this way from now on: 0 is starboard, 90 is the bow
   slope:-0.5              aim this steeply, in metres up for each metre across
   mouse:0.5,0.3           point the mouse here on the screen instead: 0,0 is the top left corner
   mouse:head              keep it on this part of whoever is closest
+  mouse:display           keep it on the closest display on a wall
   part:left-leg           take off this part of the body, or put it back
   respawn                 get a new body
   wreck:100               hit the closest wall or machine this hard
@@ -90,6 +92,7 @@ Example: spaceship --deck 1 --run 'aim:90 2 click wait:0.05' --screenshot out.pn
 enum Step {
     Keys(Vec<KeyCode>, f32),
     Click(f32),
+    RightClick,
     Aim(f32),
     Slope(f32),
     Mouse(Vec2),
@@ -419,6 +422,7 @@ fn parse_step(step: &str) -> Result<Step, String> {
     let required = || value.ok_or(format!("'{name}' needs a value, like {name}:1"));
     Ok(match name {
         "click" => Step::Click(value.unwrap_or(0.0)),
+        "rclick" => Step::RightClick,
         "aim" => Step::Aim(required()?),
         "slope" => Step::Slope(required()?),
         "zoom" => Step::Zoom(required()?),
@@ -523,6 +527,10 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
                 input.mouse_left(true);
                 advance(&mut input, &mut settings, *seconds)?;
                 input.mouse_left(false);
+            }
+            Step::RightClick => {
+                input.mouse_right();
+                advance(&mut input, &mut settings, 0.0)?;
             }
             Step::Keys(keys, seconds) => {
                 keys.iter().for_each(|k| input.key(*k, true));

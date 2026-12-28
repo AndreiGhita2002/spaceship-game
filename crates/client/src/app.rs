@@ -156,6 +156,11 @@ impl ApplicationHandler<Gpu> for App {
                     self.input.mouse_left(down);
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } if !for_hud => self.input.mouse_right(),
             WindowEvent::MouseWheel { delta, .. } if !for_hud => {
                 self.input.scroll += match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,

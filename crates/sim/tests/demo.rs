@@ -2106,3 +2106,19 @@ fn air_gets_out_through_holes_in_space_and_people_get_slower() {
     run(&mut world, 5000, PlayerInput::default());
     assert_eq!((air(&world), world.speed(me)), (1.0, speed));
 }
+
+#[test]
+fn panels_hang_on_walls_and_face_a_room() {
+    let layout = Layout::demo();
+    let panels = layout.decks.iter().flat_map(|deck| deck.panels.iter().map(move |p| (deck, p)));
+    let mut count = 0;
+    for (deck, panel) in panels {
+        count += 1;
+        let (middle, facing) = panel.spot(deck);
+        assert_eq!(deck.segments[panel.segment].kind, BlockKind::Wall);
+        let surface = middle + facing * (WALL_THICKNESS * 0.5 + 0.01);
+        assert!(layout.covers(surface));
+        assert!(deck.raycast(surface, facing, 9.0, |_| true) > 1.0, "nobody could look at it");
+    }
+    assert!(count > 0);
+}

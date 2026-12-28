@@ -3,10 +3,10 @@
 
 use std::f32::consts::TAU;
 
-use glam::{Vec2, Vec3, vec2, vec3};
+use glam::{Mat3, Quat, Vec2, Vec3, vec2, vec3};
 use sim::{
-    Blip, BlockKind, Condition, Display, DisplayKind, Entity, FlightMode, Join, RadarMode,
-    StationKind, World,
+    Blip, BlockKind, Condition, Display, DisplayKind, Entity, FlightMode, Join, Layout, RadarMode,
+    Rect, StationKind, WALL_THICKNESS, World,
 };
 
 use crate::game::clock;
@@ -109,16 +109,20 @@ impl Scene {
         display: &Display,
         floor_z: f32,
     ) {
-        let first = self.screens.len();
-        let mut canvas = Canvas { out: &mut self.screens, z: floor_z + SURFACE };
-        match display.kind {
-            DisplayKind::Telemetry => telemetry(&mut canvas, world, ship, display),
-            DisplayKind::ShipMap => ship_map(&mut canvas, world, ship, display),
-            DisplayKind::EnvironmentMap => environment_map(&mut canvas, world, ship, display),
-            DisplayKind::Air => air(&mut canvas, world, ship, display),
+        self.screens.extend(contents(world, ship, display, floor_z + SURFACE));
+    }
+
+    /// `active` ones have contents.
+    pub fn add_panel(&mut self, world: &World, id: PanelId, active: bool, layer: Layer) {
+        let Some(hanging) = Hanging::new(world, id) else { return };
+        let display = hanging.display();
+        let layer = if active { Layer::Screen } else { layer };
+        let back = Instance { layer: layer as u8 as f32, ..background(&display, 0.0) };
+        self.solid_cubes.push(hanging.hang(back));
+        if active && hanging.works {
+            let shown = contents(world, id.on, &display, SURFACE);
+            self.screens.extend(shown.into_iter().map(|part| hanging.hang(part)));
         }
-        // They can be drawn without a depth buffer.
-        self.screens[first..].sort_by(|a, b| a.pos.z.total_cmp(&b.pos.z));
     }
 
     /// Names the station on the floor, on the side away from the bow.
@@ -137,6 +141,124 @@ impl Scene {
         let below = if kind == StationKind::Healer { -0.72 } else { -0.42 };
         canvas.text(text, pos + vec2(-width * 0.5, below), AMBER);
     }
+}
+
+/// What a display shows, lying flat with its surface at `z`. Lowest first, as this can be drawn without
+/// a depth buffer.
+fn contents(world: &World, ship: Entity, display: &Display, z: f32) -> Vec<Instance> {
+    let mut out = Vec::new();
+    let mut canvas = Canvas { out: &mut out, z };
+    match display.kind {
+        DisplayKind::Telemetry => telemetry(&mut canvas, world, ship, display),
+        DisplayKind::ShipMap => ship_map(&mut canvas, world, ship, display),
+        DisplayKind::EnvironmentMap => environment_map(&mut canvas, world, ship, display),
+        DisplayKind::Air => air(&mut canvas, world, ship, display),
+    }
+    out.sort_by(|a, b| a.pos.z.total_cmp(&b.pos.z));
+    out
+}
+
+/// One of the `Deck::panels` of a ship.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelId {
+    pub on: Entity,
+    pub deck: usize,
+    pub index: usize,
+}
+
+/// Where a `Panel` is, relative to its ship. Its contents are made as if it was lying on the floor, and
+/// then they are shrunk and turned.
+pub struct Hanging {
+    kind: DisplayKind,
+    /// On the surface of the wall.
+    at: Vec3,
+    pub facing: Vec2,
+    /// It is dark if the wall is damaged.
+    works: bool,
+}
+
+/// Of the contents of a panel, in metres, before they are shrunk.
+const PANEL: Vec2 = vec2(1.6, 0.8);
+const PANEL_SCALE: f32 = 0.75;
+/// Of its middle above the floor. Walls are cut off not far above it.
+const PANEL_HEIGHT: f32 = 0.85;
+
+impl Hanging {
+    /// `None` if it doesn't exist, or not anymore.
+    pub fn new(world: &World, id: PanelId) -> Option<Self> {
+        let layout = &world.entities.structures.get(id.on)?.layout;
+        let deck = layout.decks.get(id.deck)?;
+        let panel = deck.panels.get(id.index)?;
+        let number = layout.first_segment(id.deck) + panel.segment;
+        let condition = world.entities.walls.get(id.on)?.condition(layout, number);
+        let (middle, facing) = panel.spot(deck);
+        let at = middle + facing * WALL_THICKNESS * 0.5;
+        (condition != Condition::Destroyed).then_some(Self {
+            kind: panel.kind,
+            at: at.extend(Layout::deck_z(id.deck) + PANEL_HEIGHT),
+            facing,
+            works: condition == Condition::Whole,
+        })
+    }
+
+    fn display(&self) -> Display {
+        Display { kind: self.kind, rect: Rect::new(PANEL * -0.5, PANEL * 0.5) }
+    }
+
+    /// From lying flat to hanging: right stays right for whoever looks at it, and what was up faces them.
+    fn turn(&self) -> Quat {
+        let right = self.facing.perp().extend(0.0);
+        Quat::from_mat3(&Mat3::from_cols(right, Vec3::Z, self.facing.extend(0.0)))
+    }
+
+    fn hang(&self, part: Instance) -> Instance {
+        let (scale, turn) = (vec3(PANEL_SCALE, PANEL_SCALE, 1.0), self.turn());
+        let rotation = (turn * Quat::from_array(part.rotation)).to_array();
+        Instance {
+            pos: self.at + turn * (part.pos * scale),
+            size: part.size * scale,
+            rotation,
+            ..part
+        }
+    }
+
+    pub fn middle(&self) -> Vec3 {
+        self.at + self.facing.extend(0.0) * SURFACE
+    }
+
+    /// A place on the floor right in front of it.
+    pub fn front(&self) -> Vec2 {
+        self.at.truncate() + self.facing * 0.1
+    }
+
+    /// Distance along a line to its front.
+    pub fn raycast(&self, from: Vec3, dir: Vec3) -> Option<f32> {
+        let back = self.turn().inverse();
+        let (from, dir) = (back * (from - self.middle()), back * dir);
+        let distance = -from.z / dir.z;
+        let at = (from + dir * distance).truncate().abs();
+        let hit = dir.z < 0.0 && distance > 0.0 && at.cmple(PANEL * 0.5 * PANEL_SCALE).all();
+        hit.then_some(distance)
+    }
+}
+
+/// A panel for the HUD: its size, and the corners and colours of everything on it, lowest first, with
+/// the middle at zero and y up. In metres, before it is shrunk.
+pub fn flat(world: &World, id: PanelId) -> Option<(Vec2, Vec<([Vec2; 4], Vec3)>)> {
+    let hanging = Hanging::new(world, id)?;
+    let display = hanging.display();
+    let mut parts = vec![background(&display, 0.0)];
+    if hanging.works {
+        parts.extend(contents(world, id.on, &display, SURFACE));
+    }
+    let corners = |part: Instance| {
+        let half = part.size.truncate() * 0.5;
+        let corners = [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0)];
+        let turn = Quat::from_array(part.rotation);
+        let at = |corner: Vec2| (part.pos + turn * (corner * half).extend(0.0)).truncate();
+        (corners.map(at), part.color)
+    };
+    Some((PANEL, parts.into_iter().map(corners).collect()))
 }
 
 pub fn background(display: &Display, floor_z: f32) -> Instance {
@@ -348,5 +470,46 @@ fn glyph(c: char) -> u16 {
         '/' => 0o11244,
         '-' => 0o00700,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sim::World;
+
+    use super::*;
+
+    fn panel(world: &World) -> PanelId {
+        PanelId { on: world.entities.ships.entities().next().unwrap(), deck: 0, index: 0 }
+    }
+
+    #[test]
+    fn panels_are_hit_from_the_front_and_break_with_their_wall() {
+        let mut world = World::demo(7);
+        let id = panel(&world);
+        let hanging = Hanging::new(&world, id).unwrap();
+        let out = hanging.facing.extend(0.8);
+        let from = hanging.middle() + out * 5.0;
+        let distance = hanging.raycast(from, -out.normalize()).unwrap();
+        assert!((distance - out.length() * 5.0).abs() < 1e-3);
+        assert_eq!(hanging.raycast(from, out.normalize()), None);
+        let behind = hanging.middle() - out * 5.0;
+        assert_eq!(hanging.raycast(behind, out.normalize()), None);
+
+        let whole = flat(&world, id).unwrap().1.len();
+        let layout = world.entities.structures[id.on].layout.clone();
+        let number = layout.first_segment(id.deck) + layout.decks[0].panels[0].segment;
+        world.entities.walls[id.on].0[number] = 50;
+        assert!(flat(&world, id).unwrap().1.len() < whole, "it goes dark");
+        world.entities.walls[id.on].0[number] = 0;
+        assert!(flat(&world, id).is_none());
+    }
+
+    #[test]
+    fn everything_on_panels_fits() {
+        let world = World::demo(7);
+        let (size, shapes) = flat(&world, panel(&world)).unwrap();
+        let corners = shapes.iter().flat_map(|(corners, _)| corners);
+        assert!(corners.clone().all(|at| at.abs().cmple(size * 0.5 + 1e-4).all()));
     }
 }
