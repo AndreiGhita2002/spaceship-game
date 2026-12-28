@@ -233,14 +233,21 @@ fn shots_bring_everyone_who_hears_them() {
 
 #[test]
 fn enemies_do_not_shoot_through_their_friends() {
-    let mut arena = Arena::new(vec2(9.0, 0.0), &[]);
-    let guards = [0.0, 1.5, 3.0].map(|x| arena.guard(vec2(x, 0.0), Item::Rifle));
-    let events = arena.run(5.0, still());
-    for event in events {
-        if let Event::Hit { hit: Some((who, _)), .. } = event {
-            assert!(!guards.contains(&who));
+    let (mut hits, mut mistakes) = (0, 0);
+    for seed in 0..60 {
+        let mut arena = Arena::new(vec2(9.0, 0.0), &[]);
+        (arena.world.seed, arena.world.tick) = (seed, seed * 37);
+        let guns = [Item::Pistol, Item::Rifle, Item::Shotgun];
+        let guards = [0, 1, 2]
+            .map(|i| arena.guard(vec2(i as f32 * 1.5, 0.0), guns[(i + seed as usize) % 3]));
+        for event in arena.run(5.0, still()) {
+            if let Event::Hit { hit: Some((who, _)), .. } = event {
+                hits += 1;
+                mistakes += u32::from(guards.contains(&who));
+            }
         }
     }
+    assert!(hits > 200 && mistakes == 0, "{mistakes} of {hits}");
 }
 
 #[test]

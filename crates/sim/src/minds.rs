@@ -30,6 +30,9 @@ const TURNING: [f32; 3] = [1.6, 4.0, 5.5];
 const UNSURE: [f32; 2] = [0.03, 0.12];
 /// They shoot when they face the target up to this angle.
 const ON_TARGET: f32 = 0.14;
+/// They don't shoot when a friend is this close to the line of fire, in metres, and how much more for each
+/// metre of distance.
+const CLEARANCE: [f32; 2] = [0.55, 0.06];
 /// Seconds that they hold the trigger of automatic guns, and wait after that.
 const BURST: [f32; 2] = [0.35, 0.95];
 /// Seconds that they wait between shots with other guns, besides what the gun needs.
@@ -558,7 +561,7 @@ impl World {
         input.slope = to.z / distance;
 
         let Some((gun, _)) = self.held_gun(person) else { return };
-        let ahead = Vec2::from_angle(input.aim).extend(input.slope).normalize();
+        let ahead = Vec2::from_angle(input.aim);
         let friend =
             |other: Entity| other != person && self.entities.minds.has(other) && self.alive(other);
         let ready = seen && mind.notice >= 1.0 && wrap(input.aim - wanted).abs() < ON_TARGET;
@@ -569,11 +572,18 @@ impl World {
             true => beat % ticks(BURST[0] + BURST[1]) < ticks(BURST[0]),
             false => beat % ticks(SINGLE + gun.pause) < 4,
         };
+        // With room for bullets that stray, and for friends who step aside.
+        let in_the_way = |other: Entity| {
+            let place = self.entities.places[other];
+            let off = self.beside(person, place) - here.pos;
+            let (along, side) = (off.dot(ahead), off.perp_dot(ahead).abs());
+            self.same_level(here, place)
+                && (-CLEARANCE[0]..distance + 1.0).contains(&along)
+                && side < CLEARANCE[0] + CLEARANCE[1] * along.max(0.0)
+        };
         let blocked = ready
             && pull
-            && self
-                .raycast_bodies(here.on, hold, ahead, 0.0, friend)
-                .is_some_and(|(at, ..)| at < distance + 1.0);
+            && self.entities.minds.entities().any(|other| friend(other) && in_the_way(other));
         input.fire = ready && pull && !blocked;
 
         let [near, far] = gun.comfort;

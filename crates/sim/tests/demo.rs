@@ -71,12 +71,19 @@ impl OneShip for World {
     }
 }
 
-/// Without debris or a platform beside the ship, so nothing happens by chance.
+/// Without debris or a platform beside the ship, so nothing happens by chance. Someone walks around on
+/// the upper deck, and a spider too.
 fn world() -> (World, Entity) {
     let mut world = World::demo(7);
     world.entities.debris = Store::default();
     let platform = world.surfaces().next().unwrap();
     world.remove(platform);
+    let ship = world.ship_id();
+    let patrol = |ends: [Vec2; 2]| ends.map(|pos| NavPoint { deck: 0, pos });
+    let ends = patrol([vec2(2.6, -3.0), vec2(2.6, 3.6)]);
+    world.add_npc(creatures::human(), ship, ends, 0.375);
+    let ends = patrol([vec2(-4.6, -8.8), vec2(4.4, -5.2)]);
+    world.add_npc(creatures::spider(), ship, ends, 0.6);
     let me = world.add_player(P1);
     (world, me)
 }
@@ -429,7 +436,7 @@ fn the_abyss_kills_and_the_dead_can_start_again() {
         let me = world.player(P1).unwrap();
         assert!(world.in_control(me));
         assert_eq!(world.entities.places[me].on, world.spawn.on);
-        assert_eq!(world.entities.bodies.iter().count(), 3, "the old body is gone");
+        assert_eq!(world.entities.bodies.iter().count(), 1, "the old body is gone");
     }
 }
 

@@ -70,10 +70,6 @@ impl World {
             entities,
         };
         world.add_scenery();
-        let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)].map(|pos| NavPoint { deck: 0, pos });
-        world.add_npc(creatures::human(), ship, patrol, 0.375);
-        let patrol = [vec2(-4.6, -8.8), vec2(4.4, -5.2)].map(|pos| NavPoint { deck: 0, pos });
-        world.add_npc(creatures::spider(), ship, patrol, 0.6);
         world
     }
 
