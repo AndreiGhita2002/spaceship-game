@@ -9,7 +9,7 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockKind, COVER_HEIGHT, DT, Level, NavPoint, Place, Rng, TICK_RATE, World,
+    BlockKind, COVER_HEIGHT, DT, Level, NavPoint, NoiseKind, Place, Rng, TICK_RATE, World,
     input::{Event, PlayerInput},
     systems,
 };
@@ -37,21 +37,8 @@ const SINGLE: f32 = 0.6;
 /// Seconds until they may change which way they step aside.
 const STRAFE_TIME: f32 = 1.1;
 
-// What they hear.
+// What they hear. How far noises reach is in `noises.rs`.
 
-/// How far steps at full speed are heard, in metres, and how much of that is left when crouching.
-/// Slower steps are quieter, which comes on top.
-const STEP: f32 = 9.0;
-const CROUCHED: f32 = 0.25;
-/// Landing after a jump or a fall, and things that aren't guns.
-const LANDING: f32 = 10.0;
-const HIT: f32 = 8.0;
-const HANDLING: f32 = 4.0;
-const WRENCH: f32 = 12.0;
-const BREAKING: f32 = 22.0;
-/// What is left of a noise behind a wall, and on another floor.
-const THROUGH_WALLS: f32 = 0.6;
-const THROUGH_FLOORS: f32 = 0.4;
 /// How far off they are about where a noise came from, for each metre of distance.
 const VAGUE: f32 = 0.15;
 
@@ -177,62 +164,38 @@ fn hides(kind: BlockKind, low: bool) -> bool {
     kind.blocks_sight() || low && kind == BlockKind::Cover
 }
 
-struct Noise {
-    by: Entity,
-    at: Place,
-    /// How far it is heard, in metres.
-    reach: f32,
-}
-
-/// Everyone with a mind hears what happened in this tick. `landed` are those who came down from a jump.
-pub(crate) fn listen(world: &mut World, events: &[Event], landed: &[Entity]) {
+/// Everyone with a mind hears what happened in this tick.
+pub(crate) fn listen(world: &mut World, events: &[Event]) {
     if world.entities.minds.entities().next().is_none() {
         return;
     }
     let tick = world.tick;
-    let mut noises = Vec::new();
-    let mut shot = Vec::new();
     let is_player = |who: Entity| world.entities.crews.get(who).is_some_and(|c| c.player.is_some());
-    let place_of = |who: Entity| world.entities.places.get(who).copied();
-    for (person, _) in world.entities.crews.iter().filter(|(_, crew)| crew.player.is_some()) {
-        let Some(at) = place_of(person) else { continue };
-        let step = world.step_noise(person, tick);
-        let landing = landed.contains(&person).then_some(LANDING);
-        noises.extend(step.into_iter().chain(landing).map(|reach| Noise { by: person, at, reach }));
-    }
-    for event in events {
-        let noise = match *event {
-            Event::Shot { shooter, gun, on, deck, from, .. } => {
-                let reach = gun.gun().map_or(0.0, |gun| gun.heard);
+    // Who made them, where, and how far they reach.
+    let all = events.iter().filter_map(|event| world.noise_of(event)).chain(world.steps(tick));
+    let noises: Vec<(Entity, Place, f32)> = all
+        .filter_map(|noise| {
+            let by = noise.by?;
+            let at = match world.entities.minds.get(by) {
                 // Friends know what it means.
-                let at = match world.entities.minds.get(shooter) {
-                    Some(mind) => mind.suspect,
-                    None => Some(Place { on, deck, pos: from.truncate() }),
-                };
-                at.map(|at| Noise { by: shooter, at, reach })
-            }
-            Event::Hit { shooter, on, deck, from, to, hit, .. } if is_player(shooter) => {
-                if let Some((who, _)) = hit {
-                    shot.push((who, Place { on, deck, pos: from.truncate() }));
-                }
-                let at = Place { on, deck, pos: to.truncate() };
-                Some(Noise { by: shooter, at, reach: HIT })
-            }
-            Event::Gun { person, .. } if is_player(person) => {
-                place_of(person).map(|at| Noise { by: person, at, reach: HANDLING })
-            }
-            Event::Repair { person, on, deck, at, .. } => {
-                let at = Place { on, deck, pos: at.truncate() };
-                Some(Noise { by: person, at, reach: WRENCH })
-            }
-            Event::Broke { on, deck, at, by: Some(by) } if is_player(by) => {
-                let at = Place { on, deck, pos: at.truncate() };
-                Some(Noise { by, at, reach: BREAKING })
+                Some(mind) if matches!(noise.kind, NoiseKind::Shot(_)) => mind.suspect?,
+                _ if is_player(by) => noise.at,
+                _ => return None,
+            };
+            Some((by, at, noise.reach))
+        })
+        .collect();
+    let shot: Vec<(Entity, Place)> = events
+        .iter()
+        .filter_map(|event| match *event {
+            Event::Hit { shooter, on, deck, from, hit: Some((who, _)), .. }
+                if is_player(shooter) =>
+            {
+                Some((who, Place { on, deck, pos: from.truncate() }))
             }
             _ => None,
-        };
-        noises.extend(noise);
-    }
+        })
+        .collect();
     if noises.is_empty() && shot.is_empty() {
         return;
     }
@@ -245,13 +208,13 @@ pub(crate) fn listen(world: &mut World, events: &[Event], landed: &[Entity]) {
         // That hurt, and it is clear where it came from.
         let hurt = shot.iter().find(|(who, _)| *who == person).map(|(_, from)| *from);
         let mut level = None;
-        let heard = noises.iter().filter(|noise| noise.by != person).filter_map(|noise| {
-            let left = world.hears(person, noise.at, noise.reach, &mut level)?;
-            Some((left, noise))
+        let heard = noises.iter().filter(|(by, ..)| *by != person).filter_map(|(_, at, reach)| {
+            let left = world.hears(person, *at, *reach, &mut level)?;
+            Some((left, *at))
         });
         let news = hurt.or_else(|| {
-            let (_, noise) = heard.max_by(|a, b| a.0.total_cmp(&b.0))?;
-            Some(world.somewhere_near(person, noise.at))
+            let (_, at) = heard.max_by(|a, b| a.0.total_cmp(&b.0))?;
+            Some(world.somewhere_near(person, at))
         });
         let Some(place) = news else { continue };
         let mind = &mut world.entities.minds[person];
@@ -269,73 +232,6 @@ pub(crate) fn listen(world: &mut World, events: &[Event], landed: &[Entity]) {
 }
 
 impl World {
-    /// How far a step is heard that someone finished in this tick, in metres.
-    pub fn step_noise(&self, person: Entity, tick: u64) -> Option<f32> {
-        let feet = self.entities.feet.get(person)?;
-        let landed =
-            |foot: &crate::Foot| foot.ticks > 0 && foot.since + u64::from(foot.ticks) == tick;
-        feet.0.iter().flatten().any(landed).then_some(())?;
-        let speed = self.entities.bodies[person].vel.length();
-        Some(self.loudness(person, speed)).filter(|reach| *reach > 0.3)
-    }
-
-    /// How far the steps of someone are heard at this speed, in metres.
-    fn loudness(&self, person: Entity, speed: f32) -> f32 {
-        let top = self.entities.anatomies[person].speed;
-        let quiet = if self.entities.bodies[person].crouching { CROUCHED } else { 1.0 };
-        STEP * speed / top * quiet
-    }
-
-    /// How far steps are heard at most, in metres.
-    pub fn running_noise(&self) -> f32 {
-        STEP
-    }
-
-    /// How far the steps of someone are heard if they walk now, the way they are.
-    pub fn walking_noise(&self, person: Entity) -> f32 {
-        self.loudness(person, self.speed(person))
-    }
-
-    /// Does someone hear a noise that reaches this far? Returns how many metres are left of it.
-    pub fn hears(
-        &self,
-        person: Entity,
-        at: Place,
-        reach: f32,
-        level: &mut Option<Level>,
-    ) -> Option<f32> {
-        let here = self.entities.places[person];
-        let reach = reach * self.entities.anatomies[person].senses.hearing;
-        self.entities.structures.get(at.on)?;
-        let distance = self.position(here).distance(self.position(at));
-        if distance > reach {
-            return None;
-        }
-        let muffled = if !self.same_level(here, at) {
-            THROUGH_FLOORS
-        } else if !self.clear(person, at, false, level) {
-            THROUGH_WALLS
-        } else {
-            1.0
-        };
-        Some(reach * muffled - distance).filter(|left| *left >= 0.0)
-    }
-
-    /// How far away in each of `rays` directions, starting at 0, someone hears a noise that reaches
-    /// this far. Relative to what they are on.
-    pub fn hearing_area(&self, person: Entity, reach: f32, rays: usize) -> Vec<f32> {
-        let here = self.entities.places[person];
-        let reach = reach * self.entities.anatomies[person].senses.hearing;
-        let level = self.level(here, &self.entities.frames[here.on]);
-        (0..rays)
-            .map(|i| {
-                let dir = Vec2::from_angle(i as f32 / rays as f32 * TAU);
-                let clear = level.raycast(here.pos, dir, reach, BlockKind::blocks_sight);
-                clear.max(reach * THROUGH_WALLS)
-            })
-            .collect()
-    }
-
     /// How far someone sees in `rays` directions, from one side of their cone to the other. That is
     /// less for things that are `low`.
     pub fn sight_area(&self, person: Entity, low: bool, rays: usize) -> Vec<(Vec2, f32)> {
@@ -371,7 +267,13 @@ impl World {
 
     /// Is there nothing between someone and a place on the same level that blocks sight? `low` things
     /// are also hidden by low walls.
-    fn clear(&self, person: Entity, place: Place, low: bool, level: &mut Option<Level>) -> bool {
+    pub(crate) fn clear(
+        &self,
+        person: Entity,
+        place: Place,
+        low: bool,
+        level: &mut Option<Level>,
+    ) -> bool {
         let here = self.entities.places[person];
         let level = level.get_or_insert_with(|| self.level(here, &self.entities.frames[here.on]));
         let (dir, distance) = (self.beside(person, place) - here.pos).normalize_and_length();

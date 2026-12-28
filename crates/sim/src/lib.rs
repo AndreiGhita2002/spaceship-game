@@ -15,6 +15,7 @@ mod maze;
 pub mod megastructure;
 mod minds;
 mod nav;
+mod noises;
 mod pose;
 mod radar;
 mod rng;
@@ -43,6 +44,7 @@ pub use layout::{
 pub use megastructure::{Biome, Column};
 pub use minds::{Mind, Mood, Senses};
 pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};
+pub use noises::{Noise, NoiseKind};
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;

@@ -42,8 +42,8 @@ pub enum Layer {
     Sample = 10,
     /// Like `Outside`, but for walking on: lit by lamp posts, and seen like the ship from up close.
     Platform = 11,
-    /// Only drawn where the player can't see: what they hear from there. Flat and round, whatever
-    /// the shape of the instance, and `wear` makes it a ring. See `heard_shape`.
+    /// Only drawn where the player can't see: what they hear from there. See `heard.rs`. `torn` is the
+    /// shape, see `heard_shape`, and with `wear` it is drawn everywhere.
     Heard = 12,
     /// Like `Ship`, but `Scene::screens` can be put on it later, see `post.wgsl`.
     Screen = 13,
@@ -903,16 +903,6 @@ impl Scene {
         line(middle, rim[0], 0.06, color);
         line(middle, rim[rim.len() - 1], 0.06, color);
 
-        const RAYS: usize = 72;
-        let hears: Vec<Vec3> = (world.hearing_area(enemy, noise, RAYS).iter().enumerate())
-            .map(|(i, far)| {
-                middle + (Vec2::from_angle(i as f32 / RAYS as f32 * TAU) * *far).extend(0.02)
-            })
-            .collect();
-        for (i, end) in hears.iter().enumerate() {
-            line(*end, hears[(i + 1) % RAYS], 0.05, vec3(0.2, 0.6, 1.0));
-        }
-
         // Where they think the player is.
         if let Some(there) = mind.suspect.filter(|there| there.on == place.on) {
             let at = floor(there.pos, there.on);
@@ -922,6 +912,26 @@ impl Scene {
                 opacity: 0.6,
                 ..instance(at, size, FRAC_PI_4, vec3(0.9, 0.3, 0.9), Layer::Overlay)
             });
+        }
+        self.add_hearing(world, enemy, noise, vec3(0.2, 0.6, 1.0));
+    }
+
+    /// From where someone hears a noise that reaches this far. In the space of what they are on.
+    pub fn add_hearing(&mut self, world: &World, person: Entity, noise: f32, color: Vec3) {
+        const RAYS: usize = 72;
+        let place = world.entities.places[person];
+        let floor = world.entities.structures[place.on].nav.height(place.point());
+        let middle = place.pos.extend(floor + 0.1);
+        let rim: Vec<Vec3> = (world.hearing_area(person, noise, RAYS).iter().enumerate())
+            .map(|(i, far)| {
+                middle + (Vec2::from_angle(i as f32 / RAYS as f32 * TAU) * *far).extend(0.0)
+            })
+            .collect();
+        for (i, end) in rim.iter().enumerate() {
+            let next = rim[(i + 1) % RAYS];
+            let size = vec3(end.distance(next), 0.05, 0.01);
+            let turn = Quat::from_rotation_arc(Vec3::X, (next - end).normalize_or(Vec3::X));
+            self.cubes.push(tumbling(end.midpoint(next), size, turn, color, Layer::Overlay));
         }
     }
 

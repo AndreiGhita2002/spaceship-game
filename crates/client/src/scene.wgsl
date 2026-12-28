@@ -78,6 +78,11 @@ fn vs_scene(
     out.on_wall = vec4<f32>(pos.xz, 1.0, 1.0) * size_opacity.xzxz;
     if out.layer == HEARD {
         out.attached = pos * 2.0;
+        if material.y < 0.5 {
+            // Closer to the camera, so that walls don't cover it: it is heard through them.
+            let nearer = out.world + normalize(globals.camera.xyz - out.world) * 2.5;
+            out.clip = globals.view_proj * vec4<f32>(nearer, 1.0);
+        }
     }
     if out.layer == SAMPLE {
         // Turns together with its material.
@@ -464,14 +469,61 @@ fn vs_background(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f
     return fullscreen(index);
 }
 
-// How strong a sound is drawn, by how far from the middle it is: 1 is the edge. It is a soft spot, or
-// if `hollow` is above 0, a wave that is sharp outside and fades inwards up to there.
-fn heard_shape(out: f32, hollow: f32) -> f32 {
-    if hollow > 0.0 {
-        let wave = clamp((out - hollow) / (0.95 - hollow), 0.0, 1.0);
-        return wave * wave * smoothstep(1.0, 0.95, out);
+// How strong a sound is drawn. `at` is -1..1, and it moves towards +X. `shape` is how sharp it is (0 is buba,
+// 1 is kiki), how far it spreads to each side in radians, a random number, and its age, 0..1.
+fn heard_shape(at: vec2<f32>, shape: vec4<f32>) -> f32 {
+    let out = length(at);
+    if out > 1.0 {
+        return 0.0;
     }
-    return smoothstep(1.0, 0.1, out);
+    let angle = atan2(at.y, at.x);
+    return mix(buba(out, angle, shape), kiki(out, angle, shape), shape.x);
+}
+
+// Spikes with hard edges, which jump out and jitter.
+fn kiki(out: f32, angle: f32, shape: vec4<f32>) -> f32 {
+    let spread = shape.y;
+    let around = spread > 3.1;
+    let age = shape.w;
+    if abs(angle) > spread {
+        return 0.0;
+    }
+    let count = select(4.0, 13.0, around);
+    let turn = (angle / spread * 0.5 + 0.5) * count;
+    let spike = floor(turn);
+    // New ones a few times, instead of moving smoothly.
+    let random = hash(vec2<f32>(spike + 3.0, floor(shape.z) + floor(age * 4.0) * 17.0));
+    var long = 0.45 + 0.55 * random;
+    if around && spike % 2.0 > 0.5 {
+        long *= 0.6;
+    }
+    let tooth = 1.0 - abs(fract(turn) * 2.0 - 1.0);
+    let grown = 1.0 - pow(1.0 - min(age * 1.6, 1.0), 4.0);
+    let edge = grown * long * mix(select(0.0, 0.42, around), 1.0, tooth);
+    // They leave the middle.
+    let start = select(0.1, 0.25, around);
+    let hollow = edge * (start + (1.0 - start) * age * age) * select(1.0, 0.6 + 0.4 * tooth, around);
+    return select(0.0, 1.0 - 0.6 * age * age, out < edge && out > hollow);
+}
+
+// Round, wobbling waves with soft edges, which swell and fade.
+fn buba(out: f32, angle: f32, shape: vec4<f32>) -> f32 {
+    let age = shape.w;
+    let around = shape.y > 3.1;
+    let grown = sin(min(age * 1.15, 1.0) * 1.5708);
+    let wobble = 1.0 + 0.06 * sin(angle * 3.0 + shape.z + age * 5.0) + 0.04 * sin(angle * 2.0 - shape.z * 1.7 - age * 4.0);
+    let r = out * wobble / 0.88;
+    let width = 0.2 + 0.04 * age;
+    var side = 1.0;
+    if !around {
+        // Round ends: thinner towards them.
+        let end = clamp(abs(angle) / shape.y, 0.0, 1.0);
+        side = sqrt(1.0 - end * end);
+    }
+    let first = smoothstep(width * side + 0.001, width * side * 0.35, abs(r - (grown - width)));
+    let second = smoothstep(width * side * 0.8 + 0.001, 0.0, abs(r - (grown - width) * 0.45)) * 0.6;
+    let blob = smoothstep(0.34, 0.0, r) * (1.0 - age);
+    return max(max(first, second) * step(0.001, side), blob) * (1.0 - age * age);
 }
 
 struct Pixel {
@@ -514,7 +566,10 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
 
 @fragment
 fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
-    let edge = tear(in.torn, in.on_wall);
+    var edge = 1.0;
+    if in.layer != HEARD {
+        edge = tear(in.torn, in.on_wall);
+    }
     if edge < 0.0 || is_replaced(in.world, in.layer) {
         discard;
     }
@@ -601,7 +656,10 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
             discard;
         }
     } else if in.layer == HEARD {
-        alpha = in.color.a * heard_shape(length(in.attached.xy), in.material.y) * (1.0 - thing_visibility(in.world));
+        alpha = in.color.a * heard_shape(in.attached.xy, in.torn);
+        if in.material.y < 0.5 {
+            alpha *= 1.0 - thing_visibility(in.world);
+        }
         visible = alpha;
         if alpha < 0.02 {
             discard;

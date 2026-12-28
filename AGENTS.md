@@ -191,16 +191,26 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `enemies_guess_where_someone_went_from_what_they_saw` checks that. `Senses` belong to the `BodyPlan`.
 - Seeing: in a cone, with nothing in between, and it takes a moment to notice someone (`Mind::notice`). `BlockKind::Cover` is a low wall:
   it hides whoever is low (`World::is_low`: crouching, crawling, or small), and those who stand shoot over it.
-- Hearing: `minds::listen` turns `Event`s and steps into noises, which reach less far through walls and floors. Nothing is stored. New events
-  that make a noise belong there. Steps are quieter when slower, and almost silent when crouching. Enemies go to where the noise was,
+- Hearing: `minds::listen` tells them about every `Noise` (see Noises). Enemies go to where the noise was,
   so bullets that hit a wall distract them, and shots of other enemies tell them where the player is.
 - Out of sight, they imagine that someone goes on the same way and around corners (`World::imagine`), go there, and then look at
   places nearby that they can't see (`hideout`), before they calm down.
 - How dangerous they are is up to Iulia. Those numbers are at the start of `minds.rs`.
   `cargo test -p sim --test enemies -- --ignored --nocapture` prints how long players survive.
 - See all of it with `--senses`, or in the settings: what they see (as low as the player is now), where they hear the player walk, and where they think
-  the player is (purple). Players hear and see steps of enemies out of sight by the same rules (`Game::hear_steps`).
+  the player is (purple). White is from where the player hears someone run.
 - `maze.rs` makes the maze at the stern end of the platform from the seed of the world. Enemies that died stay dead until the biome changes.
+
+### Noises
+- `noises.rs` in the sim says what makes a `Noise`, where, in which direction and how far it reaches: `World::noise_of` for `Event`s, and
+  `World::steps`. Nothing is stored. `World::hears` decides who hears it, the same for enemies and players: less far through walls and
+  floors. Steps are quieter when slower, and almost silent when crouching.
+- `Game::notice` plays every noise, and draws those that the player hears and can't see, with `heard.rs`. Hard, harsh noises are kiki:
+  spikes that jump out and jitter. Soft, dull ones are buba: round waves that swell. It is a number, so anything in between works. With a
+  direction (`Noise::dir`) they are a fan, like chips from a wall, and otherwise they go all around, like steps. The louder, the larger.
+  Noises from other floors are drawn on the player's own. The shapes are in `heard_shape` in `scene.wgsl`.
+- To add a noise: a `NoiseKind`, where it comes from in `World::noise_of`, and a line in `Voice::of` with its sound, volume, shape and colour.
+  Enemies then hear it too.
 
 ### Guns
 - `guns.rs` has everything, and the numbers of each `Gun`. A new gun is an `Item` with a `Gun`, and a look and a sound in the client.
@@ -217,12 +227,12 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   origin. Guns snap to the path of the bullet when they shoot.
 - Randomness comes from the number of shots someone made, not from the tick, so that clients predict it correctly.
 - There is no limit yet to how often guns can be reloaded.
-- Where players can't see, but on their level or outside below them (`shows` in `game.rs`), shots are drawn as a round burst and impacts as growing rings, as if heard
-  (`Layer::Heard`, which is only drawn out of sight). Everything else about them stays hidden.
+- Where players can't see, but on their level or outside below them (`shows` in `game.rs`), shots and impacts are drawn as noises (see Noises).
+  Everything else about them stays hidden.
 - Holes, sparks, blood and flashes are only in the client (`effects.rs`). Flashes are real lights with shadows for a moment.
 
 ### Sounds
-- `sounds.rs` makes all sounds from code when the game starts. They are placeholders. `Game` decides what is heard (`Noise`),
+- `sounds.rs` makes all sounds from code when the game starts. They are placeholders. `Game` decides what is heard (`Playing`),
   and `Speaker` plays it: with `cpal`, or with Web Audio in browsers. Save them with `--sounds FOLDER`; `--video` records them too.
 
 ### Stations, displays and flight

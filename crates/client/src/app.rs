@@ -16,7 +16,7 @@ use crate::{
     gpu::Gpu,
     hud::{self, Settings},
     input::Input,
-    sounds::{Noise, Speaker},
+    sounds::{Playing, Speaker},
 };
 
 struct App {
@@ -182,7 +182,7 @@ impl App {
         if let Some(speaker) = &mut self.speaker {
             for noise in &frame.noises {
                 let volume = noise.volume * self.settings.volume / 100.0;
-                speaker.play(Noise { volume, ..*noise });
+                speaker.play(Playing { volume, ..*noise });
             }
         }
 

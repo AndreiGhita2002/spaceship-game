@@ -42,12 +42,12 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     for (person, vel) in limbs::tumbles(world) {
         go(world, person, vel * DT);
     }
-    let landed = limbs::jumps(world);
+    events.extend(limbs::jumps(world));
     events.extend(guns::steady(world));
     events.extend(guns::bullets(world));
     limbs::steps(world);
     limbs::pieces(world);
-    minds::listen(world, &events, &landed);
+    minds::listen(world, &events);
     hatches(world);
     let surroundings = world.surroundings();
     ships(world, &controls, &surroundings, &mut events);

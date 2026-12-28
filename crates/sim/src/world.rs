@@ -535,6 +535,7 @@ impl Simulation for World {
             Event::Shot { shooter: person, .. }
             | Event::Hit { shooter: person, .. }
             | Event::Gun { person, .. }
+            | Event::Landed { person }
             | Event::Repair { person, .. }
             | Event::Broke { by: Some(person), .. } => {
                 self.entities.crews.get(*person).and_then(|crew| crew.player)

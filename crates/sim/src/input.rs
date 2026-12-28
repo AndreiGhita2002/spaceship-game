@@ -97,6 +97,10 @@ pub enum Event {
         person: Entity,
         noise: GunNoise,
     },
+    /// Someone came down from a jump or a fall.
+    Landed {
+        person: Entity,
+    },
     /// Someone hit something with a wrench. `done` means that it is as good as new.
     Repair {
         person: Entity,

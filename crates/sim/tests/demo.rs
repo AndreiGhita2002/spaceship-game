@@ -1337,7 +1337,8 @@ fn crouching_in_a_jump_lunges_and_then_takes_a_while_to_get_up() {
     let mut lowest = f32::MAX;
     while !world.in_control(me) {
         let shots = world.step(&BTreeMap::from([(P1, all)]));
-        assert!(shots.is_empty() || world.in_control(me));
+        let landed = |event: &Event| matches!(event, Event::Landed { .. });
+        assert!(shots.iter().all(landed) || world.in_control(me));
         let head = part(&world, me, "head");
         lowest = lowest.min(
             world

@@ -9,8 +9,8 @@ use engine::{Entity, Join};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    AGENT_RADIUS, Body, DT, Feet, Foot, Frame, GRAVITY, Parts, Phase, Piece, Place, Role, Tumble,
-    World, after_armour, systems,
+    AGENT_RADIUS, Body, DT, Event, Feet, Foot, Frame, GRAVITY, Parts, Phase, Piece, Place, Role,
+    Tumble, World, after_armour, systems,
 };
 
 /// How quickly pieces on the floor stop sliding, in metres per second squared.
@@ -60,8 +60,8 @@ pub(crate) enum Fall {
     Out(Vec2),
 }
 
-/// Jumps that have started, and falling. Returns who came down.
-pub(crate) fn jumps(world: &mut World) -> Vec<Entity> {
+/// Jumps that have started, and falling.
+pub(crate) fn jumps(world: &mut World) -> Vec<Event> {
     let mut landed = Vec::new();
     let mut dying = Vec::new();
     let mut flying = Vec::new();
@@ -90,7 +90,7 @@ pub(crate) fn jumps(world: &mut World) -> Vec<Entity> {
             landed.push(person);
         }
     }
-    landed
+    landed.into_iter().map(|person| Event::Landed { person }).collect()
 }
 
 /// How fast those who were knocked down move, and what they do next.
