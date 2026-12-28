@@ -201,6 +201,8 @@ pub struct Game {
     repairing: Option<Target>,
     /// The display on a wall that the mouse points at.
     pointed: Option<PanelId>,
+    /// All that the player sees, and where on the screen the middle of their upper edge is.
+    panels: Vec<(PanelId, Vec2)>,
     rng: Rng,
     hurt: BTreeMap<Entity, f32>,
     motions: Motions,
@@ -250,6 +252,7 @@ impl Game {
             crosshair: None,
             repairing: None,
             pointed: None,
+            panels: Vec::new(),
             rng: Rng(3),
             hurt: BTreeMap::new(),
             motions: Motions::default(),
@@ -373,6 +376,7 @@ impl Game {
         if view.in_control(me) {
             view.entities.bodies[me].facing = aiming.facing; // don't make the mouse wait for a tick
         }
+        self.panels = self.panels_in_sight(&view, screen);
         self.picture(&view, screen, settings, aiming.facing, dt)
     }
 
@@ -952,9 +956,7 @@ impl Game {
         let level = view.deck_level(place.on, place.deck);
         let solid =
             level.raycast_solid(sight.from, sight.dir, f32::MAX, |kind| kind.shown_height());
-        let panels = &view.entities.structures[place.on].layout.decks[place.deck].panels;
-        let ids = (0..panels.len()).map(|index| PanelId { on: place.on, deck: place.deck, index });
-        let hits = ids.filter_map(|id| {
+        let hits = self.panels_nearby(view).filter_map(|id| {
             let distance = Hanging::new(view, id)?.raycast(sight.from, sight.dir)?;
             // The wall is right behind it.
             (distance < solid + 0.01 && self.sees(view, id)).then_some((distance, id))
@@ -976,6 +978,35 @@ impl Game {
             && level.raycast(place.pos, way, distance, |kind| kind.blocks_sight()) >= distance
     }
 
+    fn panels_in_sight(&self, view: &World, screen: Vec2) -> Vec<(PanelId, Vec2)> {
+        let ids = self.panels_nearby(view).filter(|id| self.sees(view, *id));
+        let at = |id| Some((id, self.on_screen(view, Hanging::new(view, id)?.top(), screen)));
+        ids.filter_map(at).collect()
+    }
+
+    /// Those on the deck of the player.
+    fn panels_nearby(&self, view: &World) -> impl Iterator<Item = PanelId> + use<> {
+        let place = view.entities.places[self.me()];
+        let count = view.entities.structures[place.on].layout.decks[place.deck].panels.len();
+        (0..count).map(move |index| PanelId { on: place.on, deck: place.deck, index })
+    }
+
+    /// Where on the screen something is that belongs to what the player stands on.
+    fn on_screen(&self, view: &World, at: Vec3, screen: Vec2) -> Vec2 {
+        let base = self.base(view);
+        let on = view.entities.places[self.me()].on;
+        let at = at + Vec3::Z * view.entities.frames[on].pos.z;
+        let camera = self.camera(self.eye(view, &base), screen);
+        let ndc = camera.view_proj.project_point3(at).truncate();
+        (ndc * vec2(1.0, -1.0) + 1.0) * 0.5 * screen
+    }
+
+    /// For the HUD: the displays on walls that the player sees, and where on the screen the middle of
+    /// their upper edge is.
+    pub fn panels(&self) -> &[(PanelId, Vec2)] {
+        &self.panels
+    }
+
     pub fn pointed(&self) -> Option<PanelId> {
         self.pointed
     }
@@ -984,21 +1015,14 @@ impl Game {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn find(&self, part: &str, screen: Vec2) -> Option<Vec2> {
         let view = self.interpolated();
-        let (me, base) = (self.me(), self.base(&view));
+        let me = self.me();
         let (entities, place) = (&view.entities, self.my_place());
-        let on_screen = |at: Vec3| {
-            let camera = self.camera(self.eye(&view, &base), screen);
-            let ndc = camera.view_proj.project_point3(at).truncate();
-            (ndc * vec2(1.0, -1.0) + 1.0) * 0.5 * screen
-        };
         if part == "display" {
-            let panels = entities.structures[place.on].layout.decks[place.deck].panels.len();
-            let ids = (0..panels).map(|index| PanelId { on: place.on, deck: place.deck, index });
-            let all = ids.filter_map(|id| Hanging::new(&view, id)).map(|hanging| hanging.middle());
+            let all = self.panels_nearby(&view).filter_map(|id| Hanging::new(&view, id));
+            let all = all.map(|hanging| hanging.middle());
             let away = |at: &Vec3| at.truncate().distance(place.pos);
-            let lift = Vec3::Z * entities.frames[place.on].pos.z;
             let closest = all.min_by(|a, b| away(a).total_cmp(&away(b)));
-            return closest.map(|at| on_screen(at + lift));
+            return closest.map(|at| self.on_screen(&view, at, screen));
         }
         let bodies = (&entities.anatomies, &entities.parts, &entities.places).join();
         let found = bodies.filter_map(|(who, (plan, parts, there))| {
@@ -1010,11 +1034,12 @@ impl Game {
             let limbs = view.pose(who, self.now()).limbs(plan, parts);
             let limb = limbs.into_iter().find(|limb| limb.part == part)?;
             let middle = limb.points[0].midpoint(*limb.points.last()?);
-            let at = base.to_local(entities.frames[there.on].to_world(middle));
+            let at = entities.frames[there.on].to_world(middle);
+            let at = entities.frames[place.on].to_local(at);
             Some((at.truncate().distance(place.pos), at))
         });
         let (_, at) = found.min_by(|a, b| a.0.total_cmp(&b.0))?;
-        Some(on_screen(at))
+        Some(self.on_screen(&view, at, screen))
     }
 
     /// Height of the floor below someone, relative to what it belongs to.

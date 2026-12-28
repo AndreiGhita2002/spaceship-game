@@ -164,7 +164,15 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
         let pointed = game.pointed().filter(|panel| settings.panel != Some(*panel))?;
         displays::Hanging::new(world, pointed).map(|_| "[Right click] Look closer".into())
     });
-    show_panel(&ctx, world, &mut settings.panel);
+    for &(id, at) in game.panels() {
+        // The mouse is in pixels too.
+        let at = egui::pos2(at.x, at.y) / ctx.pixels_per_point();
+        if settings.panel == Some(id) {
+            show_panel(&ctx, world, &mut settings.panel, at);
+        } else {
+            draw_arrow(&ctx, at);
+        }
+    }
     if let Some(prompt) = prompt {
         label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {
             ui.label(RichText::new(prompt).size(20.0).strong());
@@ -281,10 +289,22 @@ fn settings_window(
     )
 }
 
-/// A copy of a display on a wall, large enough to read.
-fn show_panel(ctx: &egui::Context, world: &World, panel: &mut Option<PanelId>) {
+/// Above something that can be opened with a right click. Points down at it.
+fn draw_arrow(ctx: &egui::Context, tip: egui::Pos2) {
+    let layer = egui::LayerId::new(egui::Order::Background, Id::unique("arrows"));
+    // Displays look slanted, so one of their corners is higher than the middle.
+    let tip = tip - vec2(0.0, 18.0);
+    let points = vec![tip + vec2(-8.0, -8.0), tip, tip + vec2(8.0, -8.0)];
+    // Readable in front of both dark and bright places.
+    for (width, color) in [(6.0, Color32::from_black_alpha(200)), (3.0, Color32::WHITE)] {
+        ctx.layer_painter(layer).line(points.clone(), egui::Stroke::new(width, color));
+    }
+}
+
+/// A copy of a display on a wall, large enough to read. `at` is the middle of its lower edge.
+fn show_panel(ctx: &egui::Context, world: &World, panel: &mut Option<PanelId>, at: egui::Pos2) {
     /// Pixels for each metre of the display.
-    const SCALE: f32 = 220.0;
+    const SCALE: f32 = 160.0;
     let Some((size, shapes)) = panel.and_then(|panel| displays::flat(world, panel)) else {
         return;
     };
@@ -294,7 +314,10 @@ fn show_panel(ctx: &egui::Context, world: &World, panel: &mut Option<PanelId>) {
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .default_pos(egui::pos2(12.0, 190.0))
+        .min_width(size.x * SCALE)
+        .default_width(size.x * SCALE)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(at - vec2(0.0, 20.0))
         .show(ctx, |ui| {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(size.x, size.y) * SCALE, Sense::click());
@@ -620,6 +643,7 @@ fn item_name(item: Item) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::Input;
 
     /// Shows one frame, and returns where all texts are.
     fn frame(
@@ -639,6 +663,32 @@ mod tests {
             _ => None,
         };
         output.shapes.into_iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn copies_of_displays_open_right_above_them() {
+        let screen = glam::vec2(1280.0, 800.0);
+        let look = |pos| {
+            let mut world = World::demo(7);
+            world.spawn.pos = pos;
+            let mut game = Game::alone(world);
+            let (mut input, mut settings) = (Input::scripted(0.0), Settings::default());
+            game.frame(&mut input, screen, &mut settings, 0.02);
+            (game, settings)
+        };
+        let (game, mut settings) = look(glam::vec2(4.6, -5.8));
+        let &[(id, at)] = game.panels() else { panic!("it is in sight") };
+        settings.panel = Some(id);
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..30 {
+            texts = frame(&ctx, &game, &mut settings, Vec::new());
+        }
+        let (_, title) = texts.iter().find(|(text, _)| text == "Display").unwrap();
+        assert!((title.center().x - at.x).abs() < 20.0, "{title:?} is not above {at}");
+        assert!((100.0..220.0).contains(&(at.y - title.bottom())), "{title:?} is not above {at}");
+
+        assert!(look(glam::vec2(-4.8, 0.6)).0.panels().is_empty(), "it is in another room");
     }
 
     #[test]

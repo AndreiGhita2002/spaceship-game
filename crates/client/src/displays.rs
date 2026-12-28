@@ -227,6 +227,11 @@ impl Hanging {
         self.at + self.facing.extend(0.0) * SURFACE
     }
 
+    /// The middle of its upper edge.
+    pub fn top(&self) -> Vec3 {
+        self.middle() + Vec3::Z * PANEL.y * PANEL_SCALE * 0.5
+    }
+
     /// A place on the floor right in front of it.
     pub fn front(&self) -> Vec2 {
         self.at.truncate() + self.facing * 0.1

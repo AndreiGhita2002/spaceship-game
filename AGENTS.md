@@ -228,7 +228,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
   client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
 - Small displays can hang on walls (`Panel`, drawn by `Hanging` in `displays.rs`), and break with their segment. A right click opens a
-  copy in the HUD (`show_panel`), but only while the player sees the real one, so that the HUD doesn't replace it. For now that is
+  copy in the HUD right above it (`show_panel`), and an arrow shows which can be opened (`draw_arrow`). It stays open only while the player sees the real one, so that the HUD doesn't replace it. For now that is
   only the air level. Contents are made as if the display was lying on the floor, so any `DisplayKind` could hang there.
   Try it with `mouse:display rclick` in a script.
 - `Column`s are obstacles, loaded from the biome: the ship collides with them, which damages the walls and machines close to where
