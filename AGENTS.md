@@ -193,8 +193,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   it hides whoever is low (`World::is_low`: crouching, crawling, or small), and those who stand shoot over it.
 - Hearing: `minds::listen` tells them about every `Noise` (see Noises). Enemies go to where the noise was,
   so bullets that hit a wall distract them, and shots of other enemies tell them where the player is.
-- Out of sight, they imagine that someone goes on the same way and around corners (`World::imagine`), go there, and then look at
-  places nearby that they can't see (`hideout`), before they calm down.
+- Out of sight, they imagine that someone goes on the same way and around corners (`World::imagine`), go there, and then wander
+  from place to place, rather those that they can't see (`hideout`), looking to both sides. After `WANDER` seconds without news they are calm
+  again, and walk back to their posts (`Npc::patrol`).
 - How dangerous they are is up to Iulia. Those numbers are at the start of `minds.rs`.
   `cargo test -p sim --test enemies -- --ignored --nocapture` prints how long players survive.
 - See all of it with `--senses`, or in the settings: what they see (as low as the player is now), where they hear the player walk, and where they think

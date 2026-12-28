@@ -185,6 +185,40 @@ fn enemies_search_and_calm_down_again() {
 }
 
 #[test]
+fn enemies_wander_while_they_search_and_then_return_to_their_posts() {
+    for seed in 0..8 {
+        let mut world = World::demo(seed);
+        world.entities.debris = Store::default();
+        let on = world.surfaces().next().unwrap();
+        let guards: Vec<Entity> = world.enemies().map(|(who, ..)| who).collect();
+        // They all heard something at the way in.
+        let suspect = Some(Place { on, deck: 0, pos: vec2(-4.75, -18.5) });
+        for mind in world.entities.minds.values_mut() {
+            *mind = Mind { mood: Mood::Searching, suspect, ..Default::default() };
+        }
+        let place = |world: &World, guard: Entity| world.entities.places[guard].pos;
+        let mut walked = vec![0.0; guards.len()];
+        let mut back = vec![false; guards.len()];
+        for tick in 0..60 * 75 {
+            let before: Vec<Vec2> = guards.iter().map(|guard| place(&world, *guard)).collect();
+            world.step(&BTreeMap::new());
+            for (i, guard) in guards.iter().enumerate() {
+                let (now, mind) = (place(&world, *guard), &world.entities.minds[*guard]);
+                let npc = &world.entities.npcs[*guard];
+                if mind.mood == Mood::Searching && mind.tries > 0 {
+                    walked[i] += now.distance(before[i]);
+                }
+                let post = |post: &NavPoint| post.pos.distance(now) < 0.3;
+                back[i] |= mind.mood == Mood::Calm && npc.patrol.iter().any(post);
+                assert!(mind.mood == Mood::Calm || tick < 60 * 50, "seed {seed}: still searching");
+            }
+        }
+        assert!(walked.iter().all(|way| *way > 8.0), "seed {seed}: {walked:?}");
+        assert!(back.iter().all(|back| *back), "seed {seed}: {back:?}");
+    }
+}
+
+#[test]
 fn shots_bring_everyone_who_hears_them() {
     let mut arena = Arena::new(vec2(-15.0, 0.0), &[]);
     let guard = arena.guard(Vec2::ZERO, Item::Rifle);

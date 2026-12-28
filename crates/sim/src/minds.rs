@@ -52,13 +52,15 @@ const FOLLOW: f32 = 0.4;
 const IMAGINE: f32 = 2.5;
 /// Those they imagine turn into another way if they get this far there, in metres.
 const TURN_OFF: f32 = 1.5;
-/// How many more places they look at when nobody is where they thought, and how far away those are.
+/// When nobody is where they thought, they wander around for this long, in seconds since they last noticed
+/// something, and look at least at so many places. Then they go back to their posts.
+const WANDER: f32 = 30.0;
 const TRIES: u8 = 3;
+/// How far it is from each of those places to the next, in metres.
 const HIDEOUT: [f32; 2] = [2.0, 7.0];
 /// Seconds that they listen before they go and look.
 const LISTEN: f32 = 0.6;
-/// Seconds that they look around in the last place, and in those before, and until they stop looking for a way.
-const LOOK_AROUND: f32 = 4.5;
+/// Seconds that they look around in each place, and until they stop looking for a way there.
 const GLANCE: f32 = 1.4;
 const GIVE_UP: f32 = 14.0;
 
@@ -66,6 +68,8 @@ const GIVE_UP: f32 = 14.0;
 const SEARCH_PACE: f32 = 0.55;
 const CHASE_PACE: f32 = 0.85;
 const STRAFE_PACE: f32 = 0.45;
+/// While they wander, they look this far to both sides, in radians, and so many times per second.
+const SWEEP: (f32, f32) = (0.7, 0.35);
 /// How close is close enough when they walk somewhere, in metres.
 const THERE: f32 = 0.6;
 
@@ -401,14 +405,18 @@ impl World {
         mind.suspect = Some(place.at(next));
     }
 
-    /// Where else someone could be who isn't where they were expected: out of sight, and not far.
+    /// Where else someone could be who isn't where they were expected: not far, and out of sight if
+    /// there is such a place.
     fn hideout(&self, person: Entity, mind: &Mind) -> Option<Place> {
-        let from = mind.suspect.filter(|at| at.on == self.entities.places[person].on)?;
+        let here = self.entities.places[person];
+        // They don't follow onto other things.
+        let from = mind.suspect.filter(|at| at.on == here.on).unwrap_or(here);
         let (nav, gates) = (&self.entities.structures[from.on].nav, self.gates(from.on));
         let seed =
             self.seed ^ mind.news ^ (u64::from(person.0) << 32) ^ (u64::from(mind.tries) << 24);
         let (mut rng, mut level) = (Rng(seed), None);
-        (0..16).find_map(|_| {
+        let mut open = None;
+        let hidden = (0..16).find_map(|_| {
             // Around one corner.
             let mut at = from.point();
             for _ in 0..2 {
@@ -417,9 +425,13 @@ impl World {
             }
             let place = from.at(at);
             let distance = at.pos.distance(from.pos);
-            let hidden = !self.clear(person, place, true, &mut level);
-            (hidden && (HIDEOUT[0]..HIDEOUT[1]).contains(&distance)).then_some(place)
-        })
+            if !(HIDEOUT[0]..HIDEOUT[1]).contains(&distance) {
+                return None;
+            }
+            open = open.or(Some(place));
+            (!self.clear(person, place, true, &mut level)).then_some(place)
+        });
+        hidden.or(open)
     }
 
     /// Which way to walk to get to a place, or as close as possible. `None` once they are there.
@@ -454,28 +466,29 @@ impl World {
         facing + wrap(towards - facing).clamp(-speed * DT, speed * DT)
     }
 
-    /// Goes to where something was, and looks around there.
+    /// Goes to where something was, and then wanders around for a while.
     fn search(&self, person: Entity, seen: bool, mind: &mut Mind, input: &mut PlayerInput) {
         let tick = self.tick;
         let here = self.entities.places[person];
         let suspect = mind.suspect.filter(|place| self.entities.structures.has(place.on));
         let Some(suspect) = suspect else { return mind.change(Mood::Calm, tick) };
         let to = self.beside(person, suspect) - here.pos;
+        if !seen && mind.tries >= TRIES && seconds(mind.news, tick) > WANDER {
+            mind.suspect = None;
+            return mind.change(Mood::Calm, tick);
+        }
         if let Some(arrived) = mind.arrived {
             // Not all of them turn the same way.
             let side = if person.0.is_multiple_of(2) { 1.0 } else { -1.0 };
             input.aim += side * TURNING[0] * DT;
-            let next = (mind.tries < TRIES).then(|| self.hideout(person, mind)).flatten();
             if seen {
                 mind.arrived = None;
-            } else if let Some(next) = next {
-                if seconds(arrived, tick) > GLANCE {
-                    (mind.suspect, mind.arrived) = (Some(next), None);
-                    mind.tries += 1;
-                }
-            } else if seconds(arrived, tick) > LOOK_AROUND {
-                mind.suspect = None;
-                mind.change(Mood::Calm, tick);
+            } else if seconds(arrived, tick) > GLANCE {
+                // If there is nowhere to go, they keep looking around here.
+                let next = self.hideout(person, mind);
+                mind.arrived = next.is_none().then_some(tick);
+                mind.suspect = next.or(mind.suspect);
+                mind.tries = mind.tries.saturating_add(1);
             }
         } else if seen || seconds(mind.since, tick) < LISTEN {
             input.aim = self.turned(person, to.to_angle(), TURNING[1]);
@@ -485,7 +498,9 @@ impl World {
             match way.filter(|_| seconds(mind.news, tick) < patience) {
                 Some(way) => {
                     input.movement = way * SEARCH_PACE;
-                    input.aim = self.turned(person, way.to_angle(), TURNING[1]);
+                    let sweep = (seconds(mind.since, tick) * SWEEP.1 * TAU).sin() * SWEEP.0;
+                    let aside = if mind.tries > 0 { sweep } else { 0.0 };
+                    input.aim = self.turned(person, way.to_angle() + aside, TURNING[1]);
                 }
                 None => mind.arrived = Some(tick),
             }
