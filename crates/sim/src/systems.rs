@@ -6,10 +6,10 @@ use engine::{Entity, Join, PlayerId};
 use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, MachineKind, Place, RadarMode, StationKind, Usable,
-    World, guns,
+    DT, Debris, FlightMode, INVENTORY_SLOTS, MachineKind, Mood, Place, RadarMode, StationKind,
+    Usable, World, guns,
     input::{Event, PlayerInput},
-    limbs,
+    limbs, minds,
     ship::Hull,
     stations,
     surroundings::Surroundings,
@@ -18,6 +18,8 @@ use crate::{
 const NOCLIP_SPEEDUP: f32 = 2.5;
 /// How fast NPCs turn, in radians per second.
 const NPC_TURNING: f32 = 7.0;
+/// The same while they rest and look around.
+const NPC_LOOKING: f32 = 1.1;
 /// For debugging, like a blast close by.
 const KNOCK_SPEED: f32 = 4.0;
 /// Seconds for a hatch to open or close.
@@ -37,14 +39,16 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     }
     let controls = players(world, inputs, &speeds, &mut events);
     npcs(world);
+    events.extend(minds::act(world, &speeds));
     for (person, vel) in limbs::tumbles(world) {
         go(world, person, vel * DT);
     }
-    limbs::jumps(world);
+    events.extend(limbs::jumps(world));
     events.extend(guns::steady(world));
     events.extend(guns::bullets(world));
     limbs::steps(world);
     limbs::pieces(world);
+    minds::listen(world, &events);
     hatches(world);
     stations::printers(world);
     stations::air(world);
@@ -124,7 +128,7 @@ fn players(
             world.lunge(person);
             continue;
         }
-        walk(world, person, &input, speeds.get(&person).copied().unwrap_or_default());
+        walk(world, person, &input, speeds.get(&person).copied().unwrap_or_default(), false);
         events.extend(handle_items(world, person, &input));
     }
     controls
@@ -167,7 +171,7 @@ fn toggle_part(world: &mut World, person: Entity, part: usize) {
         && part < plan.parts.len()
     {
         // The same one again, if it is still around.
-        let player = world.entities.crews.get(person).map(|crew| crew.player);
+        let player = world.entities.crews.get(person).and_then(|crew| crew.player);
         let mut pieces = world.entities.pieces.iter();
         let lost = pieces.find(|(_, piece)| piece.root == part && piece.player == player);
         if let Some(lost) = lost.map(|(entity, _)| entity) {
@@ -232,7 +236,14 @@ fn operate(
     None
 }
 
-fn walk(world: &mut World, person: Entity, input: &PlayerInput, vel: Vec2) {
+/// `careful` people don't fall over edges.
+pub(crate) fn walk(
+    world: &mut World,
+    person: Entity,
+    input: &PlayerInput,
+    vel: Vec2,
+    careful: bool,
+) {
     let from = world.entities.places[person];
     let quicker = if input.noclip { NOCLIP_SPEEDUP } else { 1.0 };
     let (surge, grip) = if input.noclip { (1.0, 1.0) } else { world.footing(person) };
@@ -249,6 +260,8 @@ fn walk(world: &mut World, person: Entity, input: &PlayerInput, vel: Vec2) {
             to.deck = walked.deck;
         }
         move_to(world, person, to);
+    } else if careful {
+        move_to(world, person, world.walk(from, step));
     } else {
         go(world, person, step);
     }
@@ -290,7 +303,7 @@ pub(crate) fn move_to(world: &mut World, person: Entity, to: Place) {
     world.entities.bodies[person].vel = (to.pos - start) / DT;
 }
 
-fn handle_items(world: &mut World, person: Entity, input: &PlayerInput) -> Vec<Event> {
+pub(crate) fn handle_items(world: &mut World, person: Entity, input: &PlayerInput) -> Vec<Event> {
     let Some(crew) = world.entities.crews.get_mut(person) else { return Vec::new() };
     let before = crew.selected;
     if let Some(slot) = input.slot.filter(|slot| *slot < INVENTORY_SLOTS) {
@@ -305,11 +318,16 @@ fn handle_items(world: &mut World, person: Entity, input: &PlayerInput) -> Vec<E
 fn npcs(world: &mut World) {
     let all: Vec<Entity> = world.entities.npcs.entities().collect();
     for entity in all {
-        if !world.in_control(entity) {
+        let busy = world.entities.minds.get(entity).is_some_and(|mind| mind.mood != Mood::Calm);
+        if busy || !world.in_control(entity) {
             continue;
         }
         let here = world.entities.places[entity];
         let mut npc = world.entities.npcs[entity].clone();
+        if world.tick < npc.rests_until {
+            world.entities.bodies[entity].facing += NPC_LOOKING * DT;
+            continue;
+        }
         if npc.path.is_empty() {
             let nav = &world.entities.structures[here.on].nav;
             let goal = npc.patrol[npc.target];
@@ -332,6 +350,7 @@ fn npcs(world: &mut World) {
             npc.path.remove(0);
             if npc.path.is_empty() {
                 npc.target = 1 - npc.target;
+                npc.rests_until = world.tick + (npc.rest / DT) as u64;
             }
             move_to(world, entity, here.at(corner));
         }

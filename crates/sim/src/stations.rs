@@ -251,8 +251,10 @@ fn print(world: &mut World, player: PlayerId, place: Place) {
         world.entities.despawn(old);
     }
     let current: Vec<Entity> = world.players.values().copied().collect();
-    let crews = world.entities.crews.entities();
-    let corpses: Vec<Entity> = crews.filter(|person| !current.contains(person)).collect();
+    // Others have crews too, like guards.
+    let bodies = world.entities.crews.iter().filter(|(_, crew)| crew.player.is_some());
+    let corpses: Vec<Entity> =
+        bodies.map(|(person, _)| person).filter(|person| !current.contains(person)).collect();
     for corpse in corpses.iter().take(corpses.len().saturating_sub(MAX_CORPSES)) {
         world.entities.despawn(*corpse);
     }

@@ -71,12 +71,19 @@ impl OneShip for World {
     }
 }
 
-/// Without debris or a platform beside the ship, so nothing happens by chance.
+/// Without debris or a platform beside the ship, so nothing happens by chance. Someone walks around on
+/// the upper deck, and a spider too.
 fn world() -> (World, Entity) {
     let mut world = World::demo(7);
     world.entities.debris = Store::default();
     let platform = world.surfaces().next().unwrap();
-    world.entities.despawn(platform);
+    world.remove(platform);
+    let ship = world.ship_id();
+    let patrol = |ends: [Vec2; 2]| ends.map(|pos| NavPoint { deck: 0, pos });
+    let ends = patrol([vec2(2.6, -3.0), vec2(2.6, 3.6)]);
+    world.add_npc(creatures::human(), ship, ends, 0.375);
+    let ends = patrol([vec2(-4.6, -8.8), vec2(4.4, -5.2)]);
+    world.add_npc(creatures::spider(), ship, ends, 0.6);
     let me = world.add_player(P1);
     (world, me)
 }
@@ -98,6 +105,8 @@ fn interact() -> PlayerInput {
 fn outside() -> (World, Entity, Entity) {
     let mut world = World::demo(7);
     world.entities.debris = Store::default();
+    let enemies: Vec<Entity> = world.enemies().map(|(who, ..)| who).collect();
+    enemies.into_iter().for_each(|who| world.entities.despawn(who));
     let me = world.add_player(P1);
     let on = world.surfaces().next().unwrap();
     world.entities.places[me] = Place { on, deck: 0, pos: Vec2::ZERO };
@@ -204,7 +213,10 @@ fn walls_stop_shots() {
     let npc = world.npc_id();
     world.entities.places[npc].pos = vec2(0.0, 4.0);
     let patrol = [NavPoint { deck: 0, pos: vec2(0.0, 4.0) }; 2];
-    world.entities.insert(npc, Npc { patrol, target: 0, path: Vec::new(), pace: 0.4 });
+    world.entities.insert(
+        npc,
+        Npc { patrol, target: 0, path: Vec::new(), pace: 0.4, rest: 0.0, rests_until: 0 },
+    );
     run(&mut world, 1, gun());
     let events = shoot(&mut world, PlayerInput { aim: -FRAC_PI_2, ..Default::default() });
     assert_eq!(hits(&events), [None]);
@@ -228,7 +240,10 @@ fn npc_finds_its_way_to_another_deck_and_back() {
     let patrol =
         [(0, vec2(-3.0, 7.0)), (1, vec2(4.5, -9.0))].map(|(deck, pos)| NavPoint { deck, pos });
     let npc = world.npc_id();
-    world.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new(), pace: 0.4 });
+    world.entities.insert(
+        npc,
+        Npc { patrol, target: 1, path: Vec::new(), pace: 0.4, rest: 0.0, rests_until: 0 },
+    );
     let mut reached = |goal: NavPoint| {
         (0..3000).any(|_| {
             world.step(&BTreeMap::new());
@@ -422,7 +437,7 @@ fn the_abyss_kills_and_the_dead_can_start_again() {
         let me = world.player(P1).unwrap();
         assert!(world.in_control(me));
         assert_eq!(world.entities.places[me].on, world.spawn.on);
-        assert_eq!(world.entities.bodies.iter().count(), 3, "the old body is gone");
+        assert_eq!(world.entities.bodies.iter().count(), 1, "the old body is gone");
     }
 }
 
@@ -768,6 +783,11 @@ fn switching_biome_changes_only_the_surroundings() {
     assert_eq!(switched.biome, Biome::Concrete);
     assert!(switched.entities.columns.is_empty(), "the column belongs to the towers");
     assert_eq!(switched.surfaces().count(), 1);
+    // Whoever guards the surroundings is replaced too.
+    for world in [&mut world, &mut switched] {
+        let platform = world.surfaces().next().unwrap();
+        world.remove(platform);
+    }
     assert_eq!(switched.frame(), world.frame());
     let (new, old) = (&switched.entities, &world.entities);
     assert_eq!((&new.places, &new.crews, &new.npcs), (&old.places, &old.crews, &old.npcs));
@@ -1326,7 +1346,8 @@ fn crouching_in_a_jump_lunges_and_then_takes_a_while_to_get_up() {
     let mut lowest = f32::MAX;
     while !world.in_control(me) {
         let shots = world.step(&BTreeMap::from([(P1, all)]));
-        assert!(shots.is_empty() || world.in_control(me));
+        let landed = |event: &Event| matches!(event, Event::Landed { .. });
+        assert!(shots.iter().all(landed) || world.in_control(me));
         let head = part(&world, me, "head");
         lowest = lowest.min(
             world
@@ -2062,7 +2083,8 @@ fn corpses_do_not_pile_up_forever() {
         run(&mut world, 610, PlayerInput::default());
         assert!(world.alive(world.player(P1).unwrap()));
     }
-    assert!(world.entities.crews.len() < 11, "{}", world.entities.crews.len());
+    let players = world.entities.crews.values().filter(|crew| crew.player.is_some()).count();
+    assert!(players < 11, "{players}");
 }
 
 #[test]
@@ -2153,4 +2175,21 @@ fn the_radar_of_a_turret_only_sees_where_it_points() {
     world.entities.machines[turret].health = 0.0;
     run(&mut world, 1, PlayerInput::default());
     assert_eq!(world.entities.radars[turret].mode, RadarMode::Off);
+}
+
+#[test]
+fn printing_players_does_not_remove_guards() {
+    let (mut world, me) = at_station(StationKind::Locker);
+    let at = world.entities.places[me];
+    let ship = world.ship_id();
+    let patrol = [NavPoint { deck: at.deck, pos: at.pos }; 2];
+    // Far more than the corpses that are kept.
+    let guards: Vec<Entity> =
+        (0..12).map(|_| world.add_guard(creatures::human(), ship, patrol, Item::Pistol)).collect();
+    // They would only shoot.
+    guards.iter().for_each(|guard| drop(world.entities.minds.remove(*guard)));
+    world.entities.parts[me].0[0] = Some(0.0);
+    run(&mut world, 700, PlayerInput::default());
+    assert_ne!(world.player(P1), Some(me), "they were printed");
+    assert!(guards.iter().all(|guard| world.entities.crews.has(*guard)));
 }

@@ -9,8 +9,8 @@ use engine::{Entity, Join};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    AGENT_RADIUS, Body, DT, Feet, Foot, Frame, GRAVITY, Parts, Phase, Piece, Place, Role, Tumble,
-    World, after_armour, systems,
+    AGENT_RADIUS, Body, DT, Event, Feet, Foot, Frame, GRAVITY, Parts, Phase, Piece, Place, Role,
+    Tumble, World, after_armour, systems,
 };
 
 /// How quickly pieces on the floor stop sliding, in metres per second squared.
@@ -61,7 +61,8 @@ pub(crate) enum Fall {
 }
 
 /// Jumps that have started, and falling.
-pub(crate) fn jumps(world: &mut World) {
+pub(crate) fn jumps(world: &mut World) -> Vec<Event> {
+    let mut landed = Vec::new();
     let mut dying = Vec::new();
     let mut flying = Vec::new();
     for (person, body) in world.entities.bodies.iter_mut().filter(|(_, body)| body.in_air()) {
@@ -77,6 +78,7 @@ pub(crate) fn jumps(world: &mut World) {
             }
         } else if body.height <= 0.0 {
             (body.height, body.rise) = (0.0, 0.0);
+            landed.push(person);
         }
     }
     for person in dying {
@@ -84,8 +86,11 @@ pub(crate) fn jumps(world: &mut World) {
         world.entities.parts[person].0[0] = Some(0.0);
     }
     for (person, before, now) in flying {
-        world.land(person, before, now);
+        if world.land(person, before, now) {
+            landed.push(person);
+        }
     }
+    landed.into_iter().map(|person| Event::Landed { person }).collect()
 }
 
 /// How fast those who were knocked down move, and what they do next.
@@ -410,8 +415,8 @@ impl World {
     }
 
     /// Someone falling outside moved between two heights, relative to the floor they left. Is there
-    /// another floor between them?
-    fn land(&mut self, person: Entity, before: f32, now: f32) {
+    /// another floor between them? Then they land there.
+    fn land(&mut self, person: Entity, before: f32, now: f32) -> bool {
         let from = self.entities.places[person];
         let floor = self.floor_z(from);
         let at = self.entities.frames[from.on].to_world(from.pos.extend(0.0)).truncate();
@@ -424,7 +429,7 @@ impl World {
             Some((Place { on, deck: point.deck, pos: point.pos }, z + frame.pos.z))
         });
         let highest = floors.max_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((place, _)) = highest.filter(|(_, z)| *z >= floor + now) else { return };
+        let Some((place, _)) = highest.filter(|(_, z)| *z >= floor + now) else { return false };
         let since = self.tick;
         let turn = self.entities.frames[from.on].heading - self.entities.frames[place.on].heading;
         let vel = Vec2::from_angle(turn).rotate(self.entities.bodies[person].vel);
@@ -433,6 +438,7 @@ impl World {
         body.vel = vel;
         (body.height, body.rise) = (0.0, 0.0);
         body.tumble = body.tumble.map(|tumble| Tumble { phase: Phase::Lying, since, ..tumble });
+        true
     }
 
     /// Lets go of someone who went over an edge.
@@ -550,8 +556,10 @@ impl World {
             vel: body.vel * 0.5 + push + (middle.truncate() - from.pos).normalize_or_zero(),
             since: self.tick,
             drop: (middle.z - floor).max(0.0),
-            player: entities.crews.get(person).map(|crew| crew.player),
-            suit: entities.crews.get(person).map(|crew| crew.suit),
+            player: entities.crews.get(person).and_then(|crew| crew.player),
+            suit: (entities.crews.get(person))
+                .filter(|crew| crew.player.is_some())
+                .map(|crew| crew.suit),
         };
         let place = self.walk(from, middle.truncate() - from.pos);
         let facing_change =

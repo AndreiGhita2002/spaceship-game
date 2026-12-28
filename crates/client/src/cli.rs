@@ -49,6 +49,7 @@ Starting point:
   --effect NAME=VALUE change one of them afterwards, named as in the settings, like grain=0.5 or
                       dither=unseen. Can be repeated
   --nav               draw the navmesh that crew walk on
+  --senses            draw what enemies see and hear, and where they think the player is
   --body NAME         play as another creature: human or spider
   --tune PATH=VALUE   change a number of that body, like stances/0/stride=0.4. Can be repeated
   --debug             see everything, walk through walls and zoom out further
@@ -123,6 +124,7 @@ struct Options {
     vision: Vision,
     style: Look,
     nav: bool,
+    senses: bool,
     body: Option<BodyPlan>,
     tune: Vec<(String, f32)>,
     debug: bool,
@@ -157,6 +159,7 @@ pub fn run() {
         vision: options.vision,
         look: options.style,
         show_nav: options.nav,
+        show_senses: options.senses,
         ..Default::default()
     };
     if let Some(angle) = options.camera {
@@ -272,6 +275,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         vision: Vision::default(),
         style: Look::default(),
         nav: false,
+        senses: false,
         body: None,
         tune: Vec::new(),
         debug: false,
@@ -315,6 +319,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 options.style.set(name, to)?;
             }
             "--nav" => options.nav = true,
+            "--senses" => options.senses = true,
             "--outside" => options.outside = true,
             "--body" => {
                 let name = value()?;

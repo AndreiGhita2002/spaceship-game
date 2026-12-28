@@ -37,6 +37,7 @@ cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.p
 cargo run -- --pos 2.6,4.2 --run 'mouse:head 3 wait:0.5 click:1' --video /tmp/rifle.mp4
 cargo run -- --pos -0.75,-1.6 --run 'aim:90 E 2 W:3 camera:1' --screenshot /tmp/helm.png
 cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 E wait:1.5 W+D:1' --screenshot /tmp/hatch.png
+cargo run -- --outside --pos -4.75,-20 --senses --run 'aim:-90 3 C+S+D:1' --screenshot /tmp/maze.png
 cargo run -- --pos 5.4,-5.1 --run 'wreck:200 wait:0.3 W+D:1.2 wait:1.4' --video /tmp/fall.mp4
 ```
 Chrome is stricter about WGSL than native: a shader that works natively can leave the web build black
@@ -182,6 +183,36 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Test with `part:left-leg` in a script, or in the settings in debug mode. The same again puts it back. `--body spider` plays as
   another creature. New ones must be in `creatures::ALL`.
 
+### Enemies
+- An enemy is a person with `Crew` (without a player, for the gun), `Npc` (where it patrols) and `Mind`: `World::add_guard`. While its
+  `Mood` is calm, it does what every `Npc` does. Otherwise `minds.rs` makes a `PlayerInput` for it, so it walks and shoots by the same
+  rules as players. It doesn't fall over edges, and only knows the way on what it stands on, so it doesn't follow onto ships.
+- They may only use what they sensed (`Mind::suspect` and so on), never where players really are. The test
+  `enemies_guess_where_someone_went_from_what_they_saw` checks that. `Senses` belong to the `BodyPlan`.
+- Seeing: in a cone, with nothing in between, and it takes a moment to notice someone (`Mind::notice`). `BlockKind::Cover` is a low wall:
+  it hides whoever is low (`World::is_low`: crouching, crawling, or small), and those who stand shoot over it.
+- Hearing: `minds::listen` tells them about every `Noise` (see Noises). Enemies go to where the noise was,
+  so bullets that hit a wall distract them, and shots of other enemies tell them where the player is.
+- Out of sight, they imagine that someone goes on the same way and around corners (`World::imagine`), go there, and then wander
+  from place to place, rather those that they can't see (`hideout`), looking to both sides. After `WANDER` seconds without news they are calm
+  again, and walk back to their posts (`Npc::patrol`).
+- How dangerous they are is up to Iulia. Those numbers are at the start of `minds.rs`.
+  `cargo test -p sim --test enemies -- --ignored --nocapture` prints how long players survive.
+- See all of it with `--senses`, or in the settings: what they see (as low as the player is now), where they hear the player walk, and where they think
+  the player is (purple). White is from where the player hears someone run.
+- `maze.rs` makes the maze at the stern end of the platform from the seed of the world. Enemies that died stay dead until the biome changes.
+
+### Noises
+- `noises.rs` in the sim says what makes a `Noise`, where, in which direction and how far it reaches: `World::noise_of` for `Event`s, and
+  `World::steps`. Nothing is stored. `World::hears` decides who hears it, the same for enemies and players: less far through walls and
+  floors. Steps are quieter when slower, and almost silent when crouching.
+- `Game::notice` plays every noise, and draws those that the player hears and can't see, with `heard.rs`. Hard, harsh noises are kiki:
+  spikes that jump out and jitter. Soft, dull ones are buba: round waves that swell. It is a number, so anything in between works. With a
+  direction (`Noise::dir`) they are a fan, like chips from a wall, and otherwise they go all around, like steps. The louder, the larger.
+  Noises from other floors are drawn on the player's own. The shapes are in `heard_shape` in `scene.wgsl`.
+- To add a noise: a `NoiseKind`, where it comes from in `World::noise_of`, and a line in `Voice::of` with its sound, volume, shape and colour.
+  Enemies then hear it too.
+
 ### Guns
 - `guns.rs` has everything, and the numbers of each `Gun`. A new gun is an `Item` with a `Gun`, and a look and a sound in the client.
 - Players send the line that the cursor covers (`Sight`), not where they want to hit. The sim makes a circle around what is
@@ -197,12 +228,12 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   origin. Guns snap to the path of the bullet when they shoot.
 - Randomness comes from the number of shots someone made, not from the tick, so that clients predict it correctly.
 - There is no limit yet to how often guns can be reloaded.
-- Where players can't see, but on their level or outside below them (`shows` in `game.rs`), shots are drawn as a round burst and impacts as growing rings, as if heard
-  (`Layer::Heard`, which is only drawn out of sight). Everything else about them stays hidden.
+- Where players can't see, but on their level or outside below them (`shows` in `game.rs`), shots and impacts are drawn as noises (see Noises).
+  Everything else about them stays hidden.
 - Holes, sparks, blood and flashes are only in the client (`effects.rs`). Flashes are real lights with shadows for a moment.
 
 ### Sounds
-- `sounds.rs` makes all sounds from code when the game starts. They are placeholders. `Game` decides what is heard (`Noise`),
+- `sounds.rs` makes all sounds from code when the game starts. They are placeholders. `Game` decides what is heard (`Playing`),
   and `Speaker` plays it: with `cpal`, or with Web Audio in browsers. Save them with `--sounds FOLDER`; `--video` records them too.
 
 ### Stations, displays and flight
@@ -233,7 +264,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Try it with `mouse:display rclick` in a script.
 - `Column`s are obstacles, loaded from the biome: the ship collides with them, which damages the walls and machines close to where
   it hit. The ship map shows that. Ships collide as the convex shapes of `Plan::shell`. The towers from `megastructure.rs` are scenery below the ship.
-- The platform beside the ship (`Layout::landing`, `Biome::landing`) is a placeholder. Surfaces are solid for ships and
+- The platform beside the ship (`Layout::landing`, `Biome::landing`), with its maze, is a placeholder. Surfaces are solid for ships and
   debris, and the lowest rays of the radar see them.
 - `Debris` (`debris.rs`) drifts around the first ship. Its shape is made in the sim (`Debris::parts`),
   so the renderer and the radar agree on it.
