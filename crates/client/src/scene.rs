@@ -763,6 +763,24 @@ impl Scene {
         }
     }
 
+    /// Placeholder boxes, some with a strip of light around them.
+    pub fn add_obstacles(&mut self, world: &World, base: &Frame) {
+        for (id, obstacle) in &world.entities.obstacles {
+            let mut rng = Rng::of(world.seed, id.0.into());
+            let shape = obstacle.shape;
+            let yaw = shape.along.to_angle() - base.heading;
+            let at = |z: f32| base.to_local(shape.middle.extend(z));
+            let size = (shape.half * 2.0).extend(obstacle.top - obstacle.bottom);
+            let color = vec3(0.36, 0.38, 0.40).lerp(vec3(0.46, 0.36, 0.28), rng.unit());
+            self.solid_cubes.push(instance(at(obstacle.bottom), size, yaw, color, Layer::Outside));
+            if rng.unit() < 0.4 {
+                continue;
+            }
+            let (z, size) = (obstacle.top - 3.0, size.with_z(0.0) + vec3(0.4, 0.4, 0.5));
+            self.solid_cubes.push(instance(at(z), size, yaw, LAMP_COLOR, Layer::OutsideGlow));
+        }
+    }
+
     /// Keeps only the lamps closest to the player, as the shaders can't handle all of them.
     pub fn pick_lamps(&mut self, eye: Vec3) {
         self.lamps.sort_by(|a, b| a.pos.distance(eye).total_cmp(&b.pos.distance(eye)));

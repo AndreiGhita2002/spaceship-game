@@ -4,7 +4,7 @@
 use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Frame, Rng};
+use crate::{Frame, Rng, Slat};
 
 /// What the megastructure looks like around the ship. The debris is the same in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +65,15 @@ pub const GROUND_Z: f32 = -140.0;
 pub struct Column {
     pub pos: Vec2,
     pub radius: f32,
+}
+
+/// A solid box, turned any way. It has to cross the flight plane, as ships hit it at any height.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Obstacle {
+    pub shape: Slat,
+    /// Heights in the world.
+    pub bottom: f32,
+    pub top: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

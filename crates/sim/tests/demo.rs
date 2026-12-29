@@ -1906,3 +1906,42 @@ fn both_helms_steer_the_ship() {
         speed = now;
     }
 }
+
+/// A wall across the bow, turned a bit.
+fn with_obstacle() -> (World, Entity, Obstacle) {
+    let (mut world, me) = world();
+    let shape = Slat::between(vec2(-30.0, 38.0), vec2(30.0, 44.0), 8.0);
+    let obstacle = Obstacle { shape, bottom: -50.0, top: 5.0 };
+    let entity = world.entities.spawn();
+    world.entities.insert(entity, obstacle);
+    (world, me, obstacle)
+}
+
+#[test]
+fn obstacles_stop_ships_and_show_on_the_radar() {
+    let (mut world, _, obstacle) = with_obstacle();
+    for tick in 0..300 {
+        if tick < 150 {
+            world.frame_mut().vel.y = 20.0; // not for longer, or it slides past the end
+        }
+        run(&mut world, 1, PlayerInput::default());
+        let bow = world.frame().to_world(vec3(0.0, world.layout().hull.max.y, 0.0));
+        assert!(obstacle.shape.grow(-0.5).distance(bow.truncate()) > 0.0, "it went in");
+    }
+    assert!(!dents(&world).is_empty());
+    let near = |pos| obstacle.shape.distance(pos) < 0.8;
+    let seen = world.radar().echoes().filter(|echo| near(echo.pos)).count();
+    assert!(seen > 30, "{seen}");
+}
+
+#[test]
+fn debris_bounces_off_obstacles() {
+    let (mut world, _, obstacle) = with_obstacle();
+    let piece = world.entities.spawn();
+    world.entities.insert(piece, rock(vec2(0.0, 60.0), vec2(0.0, -3.0), 2.0));
+    for _ in 0..1200 {
+        run(&mut world, 1, PlayerInput::default());
+        assert!(obstacle.shape.distance(world.entities.debris[piece].pos) > 1.8);
+    }
+    assert!(world.entities.debris[piece].vel.y > 0.0);
+}

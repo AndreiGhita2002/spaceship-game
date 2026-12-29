@@ -613,6 +613,7 @@ impl Game {
         }
         scene.add_outside(view, &base, self.camera(eye, screen).eye);
         scene.add_columns(view, &base);
+        scene.add_obstacles(view, &base);
         scene.pick_lamps(eye);
         scene.add_debris(view, &base);
 

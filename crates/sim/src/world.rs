@@ -125,7 +125,13 @@ impl World {
 
     /// Replaces the surroundings of the ships.
     pub fn change_biome(&mut self, biome: Biome) {
-        let old: Vec<Entity> = self.entities.columns.entities().chain(self.surfaces()).collect();
+        let old: Vec<Entity> = self
+            .entities
+            .columns
+            .entities()
+            .chain(self.entities.obstacles.entities())
+            .chain(self.surfaces())
+            .collect();
         self.biome = biome;
         self.add_scenery();
         for entity in old {
@@ -325,6 +331,12 @@ impl World {
             wall: self.biome.wall(),
             ..Default::default()
         };
+        surroundings.slabs.extend(self.entities.obstacles.values().map(|obstacle| Slab {
+            frame: Frame::default(),
+            shape: obstacle.shape,
+            bottom: obstacle.bottom,
+            top: obstacle.top,
+        }));
         for on in self.surfaces() {
             let layout = &self.entities.structures[on].layout;
             let frame = self.entities.frames[on];
@@ -444,7 +456,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 5;
+    const PROTOCOL: u32 = 6;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {

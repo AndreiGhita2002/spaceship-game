@@ -39,7 +39,7 @@ pub use layout::{
     Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout, MachineKind,
     MachineSpot, Screen, Segment, Stairs, StationKind, StationSpot, WALL_THICKNESS,
 };
-pub use megastructure::{Biome, Column};
+pub use megastructure::{Biome, Column, Obstacle};
 pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};

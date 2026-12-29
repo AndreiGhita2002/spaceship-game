@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Machine, NavMesh, NavPoint, Parts,
-    Piece, Radar, Ship, Shooting, StationKind, Walls, megastructure::Column, shapes::Shape,
+    Piece, Radar, Ship, Shooting, StationKind, Walls,
+    megastructure::{Column, Obstacle},
+    shapes::Shape,
 };
 
 components! {
@@ -20,7 +22,7 @@ components! {
     /// - station: `Place`, `Station`
     /// - hatch: `Place`, `Door`
     /// - engine or battery: `Place`, `Machine`
-    /// - obstacle: `Column` or `Debris`
+    /// - obstacle: `Column`, `Obstacle` or `Debris`
     /// - bullet: `Bullet`
     pub struct Entities, EntitiesPatch {
         frames: Frame,
@@ -40,6 +42,7 @@ components! {
         doors: Door,
         machines: Machine,
         columns: Column,
+        obstacles: Obstacle,
         debris: Debris,
         bullets: Bullet,
     }
@@ -48,7 +51,7 @@ components! {
 // `Radar` and `Feet` have their own way.
 whole_components!(
     Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Npc, Station, Door,
-    Machine, Column, Debris, Bullet,
+    Machine, Column, Obstacle, Debris, Bullet,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.
