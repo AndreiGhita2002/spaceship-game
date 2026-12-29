@@ -216,7 +216,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   replaced each time the beam passes and fade in between. The map shows nothing else.
 - Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
   client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
-- `Column`s are obstacles, loaded from the biome: the ship collides with them, which damages the walls and machines close to where
+- `Column`s and `Obstacle`s (boxes) are loaded from the biome: the ship collides with them, which damages the walls and machines close to where
   it hit. The ship map shows that. Ships collide as the convex shapes of `Plan::shell`. The towers from `megastructure.rs` are scenery below the ship.
 - The platform beside the ship (`Layout::landing`, `Biome::landing`) is a placeholder. Surfaces are solid for ships and
   debris, and the lowest rays of the radar see them.
@@ -302,12 +302,17 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 
 ### Sectors
 - The plan: the world is an endless row of sectors, one loaded at a time, and the ship flies on to the next through an exit. There is no
-  way back. So far only the route exists (`sector.rs`), and `World` doesn't use it yet.
+  way back. So far there is the route (`sector.rs`) and what is in each sector (`sector_plan.rs`), but no way to
+  get from one to the next. `World::change_biome` shows them, always as if they were the first of a run.
 - A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
   before anything in the sector is made. Whatever makes a sector must find room for all of them first.
 - `Biome::exit_rules` says how many exits a biome has, and where they can lead, how likely and from which depth. The tests in
-  `sector.rs` check that nobody gets stuck. Add new biomes to `EVERY` there.
+  `sector.rs` check that nobody gets stuck. Add new biomes to `Biome::ALL`.
 - Use `Rng::of(seed, purpose)` with a new number for each purpose, so that changing one thing doesn't change others, like the route.
+- `SectorNode::plan` plans a sector without changing the world: first the exits, in slots along the edge, and then the rest. Ships start at
+  the origin facing +Y, and `ROUTE` metres to each side of the straight line to every exit stay empty. Exits aren't in the world yet.
+- Sectors either have walls, or `Biome::pull` brings ships back.
+- `Obstacle`s are solid boxes that cross the flight plane. Nobody can stand on them.
 
 ### Git
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.
