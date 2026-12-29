@@ -16,6 +16,7 @@ mod nav;
 mod pose;
 mod radar;
 mod rng;
+mod sector;
 mod shapes;
 mod ship;
 mod surroundings;
@@ -43,6 +44,7 @@ pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
+pub use sector::{ExitRules, Lead, SectorNode};
 pub use ship::{FlightMode, Ship};
 pub use world::*;
 
