@@ -1968,3 +1968,27 @@ fn biomes_of_sectors_bring_their_own_obstacles_and_take_them_away_again() {
     assert!(obstacles > 10 && debris == 0 && surfaces == 0);
     assert_eq!(go(Biome::Towers), (0, rocks, 1));
 }
+
+#[test]
+fn ships_are_pulled_back_into_sectors_without_walls() {
+    for biome in [Biome::Debug, Biome::Outside] {
+        let (mut world, _) = world();
+        run(&mut world, 1, PlayerInput { biome: Some(biome), ..Default::default() });
+        world.entities.debris = Store::default();
+        let ship = world.ship_id();
+        let edge = biome.bounds().max.y;
+        world.frame_mut().pos.y = edge - 100.0;
+        world.entities.ships[ship].mode = FlightMode::Cruise;
+        for _ in 0..1800 {
+            world.entities.ships[ship].throttle = 1.0;
+            run(&mut world, 1, PlayerInput::default());
+            let y = world.frame().pos.y;
+            assert!(y < edge + 90.0, "{biome:?}: {}", y - edge);
+        }
+        assert!(world.frame().pos.y > edge, "full thrust gets a bit further than the edge");
+        world.entities.ships[ship].throttle = 0.0;
+        run(&mut world, 1800, PlayerInput::default());
+        assert!(world.frame().pos.y < edge + 1.0);
+        assert!(dents(&world).is_empty(), "it does no damage");
+    }
+}

@@ -17,6 +17,10 @@ const CLEARING: f32 = 45.0;
 /// Between obstacles, so that ships fit through there too.
 const GAP: f32 = 30.0;
 const EDGE_WALL: f32 = 20.0;
+/// Per second squared.
+const EDGE_PULL: f32 = 0.5;
+/// In metres per second squared. More than any engine.
+const MAX_EDGE_PULL: f32 = 30.0;
 
 // What random numbers are for, see `Rng::of` and `sector.rs`.
 const SLOTS: u64 = 2;
@@ -51,6 +55,16 @@ impl Biome {
         let size = self.size();
         let min = vec2(-size.x * 0.5, -ENTRANCE);
         Rect { min, max: min + size }
+    }
+
+    /// How ships accelerate back into sectors without walls. It gets stronger further out, until
+    /// engines can't keep up.
+    pub(crate) fn pull(self, pos: Vec2) -> Vec2 {
+        if !matches!(self, Self::Debug | Self::Outside) {
+            return Vec2::ZERO;
+        }
+        let Rect { min, max } = self.bounds();
+        ((pos.clamp(min, max) - pos) * EDGE_PULL).clamp_length_max(MAX_EDGE_PULL)
     }
 }
 
