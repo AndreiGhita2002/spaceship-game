@@ -16,7 +16,7 @@ pub enum Biome {
     Concrete,
     /// Outside the megastructure, next to one of its walls, with nothing but stars beyond.
     Space,
-    /// Nothing at all, for testing. Like the next two, it is only a name so far: see `sector.rs`.
+    /// Nothing at all, for testing. This and the next two are for sectors: see `sector.rs`.
     Debug,
     /// Open space, with some rocks drifting around.
     Outside,
@@ -25,8 +25,14 @@ pub enum Biome {
 }
 
 impl Biome {
-    /// The ones that can be looked at. The rest have no scenery yet.
-    pub const ALL: [Self; 3] = [Self::Towers, Self::Concrete, Self::Space];
+    pub const ALL: [Self; 6] = [
+        Self::Towers,
+        Self::Concrete,
+        Self::Space,
+        Self::Debug,
+        Self::Outside,
+        Self::MaintenanceAccess,
+    ];
 
     /// The columns in this biome.
     pub fn columns(self) -> Vec<Column> {
@@ -38,9 +44,15 @@ impl Biome {
     }
 
     /// Where the landing platform is. Its near edge is beside the ship at the start, level with the
-    /// lower deck.
-    pub fn landing(self) -> Frame {
-        Frame::at(vec3(16.5, 4.0, LANDING_Z))
+    /// lower deck. The biomes of sectors have none.
+    pub fn landing(self) -> Option<Frame> {
+        let has_one = matches!(self, Self::Towers | Self::Concrete | Self::Space);
+        has_one.then(|| Frame::at(vec3(16.5, 4.0, LANDING_Z)))
+    }
+
+    /// Are there rocks drifting around the ship?
+    pub fn has_debris(self) -> bool {
+        !matches!(self, Self::Debug | Self::MaintenanceAccess)
     }
 
     /// Some biomes have an endless wall along the Y axis. Everything past this X is solid.

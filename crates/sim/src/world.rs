@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
-    Feet, Frame, Gates, HANDS, Item, Layout, Machine, NavPoint, Npc, Parts, Place, Radar, Ship,
-    Shooting, Station, StationKind, Structure, TICK_RATE, Walls, creatures, debris,
+    Feet, Frame, Gates, HANDS, Item, Layout, Machine, NavPoint, Npc, Parts, Place, Radar,
+    SectorNode, Ship, Shooting, Station, StationKind, Structure, TICK_RATE, Walls, creatures,
+    debris,
     input::{Event, PlayerInput},
     layout::raycast,
     megastructure::Biome,
@@ -52,10 +53,6 @@ impl World {
     pub fn demo(seed: u64) -> Self {
         let mut entities = Entities::default();
         let ship = spawn_ship(&mut entities, Layout::demo(), Frame::default());
-        for piece in debris::field(seed) {
-            let entity = entities.spawn();
-            entities.insert(entity, piece);
-        }
         let mut world = Self {
             tick: 0,
             seed,
@@ -65,6 +62,7 @@ impl World {
             players: BTreeMap::new(),
             entities,
         };
+        world.add_debris();
         world.add_scenery();
         let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)].map(|pos| NavPoint { deck: 0, pos });
         world.add_npc(creatures::human(), ship, patrol, 0.375);
@@ -110,14 +108,27 @@ impl World {
         spawn_ship(&mut self.entities, layout, frame)
     }
 
+    fn add_debris(&mut self) {
+        for piece in debris::field(self.seed) {
+            let entity = self.entities.spawn();
+            self.entities.insert(entity, piece);
+        }
+    }
+
     /// The obstacles and surfaces of the biome.
     fn add_scenery(&mut self) {
         for column in self.biome.columns() {
             let entity = self.entities.spawn();
             self.entities.insert(entity, column);
         }
+        let plan = SectorNode { seed: self.seed, biome: self.biome, depth: 0 }.plan();
+        for obstacle in plan.obstacles {
+            let entity = self.entities.spawn();
+            self.entities.insert(entity, obstacle);
+        }
+        let Some(frame) = self.biome.landing() else { return };
         let landing = self.entities.spawn();
-        self.entities.insert(landing, self.biome.landing());
+        self.entities.insert(landing, frame);
         let layout = Layout::landing();
         self.entities.insert(landing, Walls::whole(&layout));
         self.entities.insert(landing, Structure::new(layout));
@@ -132,8 +143,13 @@ impl World {
             .chain(self.entities.obstacles.entities())
             .chain(self.surfaces())
             .collect();
-        self.biome = biome;
+        let had_debris = std::mem::replace(&mut self.biome, biome).has_debris();
         self.add_scenery();
+        if !biome.has_debris() {
+            self.entities.debris = Default::default();
+        } else if !had_debris {
+            self.add_debris();
+        }
         for entity in old {
             self.entities.despawn(entity);
         }

@@ -920,11 +920,9 @@ impl Renderer {
             outside: vec4(
                 frame.background_light,
                 match frame.biome {
-                    Biome::Towers => 0.0,
+                    Biome::Towers | Biome::MaintenanceAccess => 0.0,
                     Biome::Concrete => 1.0,
-                    Biome::Space => 2.0,
-                    // They have no scenery yet.
-                    Biome::Debug | Biome::Outside | Biome::MaintenanceAccess => 2.0,
+                    Biome::Space | Biome::Debug | Biome::Outside => 2.0,
                 },
                 0.0,
                 0.0,

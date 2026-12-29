@@ -38,7 +38,7 @@ Starting point:
   --heading DEGREES   turn the ship, counter-clockwise
   --camera DEGREES    camera angle, 30 to 90
   --look X,Y          point the camera here instead of at the player
-  --biome NAME        towers, concrete or space
+  --biome NAME        towers, concrete, space, debug, outside or maintenance
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
   --scale PERCENT     render the scene with fewer pixels, 25 to 100
@@ -347,6 +347,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                     "towers" => Biome::Towers,
                     "concrete" => Biome::Concrete,
                     "space" => Biome::Space,
+                    "debug" => Biome::Debug,
+                    "outside" => Biome::Outside,
+                    "maintenance" => Biome::MaintenanceAccess,
                     other => return Err(format!("unknown biome '{other}'")),
                 }
             }

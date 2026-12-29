@@ -100,15 +100,6 @@ impl Biome {
 mod tests {
     use super::*;
 
-    const EVERY: [Biome; 6] = [
-        Biome::Towers,
-        Biome::Concrete,
-        Biome::Space,
-        Biome::Debug,
-        Biome::Outside,
-        Biome::MaintenanceAccess,
-    ];
-
     /// Everywhere that one can get to from a biome, by any number of exits.
     fn reachable(from: Biome) -> Vec<Biome> {
         let mut found = Vec::new();
@@ -126,7 +117,7 @@ mod tests {
 
     #[test]
     fn every_biome_has_a_way_out_at_any_depth() {
-        for biome in EVERY {
+        for biome in Biome::ALL {
             let ExitRules { count, leads } = biome.exit_rules();
             assert!(*count.start() >= 1 && !count.is_empty(), "{biome:?}");
             assert!(leads.iter().any(|lead| lead.min_depth == 0), "{biome:?}");
@@ -163,7 +154,7 @@ mod tests {
 
     #[test]
     fn exits_follow_the_rules_of_their_biome() {
-        for biome in EVERY {
+        for biome in Biome::ALL {
             let ExitRules { count, leads } = biome.exit_rules();
             for seed in 0..500 {
                 let depth = seed as u32 % 7;

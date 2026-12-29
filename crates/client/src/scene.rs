@@ -127,14 +127,15 @@ pub struct Palette {
 
 pub fn palette(biome: Biome) -> Palette {
     match biome {
-        Biome::Towers => {
+        // A placeholder for the second.
+        Biome::Towers | Biome::MaintenanceAccess => {
             Palette { unseen: vec3(0.206, 0.153, 0.166), remembered: vec3(0.62, 0.58, 0.66) }
         }
         Biome::Concrete => {
             Palette { unseen: vec3(0.525, 0.513, 0.489), remembered: vec3(0.50, 0.53, 0.60) }
         }
-        // Placeholders, except for the first.
-        Biome::Space | Biome::Debug | Biome::Outside | Biome::MaintenanceAccess => {
+        // Placeholders for the last two.
+        Biome::Space | Biome::Debug | Biome::Outside => {
             Palette { unseen: vec3(0.449, 0.417, 0.375), remembered: vec3(0.50, 0.53, 0.60) }
         }
     }
@@ -679,6 +680,9 @@ impl Scene {
         if let Some(wall) = world.biome.wall() {
             self.add_wall(world, base, wall, camera);
             return;
+        }
+        if world.biome != Biome::Towers {
+            return; // only obstacles
         }
         for tower in megastructure::towers_near(world.seed, base.pos, VIEW_DISTANCE) {
             let bottom = base.to_local(tower.top - Vec3::Z * tower.size.z);

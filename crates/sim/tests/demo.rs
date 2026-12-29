@@ -1945,3 +1945,26 @@ fn debris_bounces_off_obstacles() {
     }
     assert!(world.entities.debris[piece].vel.y > 0.0);
 }
+
+#[test]
+fn biomes_of_sectors_bring_their_own_obstacles_and_take_them_away_again() {
+    let mut world = World::demo(7);
+    world.add_player(P1);
+    // Someone on the platform, which these biomes don't have.
+    let platform = world.surfaces().next().unwrap();
+    let me = world.player(P1).unwrap();
+    world.entities.places[me] = Place { on: platform, deck: 0, pos: vec2(0.0, 0.0) };
+    let rocks = world.entities.debris.len();
+    let mut go = |biome| {
+        run(&mut world, 1, PlayerInput { biome: Some(biome), ..Default::default() });
+        run(&mut world, 60, PlayerInput::default());
+        assert_eq!(world.entities.places[me].on, world.ship_id());
+        let entities = &world.entities;
+        (entities.obstacles.len(), entities.debris.len(), world.surfaces().count())
+    };
+    assert_eq!(go(Biome::Debug), (0, 0, 0));
+    assert_eq!(go(Biome::Outside), (0, rocks, 0));
+    let (obstacles, debris, surfaces) = go(Biome::MaintenanceAccess);
+    assert!(obstacles > 10 && debris == 0 && surfaces == 0);
+    assert_eq!(go(Biome::Towers), (0, rocks, 1));
+}
