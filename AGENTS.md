@@ -300,6 +300,15 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
     ship, debris and radar. `space_sunshine` works out the shadow of the ship. The wall is
     cut off below the ship when it would be between the camera and the ship.
 
+### Sectors
+- The plan: the world is an endless row of sectors, one loaded at a time, and the ship flies on to the next through an exit. There is no
+  way back. So far only the route exists (`sector.rs`), and `World` doesn't use it yet.
+- A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
+  before anything in the sector is made. Whatever makes a sector must find room for all of them first.
+- `Biome::exit_rules` says how many exits a biome has, and where they can lead, how likely and from which depth. The tests in
+  `sector.rs` check that nobody gets stuck. Add new biomes to `EVERY` there.
+- Use `Rng::of(seed, purpose)` with a new number for each purpose, so that changing one thing doesn't change others, like the route.
+
 ### Git
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.
 
