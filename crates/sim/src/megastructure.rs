@@ -16,9 +16,16 @@ pub enum Biome {
     Concrete,
     /// Outside the megastructure, next to one of its walls, with nothing but stars beyond.
     Space,
+    /// Nothing at all, for testing. Like the next two, it is only a name so far: see `sector.rs`.
+    Debug,
+    /// Open space, with some rocks drifting around.
+    Outside,
+    /// Passages for whoever kept the megastructure running.
+    MaintenanceAccess,
 }
 
 impl Biome {
+    /// The ones that can be looked at. The rest have no scenery yet.
     pub const ALL: [Self; 3] = [Self::Towers, Self::Concrete, Self::Space];
 
     /// The columns in this biome.
@@ -26,7 +33,7 @@ impl Biome {
         match self {
             // Off the starboard bow: visible from the bridge, and in radar range.
             Self::Towers => vec![Column { pos: vec2(22.0, 60.0), radius: 7.0 }],
-            Self::Concrete | Self::Space => Vec::new(),
+            _ => Vec::new(),
         }
     }
 

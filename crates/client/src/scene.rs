@@ -133,7 +133,8 @@ pub fn palette(biome: Biome) -> Palette {
         Biome::Concrete => {
             Palette { unseen: vec3(0.525, 0.513, 0.489), remembered: vec3(0.50, 0.53, 0.60) }
         }
-        Biome::Space => {
+        // Placeholders, except for the first.
+        Biome::Space | Biome::Debug | Biome::Outside | Biome::MaintenanceAccess => {
             Palette { unseen: vec3(0.449, 0.417, 0.375), remembered: vec3(0.50, 0.53, 0.60) }
         }
     }

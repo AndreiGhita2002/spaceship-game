@@ -399,8 +399,8 @@ impl Palette {
     fn of(biome: Biome) -> Self {
         match biome {
             Biome::Towers => Self::Ink,
-            Biome::Concrete => Self::Rust,
-            Biome::Space => Self::Phosphor,
+            Biome::Concrete | Biome::MaintenanceAccess => Self::Rust,
+            Biome::Space | Biome::Debug | Biome::Outside => Self::Phosphor,
         }
     }
 

@@ -923,6 +923,8 @@ impl Renderer {
                     Biome::Towers => 0.0,
                     Biome::Concrete => 1.0,
                     Biome::Space => 2.0,
+                    // They have no scenery yet.
+                    Biome::Debug | Biome::Outside | Biome::MaintenanceAccess => 2.0,
                 },
                 0.0,
                 0.0,
