@@ -777,11 +777,23 @@ impl Scene {
             let size = (shape.half * 2.0).extend(obstacle.top - obstacle.bottom);
             let color = vec3(0.36, 0.38, 0.40).lerp(vec3(0.46, 0.36, 0.28), rng.unit());
             self.solid_cubes.push(instance(at(obstacle.bottom), size, yaw, color, Layer::Outside));
-            if rng.unit() < 0.4 {
+            if rng.unit() < 0.3 && size.truncate().max_element() < 150.0 {
                 continue;
             }
-            let (z, size) = (obstacle.top - 3.0, size.with_z(0.0) + vec3(0.4, 0.4, 0.5));
-            self.solid_cubes.push(instance(at(z), size, yaw, LAMP_COLOR, Layer::OutsideGlow));
+            let (z, strip) = (obstacle.top - 2.0, size.with_z(0.0) + vec3(0.5, 0.5, 0.8));
+            self.solid_cubes.push(instance(at(z), strip, yaw, LAMP_COLOR, Layer::OutsideGlow));
+            // Above it, so that it lights up its roof and whatever is around.
+            let long = if shape.half.x >= shape.half.y {
+                shape.along * size.x
+            } else {
+                shape.along.perp() * size.y
+            };
+            let count = (long.length() / 60.0).ceil();
+            for i in 0..count as usize {
+                let along = long * ((i as f32 + 0.5) / count - 0.5);
+                let pos = at(obstacle.top + 9.0) + base.turn_to_local(along).extend(0.0);
+                self.lamps.push(Light { pos, range: 90.0, color: LAMP_COLOR * 1.5, turn: 0.0 });
+            }
         }
     }
 
