@@ -17,6 +17,7 @@ mod pose;
 mod radar;
 mod rng;
 mod sector;
+mod sector_plan;
 mod shapes;
 mod ship;
 mod surroundings;
@@ -45,6 +46,7 @@ pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
 pub use sector::{ExitRules, Lead, SectorNode};
+pub use sector_plan::{Exit, SectorPlan};
 pub use ship::{FlightMode, Ship};
 pub use world::*;
 
