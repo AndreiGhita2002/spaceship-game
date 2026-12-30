@@ -2,6 +2,7 @@
 
 mod biomes;
 mod body;
+mod cells;
 pub mod creatures;
 mod damage;
 mod debris;
@@ -29,11 +30,12 @@ mod surroundings;
 mod systems;
 mod world;
 
-pub use biomes::{BiomeRules, Edge, Lead};
+pub use biomes::{BiomeRules, Edge, Hollow, Lead, Link, Passages};
 pub use body::{
     Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece, Posture,
     Role, Stance, Tumble,
 };
+pub use cells::{CELL, Cell, Cells};
 pub use damage::{Condition, Machine, Target, Toughness, Walls, after_armour};
 pub use debris::{Debris, DebrisPart};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};

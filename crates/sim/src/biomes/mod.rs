@@ -6,9 +6,10 @@
 
 mod concrete;
 mod debug;
-mod outside;
-mod space;
 mod maintenance_access;
+mod outside;
+mod passages;
+mod space;
 mod tools;
 mod towers;
 
@@ -16,6 +17,7 @@ use std::ops::RangeInclusive;
 
 use glam::{Vec2, vec2};
 
+pub use passages::{Hollow, Link, Passages};
 pub(crate) use tools::Sketch;
 
 use crate::{Biome, Rect, sector_plan::ENTRANCE};
