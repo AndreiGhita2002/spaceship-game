@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
-use sim::{Anatomy, BodyPlan, Entity, Limb, Parts, PlayerId, Pose, Role, World};
+use sim::{Anatomy, BodyPlan, Entity, Limb, Parts, Pose, Role, World};
 
 use crate::{
     game::clock,
@@ -87,8 +87,9 @@ pub struct Look {
 
 impl Look {
     /// `hurt` is 0..1 and flashes white.
-    pub fn new(player: Option<PlayerId>, layer: Layer, alive: bool, hurt: f32) -> Self {
-        let color = player.map_or(vec3(0.75, 0.1, 0.08), crew_color);
+    /// `suit` is as in `Crew`, and creatures have none.
+    pub fn new(suit: Option<u8>, layer: Layer, alive: bool, hurt: f32) -> Self {
+        let color = suit.map_or(vec3(0.75, 0.1, 0.08), suit_color);
         let color = if alive { color } else { color * 0.45 };
         Self { color: color.lerp(Vec3::splat(1.5), hurt), layer }
     }
@@ -178,7 +179,7 @@ pub fn person(
         let (plan, parts) = (&entities.anatomies[piece], &entities.parts[piece]);
         let turn = yaw * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
         let limbs = what.limbs(plan, parts, pose.hold, turn);
-        let look = Look::new(what.player, look.layer, true, 0.0);
+        let look = Look::new(what.suit, look.layer, true, 0.0);
         all.extend(boxes(plan, &limbs, [Vec3::Z; 2], look));
     }
     all
@@ -188,7 +189,7 @@ pub fn person(
 pub fn piece(world: &World, piece: Entity, now: f32, layer: Layer) -> Vec<Instance> {
     let entities = &world.entities;
     let Some(limbs) = world.piece_limbs(piece, now) else { return Vec::new() };
-    let look = Look::new(entities.pieces[piece].player, layer, true, 0.0);
+    let look = Look::new(entities.pieces[piece].suit, layer, true, 0.0);
     boxes(&entities.anatomies[piece], &limbs, [Vec3::Z; 2], look)
 }
 
@@ -207,8 +208,8 @@ pub fn outline(plan: &Anatomy) -> Vec<Vec<(Vec2, Vec2, f32)>> {
 }
 
 /// So that players can tell each other apart.
-fn crew_color(player: PlayerId) -> Vec3 {
-    let colors = [
+pub fn suit_color(suit: u8) -> Vec3 {
+    let colors: [Vec3; sim::SUITS as usize] = [
         vec3(0.25, 0.5, 0.95),
         vec3(0.95, 0.65, 0.15),
         vec3(0.3, 0.8, 0.4),
@@ -216,5 +217,5 @@ fn crew_color(player: PlayerId) -> Vec3 {
         vec3(0.2, 0.8, 0.85),
         vec3(0.9, 0.45, 0.6),
     ];
-    colors[player.0 as usize % colors.len()]
+    colors[usize::from(suit) % colors.len()]
 }

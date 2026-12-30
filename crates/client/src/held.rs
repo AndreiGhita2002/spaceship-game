@@ -31,6 +31,8 @@ impl Model {
             Item::Pistol => (vec3(0.34, 0.08, 0.13), vec3(0.08, 0.08, 0.1)),
             Item::Rifle => (vec3(0.85, 0.08, 0.14), vec3(0.09, 0.11, 0.08)),
             Item::Shotgun => (vec3(0.75, 0.13, 0.12), vec3(0.16, 0.09, 0.05)),
+            // Nobody holds these.
+            Item::Turret => (vec3(0.5, 0.2, 0.2), Vec3::splat(0.2)),
             Item::Wrench => (vec3(0.5, 0.1, 0.06), vec3(0.5, 0.2, 0.12)),
         };
         Self { middle: Vec3::X * size.x * 0.25, size, color }

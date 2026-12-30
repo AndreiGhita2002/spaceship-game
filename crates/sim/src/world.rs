@@ -6,16 +6,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
-    Feet, Frame, Gates, HANDS, Item, Layout, Machine, NavPoint, Npc, Parts, Place, Radar,
-    SectorNode, Ship, Shooting, Station, StationKind, Structure, TICK_RATE, Walls, creatures,
-    debris,
+    Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc,
+    Parts, Place, Printer, Radar, Ship, Shooting, Station, StationKind, Structure, TICK_RATE,
+    Turret, Walls, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
+    maze::Maze,
     megastructure::Biome,
     surroundings::{Slab, Surroundings},
     systems,
 };
 
+/// How many colours there are for `Crew::suit`.
+pub const SUITS: u32 = 6;
+
+/// Guards walk at this part of their speed, and rest this many seconds at each end of their way.
+const GUARD_PACE: f32 = 0.32;
+const GUARD_REST: f32 = 3.0;
 const INTERACT_RANGE: f32 = 1.6;
 /// Hatches can also be worked from the other side of a gap.
 const HATCH_RANGE: f32 = 2.6;
@@ -64,10 +71,6 @@ impl World {
         };
         world.add_debris();
         world.add_scenery();
-        let patrol = [vec2(2.6, -3.0), vec2(2.6, 3.6)].map(|pos| NavPoint { deck: 0, pos });
-        world.add_npc(creatures::human(), ship, patrol, 0.375);
-        let patrol = [vec2(-4.6, -8.8), vec2(4.4, -5.2)].map(|pos| NavPoint { deck: 0, pos });
-        world.add_npc(creatures::spider(), ship, patrol, 0.6);
         world
     }
 
@@ -93,8 +96,41 @@ impl World {
     ) -> Entity {
         let NavPoint { deck, pos } = patrol[0];
         let npc = self.add_body(plan, Place { on, deck, pos }, 0.0);
-        self.entities.insert(npc, Npc { patrol, target: 1, path: Vec::new(), pace });
+        let path = Vec::new();
+        self.entities.insert(npc, Npc { patrol, target: 1, path, pace, rest: 0.0, rests_until: 0 });
         npc
+    }
+
+    /// A new body for a player, with everything they need. They leave the old one, if any.
+    pub(crate) fn add_crew(&mut self, player: PlayerId, place: Place, suit: u8) {
+        use Item::*;
+        let person = self.add_body(self.crew.clone(), place, std::f32::consts::FRAC_PI_2);
+        let inventory = [None, Some(Pistol), Some(Rifle), Some(Shotgun), Some(Wrench)];
+        let shooting = Shooting::full(&inventory);
+        let selected = HANDS;
+        self.entities.insert(
+            person,
+            Crew { player: Some(player), suit, inventory, selected, carrying: None, shooting },
+        );
+        self.players.insert(player, person);
+    }
+
+    /// Someone who guards a place with a gun, and attacks players.
+    pub fn add_guard(
+        &mut self,
+        plan: BodyPlan,
+        on: Entity,
+        patrol: [NavPoint; 2],
+        gun: Item,
+    ) -> Entity {
+        let guard = self.add_npc(plan, on, patrol, GUARD_PACE);
+        self.entities.npcs[guard].rest = GUARD_REST;
+        let inventory = [None, Some(gun), None, None, None];
+        let shooting = Shooting::full(&inventory);
+        let crew = Crew { player: None, suit: 0, inventory, selected: 1, carrying: None, shooting };
+        self.entities.insert(guard, crew);
+        self.entities.insert(guard, Mind::default());
+        guard
     }
 
     /// Gives a player a new body where they started. The old one disappears.
@@ -129,19 +165,39 @@ impl World {
         let Some(frame) = self.biome.landing() else { return };
         let landing = self.entities.spawn();
         self.entities.insert(landing, frame);
-        let layout = Layout::landing();
+        let mut maze = Maze::new(self.seed, Layout::MAZE, Layout::MAZE_WIDTH);
+        let layout = Layout::landing(&maze);
         self.entities.insert(landing, Walls::whole(&layout));
         self.entities.insert(landing, Structure::new(layout));
+        let guns = [Item::Pistol, Item::Rifle, Item::Shotgun];
+        for (patrol, gun) in maze.patrols().into_iter().zip(guns.into_iter().cycle()) {
+            let patrol = patrol.map(|pos| NavPoint { deck: 0, pos });
+            self.add_guard(creatures::human(), landing, patrol, gun);
+        }
+    }
+
+    /// Removes a surface or a ship. Players on it start again, and everything else there is gone.
+    pub fn remove(&mut self, structure: Entity) {
+        let Self { entities, spawn, .. } = self;
+        entities.despawn(structure);
+        let there = entities.places.iter().filter(|(_, place)| place.on == structure);
+        for entity in there.map(|(entity, _)| entity).collect::<Vec<_>>() {
+            match entities.crews.get(entity).is_some_and(|crew| crew.player.is_some()) {
+                true => entities.places[entity] = *spawn,
+                false => entities.despawn(entity),
+            }
+        }
     }
 
     /// Replaces the surroundings of the ships.
     pub fn change_biome(&mut self, biome: Biome) {
-        let old: Vec<Entity> = self
+        let columns: Vec<Entity> = self
             .entities
             .columns
             .entities()
             .chain(self.entities.obstacles.entities())
-            .chain(self.surfaces())
+            .collect();
+        let surfaces: Vec<Entity> = self.surfaces()
             .collect();
         let had_debris = std::mem::replace(&mut self.biome, biome).rules().debris;
         self.add_scenery();
@@ -150,17 +206,9 @@ impl World {
         } else if !had_debris {
             self.add_debris();
         }
-        for entity in old {
-            self.entities.despawn(entity);
-        }
+        columns.into_iter().for_each(|column| self.entities.despawn(column));
+        surfaces.into_iter().for_each(|surface| self.remove(surface));
         self.entities.radars.values_mut().for_each(Radar::forget_echoes);
-        // Whoever was standing on something that is gone.
-        let Self { entities, spawn, .. } = self;
-        for (_, place) in &mut entities.places {
-            if !entities.structures.has(place.on) {
-                *place = *spawn;
-            }
-        }
     }
 
     /// Everything with a structure that isn't a ship.
@@ -386,6 +434,11 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
             let station = entities.spawn();
             entities.insert(station, Place { on: ship, deck, pos: spot.pos });
             entities.insert(station, Station { kind: spot.kind, user: None });
+            match spot.kind {
+                StationKind::Printer => entities.insert(station, Printer::default()),
+                StationKind::Locker => entities.insert(station, Locker::default()),
+                _ => {}
+            }
         }
         for (hatch, gate) in floor.hatches.iter().zip(gates.by_ref()) {
             let door = entities.spawn();
@@ -397,6 +450,10 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
             let health = spot.kind.toughness().health;
             entities.insert(machine, Place { on: ship, deck, pos: spot.shape.middle });
             entities.insert(machine, Machine { kind: spot.kind, shape: spot.shape, health });
+            if let MachineKind::Turret(_) = spot.kind {
+                entities.insert(machine, Turret::default());
+                entities.insert(machine, Radar::default());
+            }
         }
     }
     entities.insert(ship, frame);
@@ -472,7 +529,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 6;
+    const PROTOCOL: u32 = 7;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -480,18 +537,12 @@ impl Simulation for World {
     }
 
     fn join(&mut self, player: PlayerId) {
-        use Item::*;
         // Beside each other, so that everyone can be seen.
         let side = [0.0, -1.0, 1.0, -2.0, 2.0][self.players.len() % 5];
         let mut place = self.spawn;
         place.pos.x += side;
         let place = place.at(self.entities.structures[place.on].nav.nearest(place.point()));
-        let person = self.add_body(self.crew.clone(), place, std::f32::consts::FRAC_PI_2);
-        let inventory = [None, Some(Pistol), Some(Rifle), Some(Shotgun), Some(Wrench)];
-        let shooting = Shooting::full(&inventory);
-        self.entities
-            .insert(person, Crew { player, inventory, selected: HANDS, carrying: None, shooting });
-        self.players.insert(player, person);
+        self.add_crew(player, place, (player.0 % SUITS) as u8);
     }
 
     fn leave(&mut self, player: PlayerId) {
@@ -526,9 +577,10 @@ impl Simulation for World {
             Event::Shot { shooter: person, .. }
             | Event::Hit { shooter: person, .. }
             | Event::Gun { person, .. }
+            | Event::Landed { person }
             | Event::Repair { person, .. }
             | Event::Broke { by: Some(person), .. } => {
-                self.entities.crews.get(*person).map(|crew| crew.player)
+                self.entities.crews.get(*person).and_then(|crew| crew.player)
             }
             Event::Impact { .. } | Event::Broke { by: None, .. } => None,
         }

@@ -10,6 +10,7 @@ mod effects;
 mod feeds;
 mod game;
 mod gpu;
+mod heard;
 mod held;
 mod hud;
 mod input;

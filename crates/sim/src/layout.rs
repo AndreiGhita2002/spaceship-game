@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AGENT_RADIUS, Condition, Gates, Ledge, NavMesh, NavPolygon, Rect, Rng, Slat, Toughness,
+    maze::{Maze, Run},
     shapes::{self, Shape},
 };
 
@@ -13,6 +14,8 @@ pub enum BlockKind {
     Window,
     /// A wall that shows what a camera outside sees, as if it was a window. See `Screen`.
     Screen,
+    /// A low wall. Whoever crouches behind it can't be seen, and whoever stands can shoot over it.
+    Cover,
     /// Low clutter: blocks bodies, and bullets that fly low.
     Furniture,
     /// See `Machine`. Like furniture.
@@ -34,6 +37,7 @@ impl BlockKind {
             Self::Wall | Self::Window | Self::Screen | Self::Hatch => DECK_HEIGHT,
             Self::Furniture => 0.6,
             Self::Machine => 1.1,
+            Self::Cover => COVER_HEIGHT,
             Self::Breach => BREACH_HEIGHT,
         }
     }
@@ -44,7 +48,7 @@ impl BlockKind {
         match self {
             Self::Wall | Self::Screen | Self::Hatch => 1.3,
             Self::Window => 0.35,
-            Self::Furniture | Self::Machine | Self::Breach => self.height(),
+            Self::Cover | Self::Furniture | Self::Machine | Self::Breach => self.height(),
         }
     }
 }
@@ -67,7 +71,7 @@ pub struct Segment {
     pub bend: f32,
     /// How far it sticks out past its ends, to close corners.
     pub past: [f32; 2],
-    /// `Wall`, `Window` or `Screen`.
+    /// `Wall`, `Window`, `Screen` or `Cover`.
     pub kind: BlockKind,
     /// Is the outside on the other side?
     pub hull: bool,
@@ -95,6 +99,7 @@ impl Segment {
     pub fn toughness(&self) -> Toughness {
         match self.kind {
             BlockKind::Window | BlockKind::Screen => Toughness { health: 60.0, armour: 15.0 },
+            BlockKind::Cover => Toughness { health: 100.0, armour: 15.0 },
             _ => Toughness { health: 150.0, armour: 15.0 },
         }
     }
@@ -159,6 +164,11 @@ pub enum MachineKind {
     /// On the hull, for the screen that shows what it sees. Every one has its own number, so
     /// `World::working` tells how good its picture is. It looks to the left of its `along`.
     Camera(u8),
+    /// Makes the air on the ship.
+    LifeSupport,
+    /// On the hull, for the station with the same number. It also looks to the left of its `along`.
+    /// See `Turret`.
+    Turret(u8),
 }
 
 impl MachineKind {
@@ -167,6 +177,8 @@ impl MachineKind {
             Self::Engine => Toughness { health: 240.0, armour: 16.0 },
             Self::Battery => Toughness { health: 120.0, armour: 15.0 },
             Self::Camera(_) => Toughness { health: 60.0, armour: 15.0 },
+            Self::LifeSupport => Toughness { health: 160.0, armour: 15.0 },
+            Self::Turret(_) => Toughness { health: 160.0, armour: 16.0 },
         }
     }
 }
@@ -202,6 +214,14 @@ impl Screen {
 pub enum StationKind {
     Helm,
     Radar,
+    /// Where the turret with this number is controlled.
+    Turret(u8),
+    /// A tube that heals whoever stands in it.
+    Healer,
+    /// Prints new bodies for the dead, by itself. Using it changes how someone looks.
+    Printer,
+    /// Keeps items.
+    Locker,
 }
 
 /// Where a station is. Who is using it is in the `Station` component.
@@ -248,6 +268,10 @@ pub enum DisplayKind {
     ShipMap,
     /// What the radar has found around the ship.
     EnvironmentMap,
+    /// How much air there is.
+    Air,
+    /// What the radar of the turret with this number sees.
+    GunRadar(u8),
 }
 
 /// A screen set into the floor. It can be walked on, which blocks the view of it.
@@ -255,6 +279,28 @@ pub enum DisplayKind {
 pub struct Display {
     pub kind: DisplayKind,
     pub rect: Rect,
+}
+
+/// A small display on a wall. It breaks together with the segment that it hangs on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Panel {
+    pub kind: DisplayKind,
+    /// Among the segments of the deck.
+    pub segment: usize,
+    /// Is it on the left, on the way from the first end of the segment to the second?
+    pub left: bool,
+}
+
+impl Panel {
+    /// The middle of the wall behind it, and which way it faces.
+    pub fn spot(&self, deck: &Deck) -> (Vec2, Vec2) {
+        let segment = &deck.segments[self.segment];
+        let left = segment.shape().along.perp();
+        // The middle of round walls is further to the right than that of their ends.
+        let out = segment.length() * 0.5 * (segment.bend * 0.25).tan();
+        let facing = if self.left { left } else { -left };
+        (segment.middle() - left * out, facing)
+    }
 }
 
 /// One floor.
@@ -269,6 +315,7 @@ pub struct Deck {
     pub stations: Vec<StationSpot>,
     pub hatches: Vec<Hatch>,
     pub displays: Vec<Display>,
+    pub panels: Vec<Panel>,
     /// Ceiling lights, or lamp posts where there is no ceiling.
     pub lights: Vec<Vec2>,
 }
@@ -310,6 +357,8 @@ pub const DECK_HEIGHT: f32 = 2.5;
 pub const WALL_THICKNESS: f32 = 0.3;
 /// Walls are cut into segments of about this length.
 const SEGMENT: f32 = 1.5;
+/// Guns are held above this by those who stand, and below it by those who crouch.
+pub const COVER_HEIGHT: f32 = 0.92;
 /// Below holes in damaged walls.
 const BREACH_HEIGHT: f32 = 0.4;
 /// Between stairs and the edge of the floor above them.
@@ -322,8 +371,10 @@ enum Gap {
     Window(f32, f32),
     /// Like a window with the picture of a camera. On the left?
     Monitor(f32, f32, u8, bool),
+    /// Low, to hide behind.
+    Low(f32, f32),
 }
-use Gap::{Door, Monitor, Window};
+use Gap::{Door, Low, Monitor, Window};
 
 /// Of the demo ship, at the bow on the starboard side.
 const CURVE: f32 = 4.0;
@@ -355,8 +406,9 @@ impl Layout {
         ship
     }
 
-    /// An open platform next to where the ship starts. Placeholder: a hut and some crates.
-    pub fn landing() -> Self {
+    /// An open platform next to where the ship starts, with a maze at one end. Placeholder: a hut and
+    /// some crates.
+    pub fn landing(maze: &Maze) -> Self {
         let mut deck = Deck::default();
         let corners = [true; 2];
         deck.wall_x(4.0, [3.0, 8.0], corners, &[]);
@@ -368,9 +420,29 @@ impl Layout {
         deck.furniture(vec2(1.0, -13.0), vec2(4.0, -11.6));
         deck.furniture(vec2(5.6, 8.0), vec2(7.6, 9.4));
         deck.lights.extend([vec2(-3.0, 9.0), vec2(0.0, -4.0)]);
-        let outline = Rect::new(vec2(-9.5, -17.0), vec2(9.5, 17.0)).corners().to_vec();
+        let end = Self::MAZE.y - maze.depth();
+        let outline = Rect::new(vec2(-9.5, end), vec2(9.5, 17.0)).corners().to_vec();
+
+        let doors = maze.entrances().map(|x| Door(x - 0.9, x + 0.9));
+        deck.wall_x(Self::MAZE.y, [-9.5, 9.5], corners, &doors);
+        deck.wall_x(end, [-9.5, 9.5], corners, &[]);
+        deck.wall_y(-9.5, [end, Self::MAZE.y], corners, &[]);
+        deck.wall_y(9.5, [end, Self::MAZE.y], corners, &[]);
+        for Run { along_x, at, range, low } in maze.runs() {
+            let gaps = Vec::from_iter(low.then_some(Low(range[0], range[1])));
+            match along_x {
+                true => deck.wall_x(at, range, corners, &gaps),
+                false => deck.wall_y(at, range, corners, &gaps),
+            }
+        }
+        deck.wall_x(-13.4, [-6.4, -2.4], [false; 2], &[Low(-6.4, -2.4)]);
+        deck.lights.extend(maze.lamps());
         Self::new(outline, vec![deck])
     }
+
+    /// The corner of the landing where the maze starts, and how wide it is.
+    pub(crate) const MAZE: Vec2 = vec2(-9.5, -17.0);
+    pub(crate) const MAZE_WIDTH: f32 = 19.0;
 
     /// Is this above or below its floors?
     pub fn covers(&self, pos: Vec2) -> bool {
@@ -392,8 +464,9 @@ impl Layout {
     /// What other things bump into: the hull, and what sticks out of it. All convex.
     pub(crate) fn shell(&self) -> Vec<Shape> {
         let machines = self.decks.iter().flat_map(|deck| &deck.machines);
-        // Cameras are too small to matter.
-        let large = machines.filter(|spot| !matches!(spot.kind, MachineKind::Camera(_)));
+        // Cameras and turrets are too small to matter.
+        let small = |kind| matches!(kind, MachineKind::Camera(_) | MachineKind::Turret(_));
+        let large = machines.filter(|spot| !small(spot.kind));
         let outside = large.filter(|spot| !self.covers(spot.shape.middle));
         let shapes = outside.map(|spot| spot.shape.corners().to_vec());
         [self.outline.clone()].into_iter().chain(shapes).collect()
@@ -592,13 +665,16 @@ fn free_rectangles(area: Rect, solid: &[Rect]) -> Vec<Rect> {
 
 impl Deck {
     /// Lookout with the radar and a second helm at the bow, engine room at the stern. The bridge is in the middle: it has
-    /// no windows, but screens all around. A corridor and the hall go past it.
+    /// no windows, but screens all around. A corridor and the hall go past it. Gunners sit at windows on
+    /// both sides, and life support is in the engine room.
     fn main() -> Self {
         let mut deck = Self::default();
         deck.stations.extend([
             StationSpot { kind: StationKind::Helm, pos: vec2(-0.75, -1.0) },
             StationSpot { kind: StationKind::Helm, pos: vec2(0.0, 7.2) },
             StationSpot { kind: StationKind::Radar, pos: vec2(3.8, 5.8) },
+            StationSpot { kind: StationKind::Turret(0), pos: vec2(-5.0, 0.5) },
+            StationSpot { kind: StationKind::Turret(1), pos: vec2(4.9, -7.0) },
         ]);
         let display = |kind, a, b| Display { kind, rect: Rect::new(a, b) };
         deck.displays.extend([
@@ -606,6 +682,8 @@ impl Deck {
             display(DisplayKind::Telemetry, vec2(-1.7, 7.9), vec2(1.7, 9.6)),
             display(DisplayKind::ShipMap, vec2(-5.6, 6.7), vec2(-2.1, 9.5)),
             display(DisplayKind::EnvironmentMap, vec2(1.95, 6.3), vec2(4.55, 8.9)),
+            display(DisplayKind::GunRadar(0), vec2(-5.75, 1.15), vec2(-3.85, 3.05)),
+            display(DisplayKind::GunRadar(1), vec2(2.5, -8.0), vec2(4.4, -6.1)),
         ]);
         deck.lights.extend([
             vec2(-3.0, 7.5), // lookout
@@ -632,28 +710,34 @@ impl Deck {
         deck.wall_x(2.5, [-3.5, 2.0], corners, &[Monitor(-3.2, 1.7, 0, false)]);
         deck.wall_y(2.0, [-4.0, 2.5], ends, &[Door(-3.7, -2.0), Monitor(-1.8, 2.2, 2, true)]);
         deck.wall_y(-3.5, [-4.0, 2.5], ends, &[Monitor(-3.7, 2.2, 3, false)]);
+        // In the engine room, next to the door.
+        deck.panel(DisplayKind::Air, vec2(5.1, -4.0), Vec2::NEG_Y);
         deck.camera(0, vec2(1.65, 10.0), Vec2::Y);
         deck.camera(1, vec2(0.0, -10.0), Vec2::NEG_Y);
         deck.camera(2, vec2(6.0, 4.0), Vec2::X);
         deck.camera(3, vec2(-6.0, 3.5), Vec2::NEG_X);
+        deck.turret(0, vec2(-6.0, -2.8), Vec2::NEG_X);
+        deck.turret(1, vec2(6.0, -9.0), Vec2::X);
 
         deck.furniture(vec2(-5.6, -3.6), vec2(-4.9, -1.8)); // bunk
         deck.furniture(vec2(-5.6, 3.9), vec2(-3.8, 4.7)); // bunk
         deck.furniture(vec2(4.6, 3.6), vec2(5.6, 4.6)); // crate
         let rect = Rect::new(vec2(-3.5, -8.0), vec2(-1.1, -6.6));
         deck.machines.push(MachineSpot { kind: MachineKind::Battery, shape: rect.into() });
+        let rect = Rect::new(vec2(0.4, -9.7), vec2(2.6, -8.5));
+        deck.machines.push(MachineSpot { kind: MachineKind::LifeSupport, shape: rect.into() });
         deck
     }
 
-    /// Cargo bay at the bow, workshop and stair landing amidships, storage at the stern.
+    /// Cargo bay at the bow, medbay and stair landing amidships, two bedrooms at the stern.
     fn lower() -> Self {
         let mut deck = Self::default();
         deck.lights.extend([
             vec2(-3.0, 6.0), // cargo bay
             vec2(3.0, 6.0),
-            vec2(-3.5, -1.75), // workshop
+            vec2(-3.5, -1.75), // medbay
             vec2(2.0, -1.5),   // landing
-            vec2(-2.8, -7.7),  // storage
+            vec2(-2.8, -7.7),  // bedrooms
             vec2(2.8, -7.7),
         ]);
         let (corners, ends) = ([true; 2], [false; 2]);
@@ -668,6 +752,8 @@ impl Deck {
         deck.camera(4, vec2(-6.0, 0.6), Vec2::NEG_X);
         deck.wall_x(-5.5, [-6.0, 6.0], ends, &[Door(1.0, 2.8)]);
         deck.wall_y(-1.0, [-5.5, 2.0], ends, &[Door(-2.6, -0.8)]);
+        // Where two segments of the window meet.
+        deck.wall_y(-2.0 / 3.0, [-10.0, -5.5], ends, &[Door(-8.8, -7.0)]);
         for x in [-3.2, 3.2] {
             // Up to the wall.
             let rect = Rect::new(vec2(x - 0.9, -12.2), vec2(x + 0.9, -10.15));
@@ -677,9 +763,16 @@ impl Deck {
         deck.furniture(vec2(-4.6, 7.0), vec2(-2.4, 9.0)); // cargo
         deck.furniture(vec2(-4.4, 4.0), vec2(-3.0, 5.4)); // cargo
         deck.furniture(vec2(2.2, 6.4), vec2(3.9, 8.2)); // cargo
-        deck.furniture(vec2(-5.6, 0.4), vec2(-2.6, 1.5)); // workbench
-        deck.furniture(vec2(-5.4, -9.4), vec2(-4.2, -6.6)); // shelves
-        deck.furniture(vec2(3.6, -9.4), vec2(5.4, -8.0)); // barrels
+        for (side, x) in [(-1.0, -5.75), (1.0, 5.05)] {
+            deck.furniture(vec2(x, -9.7), vec2(x + 0.7, -7.9)); // bunk
+            deck.furniture(vec2(x, -7.6), vec2(x + 0.7, -6.5)); // locker
+            let pos = vec2(side * 4.55, -7.1);
+            deck.stations.push(StationSpot { kind: StationKind::Locker, pos });
+        }
+        deck.stations.extend([
+            StationSpot { kind: StationKind::Healer, pos: vec2(-4.6, -0.2) },
+            StationSpot { kind: StationKind::Printer, pos: vec2(-4.6, -3.7) },
+        ]);
         deck
     }
 
@@ -701,6 +794,24 @@ impl Deck {
         let middle = at + facing * (WALL_THICKNESS * 0.5 + half.y);
         let shape = Slat { middle, along: -facing.perp(), half };
         self.machines.push(MachineSpot { kind: MachineKind::Camera(number), shape });
+    }
+
+    /// In the middle of the segment that is closest to a point. The walls have to be there already.
+    fn panel(&mut self, kind: DisplayKind, near: Vec2, facing: Vec2) {
+        let away = |segment: &Segment| segment.shape().distance(near);
+        let segments = self.segments.iter().enumerate();
+        let closest = segments.min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b)));
+        let (number, segment) = closest.expect("there are walls");
+        let left = segment.shape().along.perp().dot(facing) > 0.0;
+        self.panels.push(Panel { kind, segment: number, left });
+    }
+
+    /// Like `camera`.
+    fn turret(&mut self, number: u8, at: Vec2, facing: Vec2) {
+        let half = vec2(0.4, 0.4);
+        let middle = at + facing * (WALL_THICKNESS * 0.5 + half.y);
+        let shape = Slat { middle, along: -facing.perp(), half };
+        self.machines.push(MachineSpot { kind: MachineKind::Turret(number), shape });
     }
 
     fn furniture(&mut self, a: Vec2, b: Vec2) {
@@ -753,11 +864,13 @@ impl Deck {
         };
         let mut cursor = from;
         for gap in gaps {
-            let (Door(start, end) | Window(start, end) | Monitor(start, end, ..)) = *gap;
+            let (Door(start, end) | Window(start, end) | Low(start, end) | Monitor(start, end, ..)) =
+                *gap;
             add(cursor, start, BlockKind::Wall);
             match *gap {
                 Door(..) => {}
                 Window(..) => _ = add(start, end, BlockKind::Window),
+                Low(..) => _ = add(start, end, BlockKind::Cover),
                 Monitor(_, _, camera, left) => {
                     let numbers = add(start, end, BlockKind::Screen);
                     let (first, count) = (numbers.start, numbers.len());

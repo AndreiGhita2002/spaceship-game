@@ -16,7 +16,7 @@ use crate::{
     gpu::Gpu,
     hud::{self, Settings},
     input::Input,
-    sounds::{Noise, Speaker},
+    sounds::{Playing, Speaker},
 };
 
 struct App {
@@ -156,6 +156,11 @@ impl ApplicationHandler<Gpu> for App {
                     self.input.mouse_left(down);
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } if !for_hud => self.input.mouse_right(),
             WindowEvent::MouseWheel { delta, .. } if !for_hud => {
                 self.input.scroll += match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -182,7 +187,7 @@ impl App {
         if let Some(speaker) = &mut self.speaker {
             for noise in &frame.noises {
                 let volume = noise.volume * self.settings.volume / 100.0;
-                speaker.play(Noise { volume, ..*noise });
+                speaker.play(Playing { volume, ..*noise });
             }
         }
 

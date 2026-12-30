@@ -1,4 +1,5 @@
-//! Short-lived things that only the client knows: what bullets leave behind.
+//! Short-lived things that only the client knows: what bullets leave behind. What is heard of them is in
+//! `heard.rs`.
 
 use std::f32::consts::TAU;
 
@@ -16,10 +17,6 @@ const BARREL: f32 = 0.75;
 const STREAK: f32 = 2.6;
 const TRAIL_TIME: f32 = 0.22;
 const FLASH_TIME: f32 = 0.055;
-/// How far the rings of impacts out of sight grow, in metres.
-const RING: f32 = 1.1;
-const RING_TIME: f32 = 0.4;
-const BURST_TIME: f32 = 0.14;
 /// How long holes stay.
 const HOLE_TIME: f32 = 30.0;
 /// The oldest ones disappear.
@@ -29,15 +26,11 @@ enum Kind {
     /// Where a bullet flew. Without `shooter` once it is known where the muzzle was.
     Trail { shooter: Option<Entity>, to: Vec3 },
     /// Fire at the barrel of someone, in this direction.
-    Flash { shooter: Entity, dir: Vec3, size: f32 },
+    Flash { shooter: Option<Entity>, dir: Vec3, size: f32 },
     /// Flies and falls. Sparks glow.
     Bit { vel: Vec3, size: f32, color: Vec3, glows: bool, floor: f32 },
     /// Left where a bullet hit, or where blood landed.
     Stain { size: Vec3, color: Vec3 },
-    /// An impact out of sight: a ring that grows.
-    Ring { color: Vec3 },
-    /// A shot out of sight, the same to all sides.
-    Burst { size: f32 },
 }
 
 /// In the space of the frame of what it is on.
@@ -89,7 +82,9 @@ impl Effects {
         for effect in &mut self.all {
             match &mut effect.kind {
                 Kind::Flash { shooter, dir, .. } => {
-                    if let Some(muzzle) = held.muzzle(*shooter).filter(|m| m.on == effect.on) {
+                    if let Some(muzzle) =
+                        shooter.and_then(|who| held.muzzle(who)).filter(|m| m.on == effect.on)
+                    {
                         (effect.at, *dir) = (muzzle.at, muzzle.dir);
                     }
                 }
@@ -110,7 +105,7 @@ impl Effects {
 
     pub fn shot(
         &mut self,
-        shooter: Entity,
+        shooter: Option<Entity>,
         place: (Entity, usize),
         from: Vec3,
         dir: Vec3,
@@ -118,19 +113,18 @@ impl Effects {
     ) {
         let (on, deck) = place;
         let size = match gun {
+            Item::Turret => 3.0,
             Item::Shotgun => 1.5,
             Item::Rifle => 1.1,
             _ => 0.8,
         } * self.rng.range(0.8, 1.2);
         self.add(on, deck, from + dir * BARREL, FLASH_TIME, Kind::Flash { shooter, dir, size });
-        // Around the shooter, so that it doesn't tell where they aim.
-        self.add(on, deck, from, BURST_TIME, Kind::Burst { size });
     }
 
     /// `floor` is the height of the floor there.
     pub fn hit(
         &mut self,
-        shooter: Entity,
+        shooter: Option<Entity>,
         place: Place,
         from: Vec3,
         to: Vec3,
@@ -139,18 +133,7 @@ impl Effects {
     ) {
         let (on, deck) = (place.on, place.deck);
         let dir = (to - from).normalize_or(Vec3::X);
-        self.add(on, deck, from, TRAIL_TIME, Kind::Trail { shooter: Some(shooter), to });
-        // The many bullets of one shot sound like one.
-        let same = |other: &Effect| {
-            matches!(other.kind, Kind::Ring { .. })
-                && other.age < 0.05
-                && other.on == on
-                && other.at.distance(to) < RING * 0.7
-        };
-        if !self.all.iter().any(same) {
-            let color = if flesh { vec3(0.75, 0.16, 0.13) } else { vec3(0.75, 0.8, 0.9) };
-            self.add(on, deck, to, RING_TIME, Kind::Ring { color });
-        }
+        self.add(on, deck, from, TRAIL_TIME, Kind::Trail { shooter, to });
         let count = if flesh { 9 } else { 7 };
         for _ in 0..count {
             let mut any = || self.rng.range(-1.0, 1.0);
@@ -180,7 +163,6 @@ impl Effects {
 
     /// Something solid was hit so hard that pieces fly off. `strength` is 1 for a wall that breaks.
     pub fn debris(&mut self, (on, deck): (Entity, usize), at: Vec3, strength: f32, floor: f32) {
-        self.add(on, deck, at, RING_TIME, Kind::Ring { color: vec3(0.75, 0.8, 0.9) });
         for i in 0..(8.0 + 34.0 * strength) as usize {
             let mut any = || self.rng.range(-1.0, 1.0);
             let any = vec3(any(), any(), any());
@@ -250,15 +232,6 @@ impl Effects {
                         boxes.push(instance(at, Vec3::splat(size), 0.0, color, Layer::Creature));
                     }
                 }
-                Kind::Ring { color } => {
-                    // Fast at first.
-                    let radius = RING * (1.0 - left * left);
-                    boxes.push(heard(at, radius, 0.6, color, left));
-                }
-                Kind::Burst { size } => {
-                    let color = vec3(1.0, 0.85, 0.55);
-                    boxes.push(heard(at, 0.9 * size * (1.3 - 0.3 * left), 0.0, color, left));
-                }
                 Kind::Stain { size, color } => {
                     let size = size * (left * 8.0).min(1.0);
                     let turn = (at.x * 37.0 + at.y * 91.0) % TAU;
@@ -291,15 +264,6 @@ pub fn bullet(bullet: &Bullet, muzzle: Option<Muzzle>, tick: u64, now: f32) -> O
     (tip > first).then(|| line(seen(tail), seen(tip), 0.045, vec3(3.0, 2.4, 1.2), Layer::Glow))
 }
 
-/// A flat, round shape. `hollow` is 0 for a spot, or where the inside of a ring starts, 0..1.
-fn heard(at: Vec3, radius: f32, hollow: f32, color: Vec3, strength: f32) -> Instance {
-    let size = vec3(radius * 2.0, radius * 2.0, 0.01);
-    // Newer ones are above older ones, as they would flicker at the same height.
-    let at = at + Vec3::Z * strength * 0.08;
-    let flat = instance(at, size, 0.0, color, Layer::Heard);
-    Instance { wear: hollow, opacity: strength, ..flat }
-}
-
 fn line(from: Vec3, to: Vec3, width: f32, color: Vec3, layer: Layer) -> Instance {
     let turn = Quat::from_rotation_arc(Vec3::X, (to - from).normalize_or(Vec3::X));
     tumbling(from.midpoint(to), vec3(from.distance(to), width, width), turn, color, layer)
@@ -317,9 +281,9 @@ mod tests {
         let (from, to, hand) = (Vec3::Z, vec3(3.0, 0.0, 0.0), vec3(0.42, 0.1, 1.0));
         let dir = (to - from).normalize();
         held.shoot(shooter, hand, from, dir, 0.0, 0.4);
-        effects.shot(shooter, (ship, 0), from, dir, Item::Rifle);
+        effects.shot(Some(shooter), (ship, 0), from, dir, Item::Rifle);
         let place = Place { on: ship, deck: 0, pos: to.truncate() };
-        effects.hit(shooter, place, from, to, false, 0.0);
+        effects.hit(Some(shooter), place, from, to, false, 0.0);
         let item = Item::Rifle;
         let holding = Holding {
             person: shooter,

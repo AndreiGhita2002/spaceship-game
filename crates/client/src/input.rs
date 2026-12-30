@@ -19,6 +19,7 @@ pub struct Input {
     held: HashSet<KeyCode>,
     mouse_held: bool,
     mouse_pressed: bool,
+    right_pressed: bool,
     interact: bool,
     jump: bool,
     crouch: bool,
@@ -66,6 +67,10 @@ impl Input {
         self.mouse_pressed |= down;
     }
 
+    pub fn mouse_right(&mut self) {
+        self.right_pressed = true;
+    }
+
     pub fn release_all(&mut self) {
         self.held.clear();
         self.mouse_held = false;
@@ -84,6 +89,10 @@ impl Input {
 
     pub fn take_fire(&mut self) -> bool {
         std::mem::take(&mut self.mouse_pressed) || self.mouse_held
+    }
+
+    pub fn take_right_click(&mut self) -> bool {
+        std::mem::take(&mut self.right_pressed)
     }
 
     pub fn take_interact(&mut self) -> bool {

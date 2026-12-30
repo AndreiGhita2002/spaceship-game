@@ -5,13 +5,15 @@ use std::{collections::BTreeMap, f32::consts::PI, f32::consts::TAU, sync::Arc};
 use engine::net::{Client, Server, Status, memory_pair};
 use glam::{Vec2, Vec3, vec2};
 use sim::{
-    Biome, DT, Entity, Event, Frame, GunNoise, Item, Join, Layout, Place, PlayerInput, Rect, Rng,
-    Sight, StationKind, Target, World,
+    Biome, DT, Entity, Event, Frame, Item, Join, Layout, Noise, NoiseKind, Place, PlayerInput,
+    Rect, Rng, Sight, StationKind, Target, World,
 };
 
 use crate::{
     bodies::{self, Look, Motions},
+    displays::{Hanging, PanelId},
     effects::{self, Effects},
+    heard::{Heard, Voice},
     held::Held,
     hud::{Settings, Unseen},
     input::Input,
@@ -19,13 +21,15 @@ use crate::{
         CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, LAMP_COLOR, Layer, Light, MAX_FRAMES,
         MAX_LIGHTS, Scene, Viewer, room_light,
     },
-    sounds::{Noise, Sound},
+    sounds::{Playing, Sound},
     vision::{self, DeckLight, LightMaps},
 };
 
 pub const SEED: u64 = 2002;
 /// Longest stretch of time simulated in one frame, so a stall can't snowball.
 const MAX_CATCH_UP: f32 = 0.25;
+/// How loud the player's own steps are, compared to those of others.
+const OWN_STEPS: f32 = 0.1;
 const HURT_TIME: f32 = 0.15;
 /// Corrections from the server that are bigger than this are not smoothed out, in metres.
 const MAX_CORRECTION: f32 = 3.0;
@@ -66,7 +70,7 @@ pub struct Picture {
     /// Seconds since the world began.
     pub time: f32,
     /// What starts to sound in this frame.
-    pub noises: Vec<Noise>,
+    pub noises: Vec<Playing>,
 }
 
 /// How dangerous it is where someone is, 0 or 1. For now only ships are safe.
@@ -98,6 +102,8 @@ struct Aiming {
     crosshair: Option<Crosshair>,
     /// With a wrench in hand.
     repairing: Option<Target>,
+    /// The display that the mouse points at.
+    panel: Option<PanelId>,
 }
 
 /// Smoothed zoom, in metres from the centre to the top of the screen.
@@ -190,12 +196,17 @@ pub struct Game {
     shake: f32,
     light_maps: LightMaps,
     effects: Effects,
+    heard: Heard,
     held: Held,
-    noises: Vec<Noise>,
+    noises: Vec<Playing>,
     /// Shots push the view back a bit.
     recoil: Vec2,
     crosshair: Option<Crosshair>,
     repairing: Option<Target>,
+    /// The display on a wall that the mouse points at.
+    pointed: Option<PanelId>,
+    /// All that the player sees, and where on the screen the middle of their upper edge is.
+    panels: Vec<(PanelId, Vec2)>,
     rng: Rng,
     hurt: BTreeMap<Entity, f32>,
     motions: Motions,
@@ -239,11 +250,14 @@ impl Game {
             shake: 0.0,
             light_maps: LightMaps::default(),
             effects: Effects::default(),
+            heard: Heard::default(),
             held: Held::default(),
             noises: Vec::new(),
             recoil: Vec2::ZERO,
             crosshair: None,
             repairing: None,
+            pointed: None,
+            panels: Vec::new(),
             rng: Rng(3),
             hurt: BTreeMap::new(),
             motions: Motions::default(),
@@ -323,11 +337,13 @@ impl Game {
         }
         if !self.is_trusted() {
             settings.debug = false;
+            settings.show_senses = false;
             settings.biome = self.world().biome;
         }
         self.elevation = settings.camera_angle.to_radians();
         let dt = dt.min(MAX_CATCH_UP);
         self.effects.update(dt);
+        self.heard.update(dt);
         self.held.update(dt);
         self.recoil *= (-dt * 14.0).exp();
         self.hurt.retain(|_, time_left| {
@@ -343,6 +359,15 @@ impl Game {
         let aiming = self.aim(self.interpolated(), input, screen);
         self.crosshair = aiming.crosshair;
         self.repairing = aiming.repairing;
+        self.pointed = aiming.panel;
+        if input.take_right_click()
+            && let Some(panel) = aiming.panel
+        {
+            // The same again closes it.
+            settings.panel = (settings.panel != Some(panel)).then_some(panel);
+        }
+        // It is only a closer look, so it needs to be in sight.
+        settings.panel = settings.panel.filter(|panel| self.sees(self.world(), *panel));
         self.unsimulated += dt;
         while self.unsimulated >= DT {
             self.unsimulated -= DT;
@@ -358,6 +383,7 @@ impl Game {
         if view.in_control(me) {
             view.entities.bodies[me].facing = aiming.facing; // don't make the mouse wait for a tick
         }
+        self.panels = self.panels_in_sight(&view, screen);
         self.picture(&view, screen, settings, aiming.facing, dt)
     }
 
@@ -390,6 +416,7 @@ impl Game {
             toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });
         self.show(events);
+        self.notice_steps();
         if let Some((server, _)) = &mut self.alone {
             server.tick();
         }
@@ -409,6 +436,9 @@ impl Game {
     fn show(&mut self, events: Vec<Event>) {
         let here = self.my_place().on;
         for event in events {
+            if let Some(noise) = self.world().noise_of(&event) {
+                self.notice(noise);
+            }
             match event {
                 // Only felt by those standing on that ship.
                 Event::Impact { ship, severity, .. } if ship == here => {
@@ -417,26 +447,24 @@ impl Game {
                 Event::Impact { .. } => {}
                 Event::Shot { shooter, gun, on, deck, from, dir } => {
                     let push = gun.gun().map_or(0.0, |gun| gun.kick);
-                    if self.world().entities.bodies.has(shooter) {
+                    let hand = holder(shooter, gun);
+                    if hand.is_some() && self.world().entities.bodies.has(shooter) {
                         let pose = self.world().pose(shooter, 0.0);
                         self.held.shoot(shooter, pose.hold, from, dir, pose.floor, push);
                     }
-                    self.effects.shot(shooter, (on, deck), from, dir, gun);
-                    self.hear(Sound::shot(gun), 1.0, on, from);
+                    self.effects.shot(hand, (on, deck), from, dir, gun);
                     if shooter == self.me() {
                         self.recoil -= dir.truncate() * (0.05 + push * 0.4);
                         self.shake = self.shake.max(push * 0.12);
                     }
                 }
-                Event::Hit { shooter, on, deck, from, to, hit, .. } => {
+                Event::Hit { shooter, gun, on, deck, from, to, hit } => {
                     let Some(structure) = self.world().entities.structures.get(on) else {
                         continue;
                     };
                     let place = Place { on, deck, pos: to.truncate() };
                     let floor = structure.nav.height(place.point());
-                    self.effects.hit(shooter, place, from, to, hit.is_some(), floor);
-                    let sound = if hit.is_some() { Sound::Flesh } else { Sound::Metal };
-                    self.hear(sound, if hit.is_some() { 0.9 } else { 0.5 }, on, to);
+                    self.effects.hit(holder(shooter, gun), place, from, to, hit.is_some(), floor);
                     if let Some((target, _)) = hit {
                         self.hurt.insert(target, HURT_TIME);
                     }
@@ -451,39 +479,25 @@ impl Game {
                     self.held.swing(person);
                     let floor = at.z - 0.7;
                     self.effects.debris((on, deck), at, 0.0, floor);
-                    self.hear(Sound::Wrench, 0.7, on, at);
                     if done {
-                        self.hear(Sound::Loaded, 0.8, on, at);
+                        self.hear(Sound::Loaded, 0.8, 1.0, on, at);
                     }
                 }
                 Event::Broke { on, deck, at, .. } => {
                     self.effects.debris((on, deck), at, 1.0, Layout::deck_z(deck));
-                    self.hear(Sound::Break, 1.0, on, at);
                     let away = (self.world().entities.frames.get(on)).map(|frame| {
                         frame.to_world(at).distance(self.world().position(self.my_place()))
                     });
                     let shake = 0.25 / (1.0 + away.unwrap_or(f32::MAX) / 5.0);
                     self.shake = self.shake.max(shake);
                 }
-                Event::Gun { person, noise } => {
-                    let Some(place) = self.world().entities.places.get(person).copied() else {
-                        continue;
-                    };
-                    let sound = match noise {
-                        GunNoise::Empty => Sound::Empty,
-                        GunNoise::Reload => Sound::Reload,
-                        GunNoise::Shell => Sound::Shell,
-                        GunNoise::Loaded => Sound::Loaded,
-                    };
-                    let height = self.floor(self.world(), person) + 1.0;
-                    self.hear(sound, 0.4, place.on, place.pos.extend(height));
-                }
+                Event::Gun { .. } | Event::Landed { .. } => {}
             }
         }
     }
 
     /// `at` is relative to the frame of `on`.
-    fn hear(&mut self, sound: Sound, volume: f32, on: Entity, at: Vec3) {
+    fn hear(&mut self, sound: Sound, volume: f32, speed: f32, on: Entity, at: Vec3) {
         let frames = &self.world().entities.frames;
         let Some(frame) = frames.get(on) else { return };
         let me = self.my_place();
@@ -494,10 +508,41 @@ impl Game {
         let volume = volume * muffled / (1.0 + (away.length() / 7.0).powi(2));
         let right = Vec2::from_angle(CAMERA_YAW + self.turning);
         let pan = (away.truncate().dot(right) / 9.0).clamp(-0.8, 0.8);
-        let speed = self.rng.range(0.94, 1.06);
+        let speed = speed * self.rng.range(0.94, 1.06);
         if volume > 0.01 {
-            self.noises.push(Noise { sound, volume, pan, speed });
+            self.noises.push(Playing { sound, volume, pan, speed });
         }
+    }
+
+    /// Plays a noise, and shows it if the player hears it by the same rules as enemies do. It is only drawn
+    /// where they can't see.
+    fn notice(&mut self, noise: Noise) {
+        let (world, me) = (self.world(), self.me());
+        let left = world.hears(me, noise.at, noise.reach, &mut None);
+        let mine = noise.by == Some(me);
+        let mut voice = Voice::of(noise.kind);
+        let step = matches!(noise.kind, NoiseKind::Step | NoiseKind::Landing);
+        if step {
+            // Slower ones are quieter, and those too far away would only be confusing.
+            voice.volume *= if left.is_some() { noise.reach / world.running_noise() } else { 0.0 };
+            voice.volume *= if mine { OWN_STEPS } else { 1.0 };
+        }
+        let at = noise.at.pos.extend(noise.height);
+        // Players know what they do themselves, but not where their bullets hit.
+        let far = matches!(noise.kind, NoiseKind::Impact { .. } | NoiseKind::Breaking);
+        if let Some(left) = left.filter(|_| !mine || far) {
+            let place = self.my_place();
+            let through = !shows(world, place, noise.at, at);
+            let up = if through { world.floor_z(place) - world.floor_z(noise.at) } else { 0.0 };
+            self.heard.add(noise, (left / noise.reach).min(1.0), through, noise.height + up + 0.05);
+        }
+        self.hear(voice.sound, voice.volume, voice.speed, noise.at.on, at);
+    }
+
+    fn notice_steps(&mut self) {
+        let world = self.world();
+        let steps: Vec<Noise> = world.steps(world.tick.saturating_sub(1)).collect();
+        steps.into_iter().for_each(|noise| self.notice(noise));
     }
 
     /// Bullets of others that nearly hit the player.
@@ -512,7 +557,7 @@ impl Game {
         let closest = from + dir * along.clamp(0.0, length);
         // Not what starts beside them.
         if along > 1.5 && closest.distance(ear) < 1.8 {
-            self.hear(Sound::Whip, 0.8, on, closest);
+            self.hear(Sound::Whip, 0.8, 1.0, on, closest);
         }
     }
 
@@ -627,6 +672,16 @@ impl Game {
             let nav = &entities.structures[place.on].nav;
             scene.within(1, |scene| scene.add_nav(nav, place.deck));
         }
+        if settings.show_senses {
+            let (low, noise) = (view.is_low(me), view.walking_noise(me));
+            for (enemy, _, there) in view.enemies() {
+                let Some(frame) = stage.number(there.on) else { continue };
+                scene.within(frame, |scene| scene.add_senses(view, enemy, low, noise));
+            }
+            // From where the player hears someone run.
+            let white = Vec3::splat(0.8);
+            scene.within(1, |scene| scene.add_hearing(view, me, view.running_noise(), white));
+        }
         self.add_shots(&stage, &mut scene);
         self.add_repair(&stage, &frames, &mut scene);
         let (lights, light_maps) = self.room_lights(&stage);
@@ -694,8 +749,9 @@ impl Game {
             }
             let hurt = self.hurt.get(&entity).map_or(0.0, |t| t / HURT_TIME);
             let pose = self.motions.pose(view, entity, now, hurt, dt);
-            let player = entities.crews.get(entity).map(|crew| crew.player);
-            let look = Look::new(player, layer, view.alive(entity), hurt);
+            // Only players choose a colour.
+            let crew = entities.crews.get(entity).filter(|crew| crew.player.is_some());
+            let look = Look::new(crew.map(|crew| crew.suit), layer, view.alive(entity), hurt);
             let life = entities.parts[entity].life(plan);
             let above = pose.at(plan, plan.root().tip).z.max(pose.pivot.z) + 0.5;
             let yaw = CAMERA_YAW + self.turning - frames[frame].heading;
@@ -710,6 +766,10 @@ impl Game {
                 scene.add_boxes(boxes);
                 if life > 0.0 && life < 1.0 {
                     scene.add_health_bar(there.pos.extend(above), life, yaw, layer);
+                }
+                if let Some((sure, fighting)) = view.alarm(entity).filter(|_| !settings.hidden) {
+                    let at = there.pos.extend(above + 0.15);
+                    scene.add_alarm(at, sure, fighting, yaw, layer);
                 }
             });
         }
@@ -740,9 +800,11 @@ impl Game {
                 bullet.on == *on && shows(view, place, there, at)
             });
             boxes.extend(bullets.filter_map(|bullet| {
-                let muzzle = self.held.shot_from(bullet.shooter);
+                let hand = holder(bullet.shooter, bullet.gun);
+                let muzzle = hand.and_then(|who| self.held.shot_from(who));
                 effects::bullet(bullet, muzzle, view.tick, now)
             }));
+            boxes.extend(self.heard.draw(*on));
             scene.within(i + 1, |scene| scene.add_boxes(boxes));
         }
     }
@@ -926,15 +988,84 @@ impl Game {
         });
         let wrench = view.entities.crews[me].held() == Some(Item::Wrench);
         let repairing = wrench.then(|| view.repairable(me, aim.center.truncate())).flatten();
-        Aiming { facing, slope: input.slope, sight, crosshair, repairing }
+        let panel = sight.and_then(|sight| self.panel_along(&view, sight));
+        Aiming { facing, slope: input.slope, sight, crosshair, repairing, panel }
+    }
+
+    /// The display on a wall that a line from the camera hits, if the player sees it.
+    fn panel_along(&self, view: &World, sight: Sight) -> Option<PanelId> {
+        let place = view.entities.places[self.me()];
+        let level = view.deck_level(place.on, place.deck);
+        let solid =
+            level.raycast_solid(sight.from, sight.dir, f32::MAX, |kind| kind.shown_height());
+        let hits = self.panels_nearby(view).filter_map(|id| {
+            let distance = Hanging::new(view, id)?.raycast(sight.from, sight.dir)?;
+            // The wall is right behind it.
+            (distance < solid + 0.01 && self.sees(view, id)).then_some((distance, id))
+        });
+        hits.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id)| id)
+    }
+
+    /// Can the player see the front of a display on a wall?
+    fn sees(&self, view: &World, id: PanelId) -> bool {
+        let me = self.me();
+        let place = view.entities.places[me];
+        if (place.on, place.deck) != (id.on, id.deck) || !view.alive(me) {
+            return false;
+        }
+        let Some(hanging) = Hanging::new(view, id) else { return false };
+        let (way, distance) = (hanging.front() - place.pos).normalize_and_length();
+        let level = view.deck_level(place.on, place.deck);
+        way.dot(hanging.facing) < 0.0
+            && level.raycast(place.pos, way, distance, |kind| kind.blocks_sight()) >= distance
+    }
+
+    fn panels_in_sight(&self, view: &World, screen: Vec2) -> Vec<(PanelId, Vec2)> {
+        let ids = self.panels_nearby(view).filter(|id| self.sees(view, *id));
+        let at = |id| Some((id, self.on_screen(view, Hanging::new(view, id)?.top(), screen)));
+        ids.filter_map(at).collect()
+    }
+
+    /// Those on the deck of the player.
+    fn panels_nearby(&self, view: &World) -> impl Iterator<Item = PanelId> + use<> {
+        let place = view.entities.places[self.me()];
+        let count = view.entities.structures[place.on].layout.decks[place.deck].panels.len();
+        (0..count).map(move |index| PanelId { on: place.on, deck: place.deck, index })
+    }
+
+    /// Where on the screen something is that belongs to what the player stands on.
+    fn on_screen(&self, view: &World, at: Vec3, screen: Vec2) -> Vec2 {
+        let base = self.base(view);
+        let on = view.entities.places[self.me()].on;
+        let at = at + Vec3::Z * view.entities.frames[on].pos.z;
+        let camera = self.camera(self.eye(view, &base), screen);
+        let ndc = camera.view_proj.project_point3(at).truncate();
+        (ndc * vec2(1.0, -1.0) + 1.0) * 0.5 * screen
+    }
+
+    /// For the HUD: the displays on walls that the player sees, and where on the screen the middle of
+    /// their upper edge is.
+    pub fn panels(&self) -> &[(PanelId, Vec2)] {
+        &self.panels
+    }
+
+    pub fn pointed(&self) -> Option<PanelId> {
+        self.pointed
     }
 
     /// Where on the screen this part of the closest other body is. Only for testing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn find(&self, part: &str, screen: Vec2) -> Option<Vec2> {
         let view = self.interpolated();
-        let (me, base) = (self.me(), self.base(&view));
+        let me = self.me();
         let (entities, place) = (&view.entities, self.my_place());
+        if part == "display" {
+            let all = self.panels_nearby(&view).filter_map(|id| Hanging::new(&view, id));
+            let all = all.map(|hanging| hanging.middle());
+            let away = |at: &Vec3| at.truncate().distance(place.pos);
+            let closest = all.min_by(|a, b| away(a).total_cmp(&away(b)));
+            return closest.map(|at| self.on_screen(&view, at, screen));
+        }
         let bodies = (&entities.anatomies, &entities.parts, &entities.places).join();
         let found = bodies.filter_map(|(who, (plan, parts, there))| {
             let part = plan.part(part)?;
@@ -945,19 +1076,12 @@ impl Game {
             let limbs = view.pose(who, self.now()).limbs(plan, parts);
             let limb = limbs.into_iter().find(|limb| limb.part == part)?;
             let middle = limb.points[0].midpoint(*limb.points.last()?);
-            let at = base.to_local(entities.frames[there.on].to_world(middle));
+            let at = entities.frames[there.on].to_world(middle);
+            let at = entities.frames[place.on].to_local(at);
             Some((at.truncate().distance(place.pos), at))
         });
         let (_, at) = found.min_by(|a, b| a.0.total_cmp(&b.0))?;
-        let camera = self.camera(self.eye(&view, &base), screen);
-        let ndc = camera.view_proj.project_point3(at).truncate();
-        Some((ndc * vec2(1.0, -1.0) + 1.0) * 0.5 * screen)
-    }
-
-    /// Height of the floor below someone, relative to what it belongs to.
-    fn floor(&self, view: &World, person: Entity) -> f32 {
-        let place = view.entities.places[person];
-        view.entities.structures[place.on].nav.height(place.point())
+        Some(self.on_screen(&view, at, screen))
     }
 }
 
@@ -987,7 +1111,12 @@ pub fn clock(tick: u64, now: f32) -> f32 {
     ((tick % PERIOD) as f32 + now) * DT
 }
 
-/// Can someone at `me` see what is `at` this point, or hear it? It is relative to what `there` is on.
+/// Whose hands a gun is in. Turrets are in nobody's.
+fn holder(shooter: Entity, gun: Item) -> Option<Entity> {
+    (gun != Item::Turret).then_some(shooter)
+}
+
+/// Can someone at `me` see what is `at` this point, if nothing is in the way? It is relative to what `there` is on.
 /// Not if it is on another deck, but they can look down at what is outside.
 fn shows(view: &World, me: Place, there: Place, at: Vec3) -> bool {
     if view.same_level(me, there) {
@@ -1161,6 +1290,49 @@ mod tests {
 
         let (_, eyes) = fall_out(false, 3.0);
         assert!(eyes[eyes.len() - 1].z < -20.0, "it follows into the abyss");
+    }
+
+    #[test]
+    fn players_see_the_noises_they_hear_but_not_their_own_steps() {
+        let mut world = World::demo(1);
+        let platform = world.surfaces().next().unwrap();
+        let enemies: Vec<Entity> = world.enemies().map(|(who, ..)| who).collect();
+        world.spawn = Place { on: platform, deck: 0, pos: vec2(0.0, 5.0) };
+        for enemy in enemies {
+            world.entities.despawn(enemy);
+        }
+        let mut game = Game::alone(world);
+        let break_at = |y: f32| {
+            let at = Vec3::new(0.0, y, 1.0);
+            vec![Event::Broke { on: platform, deck: 0, at, by: None }]
+        };
+        game.show(break_at(-30.0));
+        assert_eq!(game.heard.kinds(), [], "too far away");
+        game.show(break_at(-2.0));
+        assert_eq!(game.heard.kinds(), [NoiseKind::Breaking]);
+        // Walking is quiet, and only heard.
+        let (screen, mut settings) = (vec2(1280.0, 800.0), Settings::default());
+        let mut input = Input::scripted(0.0);
+        input.key(KeyCode::KeyW, true);
+        let mut steps = Vec::new();
+        for _ in 0..90 {
+            steps.extend(game.frame(&mut input, screen, &mut settings, DT).noises);
+        }
+        steps.retain(|playing| playing.sound == Sound::Step);
+        assert!(steps.len() > 2 && steps.iter().all(|step| step.volume < 0.04), "{steps:?}");
+        assert_eq!(game.heard.kinds(), []);
+    }
+
+    #[test]
+    fn noises_below_deck_are_drawn_on_the_floor_of_the_player() {
+        let mut game = Game::new();
+        let me = game.my_place();
+        assert_eq!(me.deck, 0);
+        let at = me.pos.extend(Layout::deck_z(1) + 1.0);
+        game.show(vec![Event::Broke { on: me.on, deck: 1, at, by: None }]);
+        let heights = game.heard.heights();
+        assert!(heights.len() == 1 && heights[0].1, "{heights:?}");
+        assert!((0.9..1.2).contains(&heights[0].0), "{heights:?}");
     }
 
     #[test]

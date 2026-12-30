@@ -4,13 +4,14 @@ use std::f32::consts::PI;
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
 use sim::{
-    Biome, BlockKind, Crew, Entity, FlightMode, Item, MachineKind, StationKind, Target, Usable,
-    World,
+    Biome, BlockKind, Crew, Entity, FlightMode, Item, Locker, MachineKind, StationKind, Target,
+    Usable, World,
 };
 
 use crate::input::CTRL_CROUCHES;
 use crate::{
     bodies,
+    displays::{self, PanelId},
     game::{Crosshair, Game},
     held::Model,
     look::{Choice, Look, Style},
@@ -47,6 +48,8 @@ pub struct Settings {
     pub debug: bool,
     /// Draw the floor that crew walk on, which is separate from the one they see.
     pub show_nav: bool,
+    /// Draw what enemies see, how far they hear the player walk, and where they think that the player is.
+    pub show_senses: bool,
     /// Take off this part of the player, or put it back, in the next tick. For debugging.
     pub toggle_part: Option<usize>,
     /// The same, but throws the player this way, as an angle from where they look.
@@ -57,6 +60,8 @@ pub struct Settings {
     pub blind: Option<u8>,
     /// Get a new body in the next tick.
     pub respawn: bool,
+    /// The display on a wall that is shown over the game.
+    pub panel: Option<PanelId>,
     /// 0..100
     pub volume: f32,
     /// Start over in the next frame. Only when playing alone.
@@ -76,11 +81,13 @@ impl Default for Settings {
             look: Look::default(),
             debug: false,
             show_nav: false,
+            show_senses: false,
             toggle_part: None,
             knock: None,
             wreck: None,
             blind: None,
             respawn: false,
+            panel: None,
             volume: 60.0,
             restart: false,
         }
@@ -127,6 +134,10 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
         // Readable in front of both dark and bright places.
         egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
+            Some((_, StationKind::Turret(_))) => "Mouse: aim the turret and its radar\nHold click: shoot",
+            Some((_, StationKind::Healer)) => "Stand still to heal\nLost parts have to be put back on first",
+            Some((_, StationKind::Printer)) => "1-5: change your colour\nPrints a new body for whoever dies",
+            Some((_, StationKind::Locker)) => "2-5: swap what is in that slot",
             Some((station, StationKind::Helm)) => match world.entities.ships[world.entities.places[station].on].mode {
                 FlightMode::Fine => "W/S: thrust\nA/D: turn\n1: fine mode\n2: cruise mode",
                 FlightMode::Cruise => "W/S: throttle\nA/D: turn\n1: fine mode\n2: cruise mode",
@@ -149,7 +160,22 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
         draw_crosshair(&ctx, crosshair);
     }
 
-    let prompt = prompt(world, me, using).map(String::from).or_else(|| repair_prompt(game));
+    let prompt = being_printed(world, me)
+        .or_else(|| prompt(world, me, using).map(String::from))
+        .or_else(|| repair_prompt(game));
+    let prompt = prompt.or_else(|| {
+        let pointed = game.pointed().filter(|panel| settings.panel != Some(*panel))?;
+        displays::Hanging::new(world, pointed).map(|_| "[Right click] Look closer".into())
+    });
+    for &(id, at) in game.panels() {
+        // The mouse is in pixels too.
+        let at = egui::pos2(at.x, at.y) / ctx.pixels_per_point();
+        if settings.panel == Some(id) {
+            show_panel(&ctx, world, &mut settings.panel, at);
+        } else {
+            draw_arrow(&ctx, at);
+        }
+    }
     if let Some(prompt) = prompt {
         label(&ctx, "prompt", Align2::CENTER_BOTTOM, vec2(0.0, -110.0), |ui| {
             ui.label(RichText::new(prompt).size(20.0).strong());
@@ -159,6 +185,11 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     label(&ctx, "body", Align2::LEFT_BOTTOM, vec2(12.0, -12.0), |ui| body(ui, world, me));
     if let Some(crew) = world.entities.crews.get(me) {
         label(&ctx, "inventory", Align2::CENTER_BOTTOM, vec2(0.0, -12.0), |ui| {
+            if let Some((station, _)) = using
+                && let Some(open) = world.entities.lockers.get(station)
+            {
+                locker(ui, open);
+            }
             inventory(ui, crew);
         });
     }
@@ -201,6 +232,12 @@ fn settings_window(
                         }
                     });
                 ui.checkbox(&mut settings.debug, "Debug: see all, no walls");
+                ui.checkbox(&mut settings.show_senses, "Debug: what enemies see and hear")
+                    .on_hover_text(
+                        "Yellow, orange or red: what they see, which is less while you crouch\n\
+                         Blue: where they hear you walk\n\
+                         Purple: where they think you are",
+                    );
             });
             if settings.debug {
                 ui.collapsing("Take off body parts", |ui| {
@@ -261,6 +298,58 @@ fn settings_window(
     )
 }
 
+/// Above something that can be opened with a right click. Points down at it.
+fn draw_arrow(ctx: &egui::Context, tip: egui::Pos2) {
+    let layer = egui::LayerId::new(egui::Order::Background, Id::unique("arrows"));
+    // Displays look slanted, so one of their corners is higher than the middle.
+    let tip = tip - vec2(0.0, 18.0);
+    let points = vec![tip + vec2(-8.0, -8.0), tip, tip + vec2(8.0, -8.0)];
+    // Readable in front of both dark and bright places.
+    for (width, color) in [(6.0, Color32::from_black_alpha(200)), (3.0, Color32::WHITE)] {
+        ctx.layer_painter(layer).line(points.clone(), egui::Stroke::new(width, color));
+    }
+}
+
+/// A copy of a display on a wall, large enough to read. `at` is the middle of its lower edge.
+fn show_panel(ctx: &egui::Context, world: &World, panel: &mut Option<PanelId>, at: egui::Pos2) {
+    /// Pixels for each metre of the display.
+    const SCALE: f32 = 160.0;
+    let Some((size, shapes)) = panel.and_then(|panel| displays::flat(world, panel)) else {
+        return;
+    };
+    let mut open = true;
+    let window = egui::Window::new("Display")
+        .id(Id::unique("panel"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .min_width(size.x * SCALE)
+        .default_width(size.x * SCALE)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(at - vec2(0.0, 20.0))
+        .show(ctx, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(size.x, size.y) * SCALE, Sense::click());
+            // One mesh, so that no gaps show between the pixels of letters.
+            let mut mesh = egui::Mesh::default();
+            for (corners, color) in shapes {
+                let [r, g, b] = (color.clamp(glam::Vec3::ZERO, glam::Vec3::ONE) * 255.0).to_array();
+                let first = mesh.vertices.len() as u32;
+                for corner in corners {
+                    let at = rect.center() + vec2(corner.x, -corner.y) * SCALE;
+                    mesh.colored_vertex(at, Color32::from_rgb(r as u8, g as u8, b as u8));
+                }
+                mesh.add_triangle(first, first + 1, first + 2);
+                mesh.add_triangle(first, first + 2, first + 3);
+            }
+            ui.painter().with_clip_rect(rect).add(mesh);
+            response.secondary_clicked()
+        });
+    if !open || window.is_some_and(|window| window.inner == Some(true)) {
+        *panel = None;
+    }
+}
+
 /// What the wrench does now.
 fn repair_prompt(game: &Game) -> Option<String> {
     let world = game.world();
@@ -271,6 +360,7 @@ fn repair_prompt(game: &Game) -> Option<String> {
             match segments.nth(number)?.1.kind {
                 BlockKind::Window => "window",
                 BlockKind::Screen => "screen",
+                BlockKind::Cover => "cover",
                 _ => "wall",
             }
         }
@@ -278,9 +368,28 @@ fn repair_prompt(game: &Game) -> Option<String> {
             MachineKind::Engine => "engine",
             MachineKind::Battery => "battery",
             MachineKind::Camera(_) => "camera",
+            MachineKind::LifeSupport => "life support",
+            MachineKind::Turret(_) => "turret",
         },
     };
     Some(format!("[Hold click] Repair {name}: {:.0}%", world.state(target) * 100.0))
+}
+
+/// For the dead, how far their new body is.
+fn being_printed(world: &World, me: Entity) -> Option<String> {
+    let player = world.entities.crews.get(me)?.player;
+    let progress = world.printed(player?).filter(|_| !world.alive(me))?;
+    Some(format!("Printing your new body: {:.0}%", progress * 100.0))
+}
+
+/// What is in a locker, by slot.
+fn locker(ui: &mut Ui, locker: &Locker) {
+    let name =
+        |item: Option<(Item, u8)>| item.map_or("empty".to_string(), |(i, _)| item_name(i).into());
+    let items = locker.items.iter().enumerate().skip(1);
+    let items: Vec<String> =
+        items.map(|(slot, item)| format!("{}: {}", slot + 1, name(*item))).collect();
+    ui.label(RichText::new(format!("In the locker:  {}", items.join("   "))).strong());
 }
 
 /// What E does now, or why nothing works.
@@ -297,10 +406,18 @@ fn prompt(world: &World, me: Entity, using: Option<(Entity, StationKind)>) -> Op
         }),
         (Some((_, StationKind::Helm)), _) => Some("[E] Leave helm"),
         (Some((_, StationKind::Radar)), _) => Some("[E] Leave radar"),
+        (Some((_, StationKind::Turret(_))), _) => Some("[E] Leave turret"),
+        (Some((_, StationKind::Healer)), _) => Some("[E] Step out"),
+        (Some((_, StationKind::Printer)), _) => Some("[E] Leave clone printer"),
+        (Some((_, StationKind::Locker)), _) => Some("[E] Close locker"),
         (None, Some((station, Usable::Station(kind)))) => Some(match kind {
             _ if stations[station].user.is_some() => "In use",
             StationKind::Helm => "[E] Pilot ship",
             StationKind::Radar => "[E] Control radar",
+            StationKind::Turret(_) => "[E] Control turret",
+            StationKind::Healer => "[E] Step into the healing tube",
+            StationKind::Printer => "[E] Use clone printer",
+            StationKind::Locker => "[E] Open locker",
         }),
         (None, Some((hatch, Usable::Hatch))) => Some(match world.entities.doors[hatch].opening {
             true if world.is_blocked(hatch) => "Someone is in the way of the hatch",
@@ -529,12 +646,14 @@ fn item_name(item: Item) -> &'static str {
         Item::Rifle => "Rifle",
         Item::Shotgun => "Shotgun",
         Item::Wrench => "Wrench",
+        Item::Turret => "Turret",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::Input;
 
     /// Shows one frame, and returns where all texts are.
     fn frame(
@@ -554,6 +673,32 @@ mod tests {
             _ => None,
         };
         output.shapes.into_iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn copies_of_displays_open_right_above_them() {
+        let screen = glam::vec2(1280.0, 800.0);
+        let look = |pos| {
+            let mut world = World::demo(7);
+            world.spawn.pos = pos;
+            let mut game = Game::alone(world);
+            let (mut input, mut settings) = (Input::scripted(0.0), Settings::default());
+            game.frame(&mut input, screen, &mut settings, 0.02);
+            (game, settings)
+        };
+        let (game, mut settings) = look(glam::vec2(4.6, -5.8));
+        let &[(id, at)] = game.panels() else { panic!("it is in sight") };
+        settings.panel = Some(id);
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..30 {
+            texts = frame(&ctx, &game, &mut settings, Vec::new());
+        }
+        let (_, title) = texts.iter().find(|(text, _)| text == "Display").unwrap();
+        assert!((title.center().x - at.x).abs() < 20.0, "{title:?} is not above {at}");
+        assert!((100.0..220.0).contains(&(at.y - title.bottom())), "{title:?} is not above {at}");
+
+        assert!(look(glam::vec2(-4.8, 0.6)).0.panels().is_empty(), "it is in another room");
     }
 
     #[test]

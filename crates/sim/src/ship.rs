@@ -52,11 +52,19 @@ impl FlightMode {
 }
 
 /// How a ship is flown. How it moves is in its `Frame`, and damage is in `Walls` and `Machine`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ship {
     pub mode: FlightMode,
     /// 0..1. Only used in cruise mode.
     pub throttle: f32,
+    /// How much there is to breathe, 0..1.
+    pub air: f32,
+}
+
+impl Default for Ship {
+    fn default() -> Self {
+        Self { mode: FlightMode::default(), throttle: 0.0, air: 1.0 }
+    }
 }
 
 /// A ship while it is being moved.

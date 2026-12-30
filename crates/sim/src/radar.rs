@@ -12,7 +12,12 @@ const MANUAL_HALF_SECTOR: f32 = 0.35;
 const AUTO_PERIOD: f32 = 2.5;
 /// Seconds to sweep the manual sector there and back.
 const MANUAL_PERIOD: f32 = 1.2;
+/// The same for the radars of turrets.
+const DIRECTED_HALF_SECTOR: f32 = 0.16;
+const DIRECTED_PERIOD: f32 = 0.8;
 const RAYS_PER_TICK: u32 = 10;
+/// About as far apart as those of a full turn. All points on moving things are sent every time.
+const DIRECTED_RAYS_PER_TICK: u32 = 3;
 /// A little more than the angle between rays, in radians.
 const RAY_WIDTH: f32 = 0.005;
 /// How long moving things stay on the map if the beam doesn't come back. Longer than a full turn.
@@ -27,6 +32,8 @@ pub enum RadarMode {
     Auto,
     /// Sweeps a narrow area, further out. Stays where it was last pointed.
     Manual,
+    /// Only for turrets: sweeps an even narrower area, where the barrel points.
+    Directed,
     Off,
 }
 
@@ -35,6 +42,8 @@ impl RadarMode {
         match self {
             Self::Auto => 100.0,
             Self::Manual => 160.0,
+            // As far as shells fly.
+            Self::Directed => 150.0,
             Self::Off => 0.0,
         }
     }
@@ -97,11 +106,16 @@ impl Radar {
         let period = match self.mode {
             RadarMode::Auto => AUTO_PERIOD,
             RadarMode::Manual => MANUAL_PERIOD,
+            RadarMode::Directed => DIRECTED_PERIOD,
             RadarMode::Off => return,
         };
         let origin = frame.pos.truncate();
-        for _ in 0..RAYS_PER_TICK {
-            self.phase = (self.phase + DT / period / RAYS_PER_TICK as f32).fract();
+        let rays = match self.mode {
+            RadarMode::Directed => DIRECTED_RAYS_PER_TICK,
+            _ => RAYS_PER_TICK,
+        };
+        for _ in 0..rays {
+            self.phase = (self.phase + DT / period / rays as f32).fract();
             let dir = Vec2::from_angle(self.beam() + frame.heading);
             for (level, height) in Self::HEIGHTS.into_iter().enumerate() {
                 self.cast(tick, origin, dir, level, height, surroundings, debris);
@@ -145,15 +159,18 @@ impl Radar {
         }
     }
 
+    /// From one side to the other and back, -1..1.
+    fn swing(&self) -> f32 {
+        1.0 - (self.phase * 2.0 - 1.0).abs() * 2.0
+    }
+
     /// Direction the beam points now. Ship-local angle from +X.
     pub fn beam(&self) -> f32 {
         match self.mode {
             // Clockwise, like the real thing.
             RadarMode::Auto | RadarMode::Off => -self.phase * TAU,
-            RadarMode::Manual => {
-                let there_and_back = 1.0 - (self.phase * 2.0 - 1.0).abs();
-                self.aim + (there_and_back * 2.0 - 1.0) * MANUAL_HALF_SECTOR
-            }
+            RadarMode::Manual => self.aim + self.swing() * MANUAL_HALF_SECTOR,
+            RadarMode::Directed => self.aim + self.swing() * DIRECTED_HALF_SECTOR,
         }
     }
 

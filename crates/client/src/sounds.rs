@@ -32,10 +32,12 @@ pub enum Sound {
     Wrench,
     /// A wall comes apart.
     Break,
+    /// A boot on metal.
+    Step,
 }
 
 impl Sound {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Pistol,
         Self::Rifle,
         Self::Shotgun,
@@ -48,12 +50,13 @@ impl Sound {
         Self::Loaded,
         Self::Wrench,
         Self::Break,
+        Self::Step,
     ];
 
     pub fn shot(gun: Item) -> Self {
         match gun {
             Item::Rifle => Self::Rifle,
-            Item::Shotgun => Self::Shotgun,
+            Item::Shotgun | Item::Turret => Self::Shotgun,
             _ => Self::Pistol,
         }
     }
@@ -67,7 +70,7 @@ impl Sound {
 
 /// Something to hear now.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Noise {
+pub struct Playing {
     pub sound: Sound,
     pub volume: f32,
     /// -1 is left and 1 is right.
@@ -284,6 +287,14 @@ fn make(sound: Sound) -> Vec<f32> {
             tape.echo(0.2, 0.3);
             tape.finish(3.0)
         }
+        Sound::Step => {
+            let mut tape = Tape::new(0.25, seed);
+            tape.tone(0.0, 1.0, 0.025, [150.0, 62.0], 0.012);
+            tape.noise(0.0, 0.5, 0.012, [200.0, 1900.0], 14.0);
+            tape.noise(0.05, 0.2, 0.014, [300.0, 1500.0], 10.0); // the toes
+            tape.tone(0.0, 0.12, 0.05, [430.0, 415.0], 0.01);
+            tape.finish(1.3)
+        }
     }
 }
 
@@ -314,7 +325,7 @@ mod mixer {
     }
 
     impl Mixer {
-        pub fn play(&mut self, noise: Noise) {
+        pub fn play(&mut self, noise: Playing) {
             if self.0.len() >= MAX_VOICES {
                 self.0.remove(0);
             }
@@ -357,7 +368,7 @@ mod mixer {
         fn many_sounds_at_once_do_not_crackle_and_end() {
             let mut mixer = Mixer::default();
             for _ in 0..100 {
-                mixer.play(Noise { sound: Sound::Shotgun, volume: 1.0, pan: 0.5, speed: 1.0 });
+                mixer.play(Playing { sound: Sound::Shotgun, volume: 1.0, pan: 0.5, speed: 1.0 });
             }
             let heard: Vec<_> = (0..96_000).map(|_| mixer.next(48_000.0)).collect();
             assert!(heard.iter().flatten().all(|sample| sample.abs() <= 1.0));
@@ -416,7 +427,7 @@ impl Speaker {
         Ok(Self { mixer, _stream: stream })
     }
 
-    pub fn play(&mut self, noise: Noise) {
+    pub fn play(&mut self, noise: Playing) {
         self.mixer.lock().unwrap_or_else(|broken| broken.into_inner()).play(noise);
     }
 }
@@ -447,13 +458,13 @@ impl Speaker {
         Ok(Self { context, buffers })
     }
 
-    pub fn play(&mut self, noise: Noise) {
+    pub fn play(&mut self, noise: Playing) {
         if let Err(error) = self.start(noise) {
             log::warn!("sound: {error:?}");
         }
     }
 
-    fn start(&self, noise: Noise) -> Result<(), wasm_bindgen::JsValue> {
+    fn start(&self, noise: Playing) -> Result<(), wasm_bindgen::JsValue> {
         if self.context.state() == web_sys::AudioContextState::Suspended {
             let _ = self.context.resume()?;
         }

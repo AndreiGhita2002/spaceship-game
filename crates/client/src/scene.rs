@@ -2,17 +2,17 @@
 //! as `Scene::within` says. Outside of that, it is the one of whatever the local player stands on, but
 //! with the heights of the megastructure.
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 use sim::{
     Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, Machine,
-    MachineKind, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
-    WALL_THICKNESS, World, megastructure,
+    MachineKind, Mood, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
+    TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, World, megastructure,
 };
 
-use crate::displays;
+use crate::displays::{self, PanelId};
 use crate::feeds::Feed;
 
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
@@ -42,11 +42,13 @@ pub enum Layer {
     Sample = 10,
     /// Like `Outside`, but for walking on: lit by lamp posts, and seen like the ship from up close.
     Platform = 11,
-    /// Only drawn where the player can't see: what they hear from there. Flat and round, whatever
-    /// the shape of the instance, and `wear` makes it a ring. See `heard_shape`.
+    /// Only drawn where the player can't see: what they hear from there. See `heard.rs`. `torn` is the
+    /// shape, see `heard_shape`, and with `wear` it is drawn everywhere.
     Heard = 12,
     /// Like `Ship`, but `Scene::screens` can be put on it later, see `post.wgsl`.
     Screen = 13,
+    /// Always fully drawn, and not lit. For debugging.
+    Overlay = 14,
 }
 
 /// What a surface is made of. The shader draws them: values match `materials.wgsl`.
@@ -429,9 +431,9 @@ impl Scene {
             self.solid_cubes.push(clutter((*rect).into(), BlockKind::Furniture, z, layer));
         }
         let machines = (&world.entities.machines, &world.entities.places).join();
-        for (_, (machine, place)) in machines {
+        for (entity, (machine, place)) in machines {
             if place.on == ship && place.deck == index {
-                self.add_machine(world, ship, machine, z, layer);
+                self.add_machine(world, ship, (entity, machine), z, layer);
             }
         }
         let entities = &world.entities;
@@ -440,7 +442,7 @@ impl Scene {
                 self.add_hatch(door, z, layer);
             }
         }
-        for (_, (station, place)) in (&entities.stations, &entities.places).join() {
+        for (entity, (station, place)) in (&entities.stations, &entities.places).join() {
             if place.on != ship || place.deck != index {
                 continue;
             }
@@ -448,20 +450,29 @@ impl Scene {
             let color = if in_use { vec3(0.2, 0.9, 0.3) } else { vec3(0.9, 0.7, 0.1) };
             let pad = Rect::new(place.pos - 0.35, place.pos + 0.35);
             self.solid_cubes.push(on_deck(pad, z, 0.04, color, layer));
-            if station.kind == StationKind::Helm {
-                // A seat, facing the bow. Placeholder.
-                let mut part = |at: Vec3, size: Vec3| {
-                    let at = place.pos.extend(z) + at;
-                    let color = vec3(0.32, 0.22, 0.16);
-                    self.solid_cubes.push(worn(0.4, instance(at, size, 0.0, color, layer)));
-                };
-                part(vec3(0.0, -0.45, 0.0), vec3(0.8, 0.16, 1.15));
-                part(vec3(-0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
-                part(vec3(0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
+            let at = place.pos.extend(z);
+            match station.kind {
+                StationKind::Helm => self.add_seat(at, 0.0, layer),
+                StationKind::Turret(number) => {
+                    // Facing the same way as the turret on the hull.
+                    let turret = world.turret(ship, number);
+                    let along = turret.map(|turret| entities.machines[turret].shape.along);
+                    self.add_seat(at, along.map_or(0.0, Vec2::to_angle), layer);
+                }
+                StationKind::Healer => self.add_tube(at, in_use, layer),
+                StationKind::Printer => {
+                    let printing = entities.printers.get(entity).and_then(|p| p.printing);
+                    self.add_printer(at, printing.map(|(_, progress)| progress), layer);
+                }
+                StationKind::Radar | StationKind::Locker => {}
             }
             if index == viewer.deck {
                 self.add_station_label(station.kind, place.pos, z);
             }
+        }
+        for number in 0..deck.panels.len() {
+            let id = PanelId { on: ship, deck: index, index: number };
+            self.add_panel(world, id, index == viewer.deck, layer);
         }
         for display in &deck.displays {
             // Only those on this deck have contents.
@@ -471,6 +482,46 @@ impl Scene {
             if index == viewer.deck {
                 self.add_display_contents(world, ship, display, z);
             }
+        }
+    }
+
+    /// Placeholder. With a yaw of 0 it faces the bow.
+    fn add_seat(&mut self, at: Vec3, yaw: f32, layer: Layer) {
+        let mut part = |offset: Vec3, size: Vec3| {
+            let at = at + Vec2::from_angle(yaw).rotate(offset.truncate()).extend(offset.z);
+            let color = vec3(0.32, 0.22, 0.16);
+            self.solid_cubes.push(worn(0.4, instance(at, size, yaw, color, layer)));
+        };
+        part(vec3(0.0, -0.45, 0.0), vec3(0.8, 0.16, 1.15));
+        part(vec3(-0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
+        part(vec3(0.42, -0.12, 0.0), vec3(0.12, 0.6, 0.5));
+    }
+
+    /// Placeholder for the healing tube.
+    fn add_tube(&mut self, at: Vec3, in_use: bool, layer: Layer) {
+        let base = vec3(1.3, 1.3, 0.06);
+        self.cylinders.push(instance(at, base, 0.0, vec3(0.5, 0.52, 0.55), layer));
+        let light = if in_use { vec3(0.3, 1.0, 0.8) } else { vec3(0.08, 0.3, 0.26) };
+        let ring = vec3(1.1, 1.1, 0.03);
+        self.cylinders.push(instance(at + Vec3::Z * 0.06, ring, 0.0, light, Layer::Glow));
+        let glass = instance(at, vec3(1.3, 1.3, 1.9), 0.0, vec3(0.5, 0.8, 0.85), layer);
+        self.cylinders.push(Instance { opacity: 0.25, ..glass });
+    }
+
+    /// Placeholder. `progress` is 0..1.
+    fn add_printer(&mut self, at: Vec3, progress: Option<f32>, layer: Layer) {
+        let mut part = |offset: Vec3, size: Vec3, color: Vec3, layer: Layer| {
+            self.solid_cubes.push(instance(at + offset, size, 0.0, color, layer));
+        };
+        let color = vec3(0.45, 0.42, 0.36);
+        for x in [-0.7, 0.7] {
+            part(vec3(x, 0.0, 0.0), vec3(0.2, 0.3, 2.0), color, layer);
+        }
+        part(vec3(0.0, 0.45, 0.0), vec3(1.6, 0.2, 0.9), color, layer);
+        if let Some(progress) = progress {
+            // It goes up as the new body does.
+            let bar = vec3(1.2, 0.05, 0.05);
+            part(vec3(0.0, 0.0, 0.1 + 1.7 * progress), bar, vec3(1.0, 0.5, 0.2), Layer::Glow);
         }
     }
 
@@ -565,7 +616,14 @@ impl Scene {
     }
 
     /// Placeholders.
-    fn add_machine(&mut self, world: &World, on: Entity, machine: &Machine, z: f32, layer: Layer) {
+    fn add_machine(
+        &mut self,
+        world: &World,
+        on: Entity,
+        (entity, machine): (Entity, &Machine),
+        z: f32,
+        layer: Layer,
+    ) {
         let (shape, state) = (machine.shape, machine.state());
         let (yaw, size) = (shape.along.to_angle(), shape.half * 2.0);
         let time = displays::seconds(world);
@@ -605,6 +663,34 @@ impl Scene {
                     let color = condition_color(state) * works;
                     add(Vec3::Z * 1.46, Vec3::splat(0.07), color, Layer::Glow);
                 }
+            }
+            MachineKind::LifeSupport => {
+                let color = vec3(0.3, 0.38, 0.42) * shade;
+                add(Vec3::ZERO, size.extend(0.8), color, layer);
+                for x in [-0.3, 0.3] {
+                    let tank = vec3(size.x * 0.32, size.y * 0.7, 0.3);
+                    add(vec3(size.x * x, 0.0, 0.8), tank, color * 1.4, layer);
+                }
+                if works > 0.0 {
+                    // Breathing.
+                    let pulse = 0.6 + 0.4 * (time * 1.5).sin();
+                    let light = vec3(0.14, size.y * 0.7, 0.05);
+                    add(Vec3::Z * 0.8, light, condition_color(state) * works * pulse, Layer::Glow);
+                }
+            }
+            MachineKind::Turret(_) => {
+                let color = vec3(0.42, 0.4, 0.36) * shade;
+                add(Vec3::ZERO, size.extend(1.0), color, layer);
+                let yaw = world.turret_aim(entity);
+                let dir = Vec2::from_angle(yaw);
+                let mut part = |out: f32, size: Vec3| {
+                    let height = z + TURRET_HEIGHT - size.z * 0.5;
+                    let pos = (shape.middle + dir * out).extend(height);
+                    let wear = 1.0 - 0.5 * state;
+                    self.solid_cubes.push(worn(wear, instance(pos, size, yaw, color, layer)));
+                };
+                part(0.0, vec3(0.6, 0.5, 0.4));
+                part(TURRET_BARREL * 0.5, vec3(TURRET_BARREL, 0.14, 0.14));
             }
             MachineKind::Battery => {
                 let color = vec3(0.3, 0.34, 0.27) * shade;
@@ -848,6 +934,102 @@ impl Scene {
         }
     }
 
+    /// A mark over the head of someone who knows that something is wrong: "!" if they are fighting,
+    /// and otherwise "?", which fills with colour as they notice someone.
+    pub fn add_alarm(
+        &mut self,
+        at: Vec3,
+        sure: f32,
+        fighting: bool,
+        camera_yaw: f32,
+        layer: Layer,
+    ) {
+        let right = Vec2::from_angle(camera_yaw);
+        // Sideways and up from the bottom of the mark, and how wide and high.
+        let (strokes, color): (&[[f32; 4]], Vec3) = match fighting {
+            true => (&[[0.0, 0.0, 0.13, 0.12], [0.0, 0.2, 0.13, 0.42]], vec3(2.4, 0.25, 0.12)),
+            false => (
+                &[
+                    [0.0, 0.0, 0.12, 0.12],
+                    [0.0, 0.18, 0.12, 0.14],
+                    [0.06, 0.28, 0.24, 0.1],
+                    [0.13, 0.34, 0.1, 0.18],
+                    [0.0, 0.5, 0.36, 0.1],
+                    [-0.13, 0.42, 0.1, 0.12],
+                ],
+                vec3(1.1, 1.1, 0.9).lerp(vec3(2.4, 1.1, 0.1), sure),
+            ),
+        };
+        for [aside, up, width, height] in strokes {
+            let pos = at + (right * *aside).extend(*up);
+            self.cubes.push(instance(pos, vec3(*width, 0.06, *height), camera_yaw, color, layer));
+        }
+    }
+
+    /// For debugging: what an enemy sees and hears, relative to what they are on. `low` is whether
+    /// the player hides behind low walls, and `noise` how far their steps are heard.
+    pub fn add_senses(&mut self, world: &World, enemy: Entity, low: bool, noise: f32) {
+        let mind = &world.entities.minds[enemy];
+        let place = world.entities.places[enemy];
+        let floor = |pos: Vec2, on: Entity| {
+            let nav = &world.entities.structures[on].nav;
+            pos.extend(nav.height(NavPoint { deck: place.deck, pos }) + 0.08)
+        };
+        let middle = floor(place.pos, place.on);
+        let color = match mind.mood {
+            Mood::Calm => vec3(0.75, 0.85, 0.25),
+            Mood::Searching => vec3(1.0, 0.55, 0.1),
+            Mood::Fighting(_) => vec3(1.0, 0.12, 0.08),
+        };
+        let mut line = |a: Vec3, b: Vec3, width: f32, color: Vec3| {
+            let Some(dir) = (b - a).try_normalize() else { return };
+            let size = vec3(a.distance(b), width, 0.01);
+            let turn = Quat::from_rotation_arc(Vec3::X, dir);
+            self.cubes.push(tumbling(a.midpoint(b), size, turn, color, Layer::Overlay));
+        };
+
+        let rim: Vec<Vec3> = world
+            .sight_area(enemy, low, 41)
+            .into_iter()
+            .map(|(dir, far)| middle + (dir * far).extend(0.0))
+            .collect();
+        rim.iter().for_each(|end| line(middle, *end, 0.02, color * 0.6));
+        rim.windows(2).for_each(|ends| line(ends[0], ends[1], 0.06, color));
+        line(middle, rim[0], 0.06, color);
+        line(middle, rim[rim.len() - 1], 0.06, color);
+
+        // Where they think the player is.
+        if let Some(there) = mind.suspect.filter(|there| there.on == place.on) {
+            let at = floor(there.pos, there.on);
+            line(middle, at, 0.03, vec3(0.9, 0.3, 0.9));
+            let size = vec3(0.35, 0.35, 1.5);
+            self.cubes.push(Instance {
+                opacity: 0.6,
+                ..instance(at, size, FRAC_PI_4, vec3(0.9, 0.3, 0.9), Layer::Overlay)
+            });
+        }
+        self.add_hearing(world, enemy, noise, vec3(0.2, 0.6, 1.0));
+    }
+
+    /// From where someone hears a noise that reaches this far. In the space of what they are on.
+    pub fn add_hearing(&mut self, world: &World, person: Entity, noise: f32, color: Vec3) {
+        const RAYS: usize = 72;
+        let place = world.entities.places[person];
+        let floor = world.entities.structures[place.on].nav.height(place.point());
+        let middle = place.pos.extend(floor + 0.1);
+        let rim: Vec<Vec3> = (world.hearing_area(person, noise, RAYS).iter().enumerate())
+            .map(|(i, far)| {
+                middle + (Vec2::from_angle(i as f32 / RAYS as f32 * TAU) * *far).extend(0.0)
+            })
+            .collect();
+        for (i, end) in rim.iter().enumerate() {
+            let next = rim[(i + 1) % RAYS];
+            let size = vec3(end.distance(next), 0.05, 0.01);
+            let turn = Quat::from_rotation_arc(Vec3::X, (next - end).normalize_or(Vec3::X));
+            self.cubes.push(tumbling(end.midpoint(next), size, turn, color, Layer::Overlay));
+        }
+    }
+
     /// Outlines of the navmesh of one deck, and brighter lines where its polygons are connected.
     pub fn add_nav(&mut self, nav: &NavMesh, deck: usize) {
         let mut line = |a: Vec3, b: Vec3, width: f32, lift: f32, color| {
@@ -879,6 +1061,7 @@ fn look(kind: BlockKind) -> (f32, Vec3, f32) {
         BlockKind::Window => (vec3(0.2, 0.75, 0.9), 0.0),
         // Without a picture.
         BlockKind::Screen => (vec3(0.17, 0.18, 0.21), 0.4),
+        BlockKind::Cover => (vec3(0.5, 0.44, 0.3), WALL_WEAR),
         BlockKind::Furniture | BlockKind::Machine | BlockKind::Breach => {
             (vec3(0.45, 0.33, 0.2), 0.36)
         }

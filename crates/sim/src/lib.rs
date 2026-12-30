@@ -12,8 +12,11 @@ mod guns;
 mod input;
 mod layout;
 mod limbs;
+mod maze;
 pub mod megastructure;
+mod minds;
 mod nav;
+mod noises;
 mod pose;
 mod radar;
 mod rng;
@@ -21,6 +24,7 @@ mod sector;
 mod sector_plan;
 mod shapes;
 mod ship;
+mod stations;
 mod surroundings;
 mod systems;
 mod world;
@@ -39,17 +43,21 @@ pub use geom::{Rect, Slat};
 pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
 pub use input::{Event, GunNoise, PlayerInput};
 pub use layout::{
-    Block, BlockKind, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout, MachineKind,
-    MachineSpot, Screen, Segment, Stairs, StationKind, StationSpot, WALL_THICKNESS,
+    Block, BlockKind, COVER_HEIGHT, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout,
+    MachineKind, MachineSpot, Panel, Screen, Segment, Stairs, StationKind, StationSpot,
+    WALL_THICKNESS,
 };
-pub use megastructure::{Biome, Column, Obstacle};
+pub use megastructure::{Biome, Column};
+pub use minds::{Mind, Mood, Senses};
 pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};
+pub use noises::{Noise, NoiseKind};
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
 pub use sector::SectorNode;
 pub use sector_plan::{Exit, SectorPlan};
 pub use ship::{FlightMode, Ship};
+pub use stations::{Locker, Printer, TURRET_BARREL, TURRET_HEIGHT, Turret};
 pub use world::*;
 
 /// Simulation steps per second.

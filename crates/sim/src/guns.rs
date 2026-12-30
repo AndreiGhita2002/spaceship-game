@@ -62,6 +62,10 @@ pub struct Gun {
     pub recovery: f32,
     /// How fast parts fly off when shot, in metres per second.
     pub push: f32,
+    /// How far away others hear it, in metres.
+    pub heard: f32,
+    /// How far away from their target those want to be who aren't players, in metres.
+    pub comfort: [f32; 2],
 }
 
 const PISTOL: Gun = Gun {
@@ -78,6 +82,8 @@ const PISTOL: Gun = Gun {
     kick: 0.2,
     recovery: 0.8,
     push: 3.0,
+    heard: 24.0,
+    comfort: [4.0, 9.0],
 };
 
 const RIFLE: Gun = Gun {
@@ -94,6 +100,8 @@ const RIFLE: Gun = Gun {
     kick: 0.14,
     recovery: 0.6,
     push: 4.0,
+    heard: 34.0,
+    comfort: [5.0, 12.0],
 };
 
 const SHOTGUN: Gun = Gun {
@@ -110,6 +118,28 @@ const SHOTGUN: Gun = Gun {
     kick: 0.55,
     recovery: 0.7,
     push: 5.0,
+    heard: 38.0,
+    comfort: [2.0, 5.0],
+};
+
+/// The turrets on the hull. What it takes to aim them is in `stations.rs`, so only some of this
+/// matters. It is loaded by itself.
+const TURRET: Gun = Gun {
+    damage: 90.0,
+    bullets: 1,
+    speed: 120.0,
+    automatic: true,
+    pause: 0.8,
+    magazine: 1,
+    reload: 0.0,
+    shells: false,
+    spread: [0.0, 0.0],
+    walking: 0.0,
+    kick: 0.6,
+    recovery: 1.0,
+    push: 9.0,
+    heard: 50.0,
+    comfort: [0.0, 0.0],
 };
 
 impl Item {
@@ -118,6 +148,7 @@ impl Item {
             Self::Pistol => Some(&PISTOL),
             Self::Rifle => Some(&RIFLE),
             Self::Shotgun => Some(&SHOTGUN),
+            Self::Turret => Some(&TURRET),
             Self::Wrench => None,
         }
     }
