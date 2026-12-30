@@ -143,9 +143,9 @@ impl World {
             .chain(self.entities.obstacles.entities())
             .chain(self.surfaces())
             .collect();
-        let had_debris = std::mem::replace(&mut self.biome, biome).has_debris();
+        let had_debris = std::mem::replace(&mut self.biome, biome).rules().debris;
         self.add_scenery();
-        if !biome.has_debris() {
+        if !biome.rules().debris {
             self.entities.debris = Default::default();
         } else if !had_debris {
             self.add_debris();

@@ -1,11 +1,9 @@
 //! The megastructure is an endless row of sectors, of which only one exists at a time. This decides
 //! which ones come after which. What is in them doesn't matter here.
 
-use std::ops::RangeInclusive;
-
 use serde::{Deserialize, Serialize};
 
-use crate::{Biome, Rng};
+use crate::{Biome, BiomeRules, Lead, Rng};
 
 // What random numbers are for, see `Rng::of`. What is in a sector will need others.
 const EXITS: u64 = 1;
@@ -30,7 +28,7 @@ impl SectorNode {
     /// Where its exits lead, always in the same order. Decided before there is anything in the
     /// sector, so whatever makes it has to find room for all of them.
     pub fn exits(self) -> Vec<Self> {
-        let ExitRules { count, leads } = self.biome.exit_rules();
+        let BiomeRules { exits: count, leads, .. } = self.biome.rules();
         let depth = self.depth.saturating_add(1);
         let mut leads: Vec<Lead> = leads.iter().copied().filter(|l| l.min_depth <= depth).collect();
         let mut rng = Rng::of(self.seed, EXITS);
@@ -56,92 +54,9 @@ fn pick(leads: &[Lead], rng: &mut Rng) -> usize {
     chosen.expect("it is less than all weights together")
 }
 
-/// What the exits of a biome are like.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExitRules {
-    /// How many. There are fewer if they can't all lead to different biomes.
-    pub count: RangeInclusive<u32>,
-    pub leads: &'static [Lead],
-}
-
-/// Somewhere that an exit can lead to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Lead {
-    pub to: Biome,
-    /// How likely it is, compared to the others.
-    pub weight: u32,
-    /// Only for sectors at least this deep.
-    pub min_depth: u32,
-}
-
-impl Lead {
-    const fn new(to: Biome) -> Self {
-        Self { to, weight: 1, min_depth: 0 }
-    }
-}
-
-impl Biome {
-    /// Every biome needs somewhere to go at any depth, and `Debug` must not be part of normal runs.
-    pub fn exit_rules(self) -> ExitRules {
-        const OUTSIDE: Lead = Lead::new(Biome::Outside);
-        const MAINTENANCE: Lead = Lead::new(Biome::MaintenanceAccess);
-        let (count, leads): (_, &[Lead]) = match self {
-            Self::Outside => (1..=1, &[MAINTENANCE]),
-            Self::MaintenanceAccess => (1..=3, &[OUTSIDE, MAINTENANCE]),
-            Self::Debug => (1..=1, &[OUTSIDE, MAINTENANCE]),
-            // Not part of any run, but nobody should be stuck there.
-            Self::Towers | Self::Concrete | Self::Space => (1..=1, &[OUTSIDE]),
-        };
-        ExitRules { count, leads }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Everywhere that one can get to from a biome, by any number of exits.
-    fn reachable(from: Biome) -> Vec<Biome> {
-        let mut found = Vec::new();
-        let mut next = vec![from];
-        while let Some(biome) = next.pop() {
-            for lead in biome.exit_rules().leads {
-                if !found.contains(&lead.to) {
-                    found.push(lead.to);
-                    next.push(lead.to);
-                }
-            }
-        }
-        found
-    }
-
-    #[test]
-    fn every_biome_has_a_way_out_at_any_depth() {
-        for biome in Biome::ALL {
-            let ExitRules { count, leads } = biome.exit_rules();
-            assert!(*count.start() >= 1 && !count.is_empty(), "{biome:?}");
-            assert!(leads.iter().any(|lead| lead.min_depth == 0), "{biome:?}");
-            assert!(leads.iter().all(|lead| lead.weight > 0), "{biome:?}");
-            for (i, lead) in leads.iter().enumerate() {
-                assert!(leads[..i].iter().all(|other| other.to != lead.to), "{biome:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn runs_never_get_trapped_in_a_few_biomes_or_lead_to_the_ones_for_testing() {
-        let run = reachable(SectorNode::start(1).biome);
-        for biome in [Biome::Outside, Biome::MaintenanceAccess] {
-            assert!(run.contains(&biome), "{biome:?} is never reached");
-        }
-        for biome in [Biome::Debug, Biome::Towers, Biome::Concrete, Biome::Space] {
-            assert!(!run.contains(&biome), "{biome:?} is only for testing");
-        }
-        for biome in &run {
-            let onwards = reachable(*biome);
-            assert!(run.iter().all(|other| onwards.contains(other)), "stuck after {biome:?}");
-        }
-    }
 
     /// The same run every time, always taking the first or the last exit.
     fn route(seed: u64, last: bool, length: usize) -> Vec<SectorNode> {
@@ -155,7 +70,7 @@ mod tests {
     #[test]
     fn exits_follow_the_rules_of_their_biome() {
         for biome in Biome::ALL {
-            let ExitRules { count, leads } = biome.exit_rules();
+            let BiomeRules { exits: count, leads, .. } = biome.rules();
             for seed in 0..500 {
                 let depth = seed as u32 % 7;
                 let exits = SectorNode { seed, biome, depth }.exits();
@@ -203,7 +118,7 @@ mod tests {
 
     #[test]
     fn heavier_leads_are_picked_more_often() {
-        let lead = |weight| Lead { weight, ..Lead::new(Biome::Outside) };
+        let lead = |weight| Lead { weight, ..Lead::to(Biome::Outside) };
         let leads = [lead(1), lead(6), lead(3)];
         let mut rng = Rng(4);
         let mut picked = [0; 3];

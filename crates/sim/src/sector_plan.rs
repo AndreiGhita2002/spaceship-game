@@ -1,26 +1,16 @@
-//! What is in a sector, made from its `SectorNode`. This only plans, and changes nothing in the world.
+//! What is in a sector, made from its `SectorNode` by the rules of its biome. This only plans, and
+//! changes nothing in the world.
 
 use glam::{Vec2, vec2};
 
-use crate::{Biome, Obstacle, Rect, Rng, SectorNode, Slat};
+use crate::{Obstacle, Rect, Rng, SectorNode, biomes::Sketch};
 
 /// Ships arrive at the origin, facing +Y, this far from the edge behind them.
-const ENTRANCE: f32 = 60.0;
+pub(crate) const ENTRANCE: f32 = 60.0;
 /// How long and wide the area of an exit is. Ships have to fit in, turned any way.
 const EXIT_SIZE: f32 = 50.0;
 /// From the edge of the sector to the middle of an exit.
 const EXIT_INSET: f32 = 35.0;
-/// Nothing is this close to the straight line from the entrance to an exit, so ships fit through.
-const ROUTE: f32 = 24.0;
-/// Nor this close to the entrance, or to the middle of an exit.
-const CLEARING: f32 = 45.0;
-/// Between obstacles, so that ships fit through there too.
-const GAP: f32 = 30.0;
-const EDGE_WALL: f32 = 20.0;
-/// Per second squared.
-const EDGE_PULL: f32 = 0.5;
-/// In metres per second squared. More than any engine.
-const MAX_EDGE_PULL: f32 = 30.0;
 
 // What random numbers are for, see `Rng::of` and `sector.rs`.
 const SLOTS: u64 = 2;
@@ -41,41 +31,14 @@ pub struct Exit {
     pub area: Rect,
 }
 
-impl Biome {
-    /// How wide and long its sectors are, in metres.
-    fn size(self) -> Vec2 {
-        match self {
-            Self::Debug => vec2(300.0, 300.0),
-            Self::MaintenanceAccess => vec2(600.0, 600.0),
-            _ => vec2(800.0, 800.0),
-        }
-    }
-
-    pub fn bounds(self) -> Rect {
-        let size = self.size();
-        let min = vec2(-size.x * 0.5, -ENTRANCE);
-        Rect { min, max: min + size }
-    }
-
-    /// How ships accelerate back into sectors without walls. It gets stronger further out, until
-    /// engines can't keep up.
-    pub(crate) fn pull(self, pos: Vec2) -> Vec2 {
-        if !matches!(self, Self::Debug | Self::Outside) {
-            return Vec2::ZERO;
-        }
-        let Rect { min, max } = self.bounds();
-        ((pos.clamp(min, max) - pos) * EDGE_PULL).clamp_length_max(MAX_EDGE_PULL)
-    }
-}
-
 impl SectorNode {
     pub fn plan(self) -> SectorPlan {
         let bounds = self.biome.bounds();
         let exits = self.place_exits(bounds);
-        let obstacles = match self.biome {
-            Biome::MaintenanceAccess => self.maintenance(bounds, &exits),
-            _ => Vec::new(),
-        };
+        let rules = self.biome.rules();
+        let mut sketch = Sketch::new(bounds, &exits, Rng::of(self.seed, OBSTACLES));
+        (rules.fill)(&mut sketch);
+        let obstacles = sketch.finish(rules.edge);
         SectorPlan { bounds, exits, obstacles }
     }
 
@@ -92,33 +55,6 @@ impl SectorNode {
             })
             .collect()
     }
-
-    /// Placeholder: walls all around, and boxes wherever they leave the way to all exits free.
-    fn maintenance(self, bounds: Rect, exits: &[Exit]) -> Vec<Obstacle> {
-        const TRIES: usize = 120;
-        let mut rng = Rng::of(self.seed, OBSTACLES);
-        let mut boxes: Vec<Rect> = Vec::new();
-        for _ in 0..TRIES {
-            let half = vec2(rng.range(8.0, 45.0), rng.range(8.0, 45.0));
-            let size = bounds.size();
-            let middle = bounds.min + size * vec2(rng.unit(), rng.unit());
-            let new = Rect { min: middle - half, max: middle + half };
-            let inside = bounds.contains(new.min - GAP) && bounds.contains(new.max + GAP);
-            let apart = boxes.iter().all(|other| !overlap(new.grow(GAP), *other));
-            if inside && apart && exits.iter().all(|exit| leaves_way(new, exit.area.center())) {
-                boxes.push(new);
-            }
-        }
-        let walls = edge_walls(bounds).into_iter();
-        walls
-            .chain(boxes)
-            .map(|rect| {
-                // Not all the same, and low enough for the camera to look over them.
-                let top = rng.range(3.0, 6.0);
-                Obstacle { shape: Slat::from(rect), bottom: -60.0, top }
-            })
-            .collect()
-    }
 }
 
 /// Where exits can be: along the far edge and both sides, but not close to the entrance. There must
@@ -131,34 +67,10 @@ fn exit_slots(bounds: Rect) -> [Vec2; 7] {
     [far(-0.3), far(0.0), far(0.3), left(0.35), left(0.6), right(0.35), right(0.6)]
 }
 
-/// Just outside of the bounds.
-fn edge_walls(Rect { min, max }: Rect) -> [Rect; 4] {
-    let (low, high) = (min - EDGE_WALL, max + EDGE_WALL);
-    [
-        Rect::new(low, vec2(high.x, min.y)),
-        Rect::new(vec2(low.x, max.y), high),
-        Rect::new(vec2(low.x, min.y), vec2(min.x, max.y)),
-        Rect::new(vec2(max.x, min.y), vec2(high.x, max.y)),
-    ]
-}
-
-fn overlap(a: Rect, b: Rect) -> bool {
-    a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all()
-}
-
-/// Can ships still fly straight from the entrance to an exit?
-fn leaves_way(obstacle: Rect, exit: Vec2) -> bool {
-    let shape = Slat::from(obstacle);
-    if shape.distance(Vec2::ZERO) < CLEARING || shape.distance(exit) < CLEARING {
-        return false;
-    }
-    let (dir, length) = exit.normalize_and_length();
-    !shape.grow(ROUTE).raycast(Vec2::ZERO, dir).is_some_and(|distance| distance < length)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Biome;
 
     fn nodes() -> impl Iterator<Item = SectorNode> {
         let biomes = [Biome::Debug, Biome::Outside, Biome::MaintenanceAccess].into_iter();

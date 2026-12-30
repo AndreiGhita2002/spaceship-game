@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Frame, Rng, Slat};
 
-/// What the megastructure looks like around the ship. The debris is the same in all.
+/// What kind of place a sector is. What that means is in `biomes`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Biome {
     /// Dark, dusty towers with lamps on them.
@@ -16,7 +16,8 @@ pub enum Biome {
     Concrete,
     /// Outside the megastructure, next to one of its walls, with nothing but stars beyond.
     Space,
-    /// Nothing at all, for testing. This and the next two are for sectors: see `sector.rs`.
+    /// Nothing at all, for testing. This and the next two are for sectors, and the ones above only
+    /// to look at.
     Debug,
     /// Open space, with some rocks drifting around.
     Outside,
@@ -48,11 +49,6 @@ impl Biome {
     pub fn landing(self) -> Option<Frame> {
         let has_one = matches!(self, Self::Towers | Self::Concrete | Self::Space);
         has_one.then(|| Frame::at(vec3(16.5, 4.0, LANDING_Z)))
-    }
-
-    /// Are there rocks drifting around the ship?
-    pub fn has_debris(self) -> bool {
-        !matches!(self, Self::Debug | Self::MaintenanceAccess)
     }
 
     /// Some biomes have an endless wall along the Y axis. Everything past this X is solid.

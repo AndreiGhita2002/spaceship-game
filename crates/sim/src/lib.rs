@@ -1,5 +1,6 @@
 //! Game state and rules. No rendering, IO or clocks: see AGENTS.md for why.
 
+mod biomes;
 mod body;
 pub mod creatures;
 mod damage;
@@ -24,6 +25,7 @@ mod surroundings;
 mod systems;
 mod world;
 
+pub use biomes::{BiomeRules, Edge, Lead};
 pub use body::{
     Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece, Posture,
     Role, Stance, Tumble,
@@ -45,7 +47,7 @@ pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
-pub use sector::{ExitRules, Lead, SectorNode};
+pub use sector::SectorNode;
 pub use sector_plan::{Exit, SectorPlan};
 pub use ship::{FlightMode, Ship};
 pub use world::*;
