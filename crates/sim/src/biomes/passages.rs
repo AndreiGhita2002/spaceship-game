@@ -22,9 +22,10 @@ const DEAD_ENDS: [u32; 2] = [2, 5];
 const DEAD_END_LENGTH: [f32; 2] = [60.0, 130.0];
 /// Between where a dead end stops and any other way.
 const DEAD_END_APART: f32 = 65.0;
-/// Half of how wide the void is along lines. Ships need 12 m to turn around, and the squares take off up to 5.
-const HALF_WIDTH: [f32; 2] = [19.0, 23.0];
-const PINCH: f32 = 17.5;
+/// Half of how wide the void is along lines, and in narrow places. The squares take off up to 4. Ships are 12 m wide and
+/// 20 m long, so they can only turn around where it is wide.
+const HALF_WIDTH: [f32; 2] = [14.5, 23.0];
+const PINCH: f32 = 13.5;
 const PINCH_LENGTH: f32 = 25.0;
 /// How likely a line has a narrow place.
 const PINCHED: f32 = 0.6;
@@ -404,15 +405,21 @@ mod tests {
         (0..150).map(move |seed| (seed, Passages::new(node(seed))))
     }
 
-    /// Ships fit everywhere if a circle does that they can turn around in.
+    /// Nobody gets stuck, as they can also turn around there, and fly back the same way.
     #[test]
-    fn ships_can_turn_around_all_the_way_to_exits_and_dead_ends() {
+    fn ships_can_fly_to_exits_dead_ends_and_docks_and_turn_around_there() {
         for (seed, map) in all() {
             let exits = map.exits.iter().map(Rect::center);
             let ends = map.dead_ends.iter().filter_map(|line| line.last()).copied();
-            let goals: Vec<Vec2> = exits.chain(ends).collect();
-            let ways = map.cells.widest_ways(map.entrance, &goals);
-            assert!(ways.iter().all(|room| *room > 11.7), "{seed}: {ways:?}");
+            let mut goals: Vec<Vec2> = exits.chain(ends).collect();
+            let clearance = map.cells.distances(Cell::Solid);
+            for goal in &goals {
+                let room = clearance[map.cells.index(*goal).unwrap()];
+                assert!(room > 11.7, "{seed}: {room} at {goal}");
+            }
+            goals.extend(map.streets.docks.iter().map(|dock| dock.turning()));
+            let ways = map.cells.ways_for_ship(map.entrance, vec2(6.5, 10.5), &goals);
+            assert!(ways.iter().all(|way| *way), "{seed}: {ways:?}");
         }
     }
 
@@ -440,7 +447,7 @@ mod tests {
             }
             let exits: Vec<Vec2> = map.exits.iter().map(Rect::center).collect();
             let ways = map.cells.widest_ways(map.entrance, &exits);
-            skipped += usize::from(ways.iter().any(|room| *room > 11.7));
+            skipped += usize::from(ways.iter().any(|room| *room > 7.0));
         }
         assert!(skipped < 30, "{skipped} of 150");
     }

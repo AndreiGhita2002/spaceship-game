@@ -17,8 +17,8 @@ const TO_SHIP: f32 = 7.0;
 /// around in there.
 const CLEAR: [f32; 2] = [16.0, 8.0];
 const CLEAR_AHEAD: f32 = 26.0;
-/// What ships need to turn around, and how finely this is checked.
-const TURNING: f32 = 11.7;
+/// How much room ships need all the way there, and how finely the space at the dock is checked.
+const WAY: f32 = 8.0;
 const CHECK: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,7 +60,7 @@ impl Dock {
     }
 
     /// Where a ship can turn around in front of it.
-    fn turning(&self) -> Vec2 {
+    pub(super) fn turning(&self) -> Vec2 {
         let out = self.bow.perp();
         self.ship + out * (CLEAR_AHEAD * 0.5 - TO_SHIP)
     }
@@ -70,7 +70,7 @@ impl Dock {
         let places: Vec<Vec2> =
             all.iter().map(|dock| dock.map_or(entrance, |dock| dock.turning())).collect();
         for (dock, room) in all.iter_mut().zip(cells.widest_ways(entrance, &places)) {
-            if room < TURNING {
+            if room < WAY {
                 *dock = None;
             }
         }
