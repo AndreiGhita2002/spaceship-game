@@ -17,6 +17,7 @@ mod input;
 mod look;
 mod mesh;
 mod noise;
+mod passages;
 mod renderer;
 mod scene;
 mod sounds;

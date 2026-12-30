@@ -17,6 +17,7 @@ use crate::{
     held::Held,
     hud::{Settings, Unseen},
     input::Input,
+    passages::PassageLook,
     scene::{
         CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, LAMP_COLOR, Layer, Light, MAX_FRAMES,
         MAX_LIGHTS, Scene, Viewer, room_light,
@@ -211,6 +212,8 @@ pub struct Game {
     hurt: BTreeMap<Entity, f32>,
     motions: Motions,
     corrections: Corrections,
+    /// Only in Maintenance Access.
+    passages: Option<PassageLook>,
 }
 
 impl Game {
@@ -262,6 +265,7 @@ impl Game {
             hurt: BTreeMap::new(),
             motions: Motions::default(),
             corrections: Corrections::default(),
+            passages: None,
         })
     }
 
@@ -659,6 +663,13 @@ impl Game {
         scene.add_outside(view, &base, self.camera(eye, screen).eye);
         scene.add_columns(view, &base);
         scene.add_obstacles(view, &base);
+        PassageLook::update(&mut self.passages, view);
+        if let Some(look) = &self.passages {
+            scene.add_void_edges(look, &base);
+            if settings.debug {
+                scene.add_passage_plan(look, &base);
+            }
+        }
         scene.pick_lamps(eye);
         scene.add_debris(view, &base);
 
