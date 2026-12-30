@@ -9,4 +9,4 @@ docker compose pull --quiet game
 docker compose up --detach game
 # Old versions of this image only.
 docker image prune --force --filter \
-    "label=org.opencontainers.image.source=https://github.com/AndreiGhita2002/spaceship-game" >/dev/null
+    "label=org.opencontainers.image.source=https://github.com/FloppaCrew/spaceship-game" >/dev/null

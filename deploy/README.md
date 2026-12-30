@@ -14,7 +14,7 @@ What is left to trust: Tailscale, OrbStack, and everyone who can push to `main`,
 ## Setting it up
 
 1. On GitHub, make the package `spaceship-server` public, after the first time that it was published:
-   profile > Packages > spaceship-server > Package settings > Change visibility.
+   FloppaCrew > Packages > spaceship-server > Package settings > Change visibility.
 2. In the Tailscale admin console:
    - turn on MagicDNS and HTTPS certificates (DNS page). The name of the server then appears in public lists of
      certificates, but that does not make it reachable;
@@ -39,5 +39,5 @@ The first rule is the game. The second lets each person reach only their own dev
 
 ## Playing
 
-- Browser: `https://andreighita2002.github.io/spaceship-game/?server=wss://spaceship.YOUR-TAILNET.ts.net`
+- Browser: `https://floppacrew.github.io/spaceship-game/?server=wss://spaceship.YOUR-TAILNET.ts.net`
 - Program: `spaceship --connect spaceship.YOUR-TAILNET.ts.net:80`. Tailscale encrypts this too.

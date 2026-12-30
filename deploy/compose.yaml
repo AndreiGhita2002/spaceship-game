@@ -3,7 +3,7 @@ name: spaceship
 
 services:
   game:
-    image: ghcr.io/andreighita2002/spaceship-server:latest
+    image: ghcr.io/floppacrew/spaceship-server:latest
     # It can't reach anything, and nothing can reach it except through the file in `meeting`.
     network_mode: none
     volumes:

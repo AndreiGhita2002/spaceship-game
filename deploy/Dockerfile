@@ -18,7 +18,7 @@ RUN case "$TARGETARCH" in \
     && cp "target/$target/release/spaceship-server" LICENSE.md /out/
 
 FROM scratch
-LABEL org.opencontainers.image.source="https://github.com/AndreiGhita2002/spaceship-game"
+LABEL org.opencontainers.image.source="https://github.com/FloppaCrew/spaceship-game"
 COPY --from=build --chown=65532:65532 /out/ /
 USER 65532:65532
 ENTRYPOINT ["/spaceship-server"]

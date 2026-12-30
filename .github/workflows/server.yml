@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/andreighita2002/spaceship-server
+  IMAGE: ghcr.io/floppacrew/spaceship-server
 
 jobs:
   image:
