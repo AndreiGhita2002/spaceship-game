@@ -30,7 +30,9 @@ mod surroundings;
 mod systems;
 mod world;
 
-pub use biomes::{BiomeRules, District, Edge, Hollow, Lead, Link, Passages, Street, Streets};
+pub use biomes::{
+    BiomeRules, District, Dock, Edge, Hollow, Lead, Link, Passages, Room, Street, Streets,
+};
 pub use body::{
     Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece, Posture,
     Role, Stance, Tumble,
