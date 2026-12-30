@@ -3,3 +3,4 @@
 crates/client/dist
 .DS_Store
 /docs/.obsidian
+.vs/

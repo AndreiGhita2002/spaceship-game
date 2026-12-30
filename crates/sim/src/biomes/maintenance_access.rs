@@ -6,15 +6,15 @@ use super::{BiomeRules, Edge, Lead, Sketch};
 use crate::{Biome, Rect};
 
 pub static RULES: BiomeRules = BiomeRules {
-    name: "surface_maintenance",
-    title: "Surface Maintenance",
+    name: "maintenance_access",
+    title: "Maintenance Access",
     description: "A cramped area with dense rooms and shafts, and occasional large open voids.",
-    flavour: "",
+    flavour: "A series of maintenance tunnels and access routes.",
     size: vec2(600.0, 600.0),
     edge: Edge::Solid,
     debris: false,
     exits: 1..=3,
-    leads: &[Lead::to(Biome::Outside), Lead::to(Biome::SurfaceMaintenance)],
+    leads: &[Lead::to(Biome::Outside), Lead::to(Biome::MaintenanceAccess)],
     fill,
 };
 
