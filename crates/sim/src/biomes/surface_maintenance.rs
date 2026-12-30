@@ -10,7 +10,7 @@ pub static RULES: BiomeRules = BiomeRules {
     title: "Surface Maintenance",
     description: "A cramped area with dense rooms and shafts, and occasional large open voids.",
     size: vec2(600.0, 600.0),
-    edge: Edge::Walls,
+    edge: Edge::Solid,
     debris: false,
     exits: 1..=3,
     leads: &[Lead::to(Biome::Outside), Lead::to(Biome::SurfaceMaintenance)],

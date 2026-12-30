@@ -136,6 +136,11 @@ mod tests {
                 let hits = obstacles.iter().filter_map(|o| o.shape.raycast(Vec2::ZERO, dir));
                 let distance = hits.fold(f32::INFINITY, f32::min);
                 assert!(bounds.grow(1.0).contains(dir * distance), "a hole at {}°", i * 4);
+                for further in [10.0, 200.0, 550.0] {
+                    let at = dir * (distance.max(bounds.size().length()) + further);
+                    let at = at.clamp(bounds.min - further, bounds.max + further);
+                    assert!(obstacles.iter().any(|o| o.shape.distance(at) <= 0.0), "{at}");
+                }
             }
         }
     }

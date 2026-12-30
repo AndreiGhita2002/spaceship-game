@@ -48,7 +48,10 @@ pub struct BiomeRules {
 /// What keeps ships in a sector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
+    /// Thin ones, with the abyss behind them.
     Walls,
+    /// Everything outside is solid, further than anyone can see.
+    Solid,
     /// Nothing to see, but it brings them back. See `Biome::pull`.
     Pull,
     /// They can fly on forever.
@@ -63,6 +66,18 @@ pub struct Lead {
     pub weight: u32,
     /// Only for sectors at least this deep.
     pub min_depth: u32,
+}
+
+impl Edge {
+    /// How thick the walls around the sector are, if there are any.
+    pub fn thickness(self) -> Option<f32> {
+        match self {
+            Self::Walls => Some(20.0),
+            // More than `VIEW_DISTANCE` in the client, where the fog hides everything.
+            Self::Solid => Some(600.0),
+            Self::Pull | Self::Endless => None,
+        }
+    }
 }
 
 impl Lead {

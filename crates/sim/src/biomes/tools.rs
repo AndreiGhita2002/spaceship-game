@@ -11,7 +11,10 @@ const ROUTE: f32 = 24.0;
 const CLEARING: f32 = 45.0;
 /// Between obstacles, so that ships fit through there too.
 const GAP: f32 = 30.0;
-const EDGE_WALL: f32 = 20.0;
+/// Of the walls around sectors. All the same, so that it looks like one piece.
+const EDGE_TOP: f32 = 5.0;
+/// Of all obstacles.
+const BOTTOM: f32 = -60.0;
 
 /// A sector that is being filled. Whatever is added with its methods leaves the way to all exits free.
 pub(crate) struct Sketch<'a> {
@@ -40,20 +43,19 @@ impl<'a> Sketch<'a> {
     }
 
     pub fn finish(mut self, edge: Edge) -> Vec<Obstacle> {
-        let walls = (edge == Edge::Walls).then(|| edge_walls(self.bounds));
-        let all = walls.into_iter().flatten().chain(self.boxes);
-        all.map(|rect| {
-            // Not all the same, and low enough for the camera to look over them.
-            let top = self.rng.range(3.0, 6.0);
-            Obstacle { shape: Slat::from(rect), bottom: -60.0, top }
-        })
-        .collect()
+        let walls = edge.thickness().map(|thickness| edge_walls(self.bounds, thickness));
+        let walls = walls.into_iter().flatten().map(|rect| (rect, EDGE_TOP));
+        let rng = &mut self.rng;
+        // Not all the same, and low enough for the camera to look over them.
+        let boxes = self.boxes.into_iter().map(|rect| (rect, rng.range(3.0, 6.0)));
+        let all = walls.chain(boxes);
+        all.map(|(rect, top)| Obstacle { shape: Slat::from(rect), bottom: BOTTOM, top }).collect()
     }
 }
 
 /// Just outside of the bounds.
-fn edge_walls(Rect { min, max }: Rect) -> [Rect; 4] {
-    let (low, high) = (min - EDGE_WALL, max + EDGE_WALL);
+fn edge_walls(Rect { min, max }: Rect, thickness: f32) -> [Rect; 4] {
+    let (low, high) = (min - thickness, max + thickness);
     [
         Rect::new(low, vec2(high.x, min.y)),
         Rect::new(vec2(low.x, max.y), high),

@@ -353,7 +353,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   get from one to the next. `World::change_biome` shows them, always as if they were the first of a run.
 - A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
   before anything in the sector is made. Whatever makes a sector must find room for all of them first.
-- Each biome has a file in `sim/src/biomes` with its `BiomeRules`: size, edges, debris, how many exits and where they can lead, and
+- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title and description, size, edges, debris, how many exits and where they can lead, and
   `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of the client.
   The tests check that nobody gets stuck.
 - `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. Add new kinds of
@@ -361,7 +361,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Use `Rng::of(seed, purpose)` with a new number for each purpose, so that changing one thing doesn't change others, like the route.
 - `SectorNode::plan` plans a sector without changing the world: first the exits, in slots along the edge, and then the rest. Ships start at
   the origin facing +Y, and `ROUTE` metres to each side of the straight line to every exit stay empty. Exits aren't in the world yet.
-- `Edge` says what keeps ships in: walls, or `Biome::pull` brings them back.
+- `Edge` says what keeps ships in: thin walls, solid matter further than anyone can see, or `Biome::pull` brings them back.
 - `Obstacle`s are solid boxes that cross the flight plane. Nobody can stand on them.
 
 ### Git
