@@ -12,14 +12,19 @@ Draws maps of sectors, many next to each other, and checks them.
 
   --seeds 1-16      which ones, or only one like 7
   --biome NAME      maintenance_access unless told otherwise
-  --stages          one row for each seed: 1 hollows, 2 links, 3 lines, 4 dead ends, 5 void
+  --stages          one row for each seed: 1 hollows, 2 links, 3 lines, 4 dead ends, 5 void,
+                    6 districts, 7 streets
+  --at 0,100        looks closer at a place, in metres from the entrance. Or --at opening
+  --span 80         and how much of it to show
   --game            what the game has now, instead of what is being tried out
   --depth 2         how many sectors came before
   --size 360        pixels for each map
   --out FILE        target/mapgen.png unless told otherwise
 
 Green: the entrance, with the ship. Red: exits. Yellow: hollows. Grey: links. Blue: lines.
-Orange: dead ends. Light areas are solid, and dark ones are void. North is where ships face at first.
+Orange: dead ends. White: main streets. Cyan: other streets. Pink: where they open to the void.
+Light areas are solid, and dark ones are void. North is where ships face at first.
+From close, streets are as wide as they are, and the yellow dots at openings are as large as people.
 Maps with a red frame have a problem, which is in the list.";
 
 type Color = [u8; 3];
@@ -37,7 +42,13 @@ const GAP: usize = 10;
 const SHIP_HALF: Vec2 = vec2(6.0, 10.0);
 const SHIP_RADIUS: f32 = 11.7;
 /// How many there are. The last one is what other maps show too.
-const STAGES: usize = 5;
+const STAGES: usize = 7;
+const MAIN_STREET: Color = [235, 235, 240];
+const STREET: Color = [95, 185, 190];
+const OPENING: Color = [255, 90, 200];
+const PERSON: Color = [255, 220, 60];
+/// Districts at an angle are tinted, and messy ones are red.
+const DISTRICTS: [Color; 3] = [[74, 78, 88], [70, 92, 120], [120, 76, 72]];
 
 struct Options {
     seeds: RangeInclusive<u64>,
@@ -46,7 +57,16 @@ struct Options {
     game: bool,
     depth: u32,
     size: usize,
+    at: Option<At>,
+    span: f32,
     out: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+enum At {
+    Place(Vec2),
+    /// The first one, wherever that is.
+    Opening,
 }
 
 fn options() -> Result<Options, Box<dyn Error>> {
@@ -57,6 +77,8 @@ fn options() -> Result<Options, Box<dyn Error>> {
         game: false,
         depth: 2,
         size: 360,
+        at: None,
+        span: 80.0,
         out: "target/mapgen.png".into(),
     };
     let mut args = std::env::args().skip(1);
@@ -76,6 +98,15 @@ fn options() -> Result<Options, Box<dyn Error>> {
             "--stages" => options.stages = true,
             "--game" => options.game = true,
             "--depth" => options.depth = value()?.parse()?,
+            "--at" => {
+                let value = value()?;
+                options.at = Some(match value.split_once(',') {
+                    Some((x, y)) => At::Place(vec2(x.parse()?, y.parse()?)),
+                    None if value == "opening" => At::Opening,
+                    None => return Err("--at needs a place like 0,100, or opening".into()),
+                });
+            }
+            "--span" => options.span = value()?.parse()?,
             "--size" => options.size = value()?.parse()?,
             "--out" => options.out = value()?.into(),
             "--help" | "-h" => {
@@ -89,7 +120,21 @@ fn options() -> Result<Options, Box<dyn Error>> {
     if !(1..=100).contains(&count) || !(50..=2000).contains(&options.size) {
         return Err("between 1 and 100 seeds, with 50 to 2000 pixels each".into());
     }
+    if !(1.0..=2000.0).contains(&options.span) {
+        return Err("--span is between 1 and 2000 metres".into());
+    }
     Ok(options)
+}
+
+impl Options {
+    fn view(&self, all: Rect, openings: &[Vec2]) -> Rect {
+        let middle = match self.at {
+            None => return all,
+            Some(At::Place(pos)) => pos,
+            Some(At::Opening) => openings.first().copied().unwrap_or_default(),
+        };
+        Rect { min: middle, max: middle }.grow(self.span * 0.5)
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -109,7 +154,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let node = SectorNode { seed, biome: options.biome, depth: options.depth };
         let place = |i: usize| [GAP + i % columns * side, GAP + i / columns * side];
         if !new {
-            let mut map = image.map(place(i), options.size, node.biome.bounds());
+            let view = options.view(node.biome.bounds(), &[]);
+            let mut map = image.map(place(i), options.size, view);
             draw_plan(&mut map, &node.plan());
             map.number(seed);
             continue;
@@ -120,7 +166,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         for stage in 1..=STAGES {
             if options.stages || stage == STAGES {
                 let at = if options.stages { place(i * STAGES + stage - 1) } else { place(i) };
-                let mut map = image.map(at, options.size, passages.bounds);
+                let view = options.view(passages.bounds, &passages.streets.openings);
+                let mut map = image.map(at, options.size, view);
                 draw_passages(&mut map, &passages, stage);
                 map.number(seed);
                 if !fine {
@@ -146,24 +193,45 @@ fn check(seed: u64, map: &Passages) -> bool {
     let narrowest = ways.iter().copied().fold(f32::INFINITY, f32::min);
     let fine = narrowest > SHIP_RADIUS;
     println!(
-        "seed {seed:3}: {} exits, {} hollows, {} dead ends, {} islands, {:2.0}% void, at least {:.0} m wide{}",
+        "seed {seed:3}: {} exits, {} hollows, {} dead ends, {} islands, {:2.0}% void, at least {:.0} m wide, {:4.1} km of streets, {} openings{}",
         map.exits.len(),
         map.hollows.len(),
         map.dead_ends.len(),
         map.cells.islands(),
         map.cells.share(Cell::Void) * 100.0,
         narrowest * 2.0,
+        map.streets.length() / 1000.0,
+        map.streets.openings.len(),
         if fine { "" } else { "   PROBLEM: too narrow for the ship" },
     );
     fine
 }
 
 fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
-    let void = stage == STAGES;
     map.paint(|pos| match passages.cells.at(pos) {
-        Cell::Void if void => VOID,
+        Cell::Void if stage >= 5 => VOID,
+        _ if stage == 6 => passages.streets.district(pos).map_or(SOLID, |district| {
+            let turned = district.along.abs().min_element() > 0.01;
+            if district.messy { DISTRICTS[2] } else { DISTRICTS[usize::from(turned)] }
+        }),
         _ => SOLID,
     });
+    if stage >= 7 {
+        // The wide ones last, so that they aren't hidden.
+        let mut streets: Vec<_> = passages.streets.streets.iter().collect();
+        streets.sort_by(|a, b| a.width.total_cmp(&b.width));
+        let widest = streets.last().map_or(0.0, |street| street.width);
+        for street in streets {
+            let color = if street.width == widest { MAIN_STREET } else { STREET };
+            map.street(street.ends, street.width, color);
+        }
+        for opening in &passages.streets.openings {
+            map.dot(*opening, 2.5 * map.scale, OPENING);
+            if map.scale < 0.4 {
+                map.dot(*opening, sim::AGENT_RADIUS, PERSON);
+            }
+        }
+    }
     for exit in &passages.exits {
         map.outline(&exit.corners(), EXIT);
     }
@@ -188,10 +256,10 @@ fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
     if stage == 2 {
         passages.links.iter().for_each(|link| map.line(link.ends[0], link.ends[1], LINK));
     }
-    if stage >= 3 {
+    if (3..STAGES).contains(&stage) {
         passages.lines.iter().for_each(|line| map.path(line, LINE));
     }
-    if stage >= 4 {
+    if (4..STAGES).contains(&stage) {
         passages.dead_ends.iter().for_each(|line| map.path(line, DEAD_END));
     }
     map.ship(passages.entrance);
@@ -255,23 +323,65 @@ impl Map<'_> {
     fn paint(&mut self, color: impl Fn(Vec2) -> Color) {
         for y in 0..self.size {
             for x in 0..self.size {
-                let away = vec2(x as f32 + 0.5, y as f32 + 0.5) * self.scale;
-                let pos = vec2(self.bounds.min.x + away.x, self.bounds.max.y - away.y);
-                self.set(x as isize, y as isize, color(pos));
+                self.set(x as isize, y as isize, color(self.pos(x, y)));
             }
         }
     }
 
     fn line(&mut self, from: Vec2, to: Vec2, color: Color) {
-        let count = (from.distance(to) / self.scale * 2.0).ceil().max(1.0) as usize;
+        let pixel = self.scale;
+        self.thin_line(from, to, color);
+        self.thin_line(from + vec2(pixel, 0.0), to + vec2(pixel, 0.0), color);
+        self.thin_line(from - vec2(0.0, pixel), to - vec2(0.0, pixel), color);
+        self.thin_line(from + vec2(pixel, -pixel), to + vec2(pixel, -pixel), color);
+    }
+
+    fn thin_line(&mut self, from: Vec2, to: Vec2, color: Color) {
+        let count = (from.distance(to) / self.scale).ceil().max(1.0) as usize;
         for i in 0..=count {
             let pos = from.lerp(to, i as f32 / count as f32);
-            let x = (pos.x - self.bounds.min.x) / self.scale + 0.01;
-            let y = (self.bounds.max.y - pos.y) / self.scale + 0.01;
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                self.set(x as isize + dx, y as isize + dy, color);
+            let x = ((pos.x - self.bounds.min.x) / self.scale + 0.01).floor();
+            let y = ((self.bounds.max.y - pos.y) / self.scale + 0.01).floor();
+            self.set(x as isize, y as isize, color);
+        }
+    }
+
+    /// As wide as it is, but never so thin that nobody sees it.
+    fn street(&mut self, ends: [Vec2; 2], width: f32, color: Color) {
+        if width < self.scale * 2.0 {
+            return self.thin_line(ends[0], ends[1], color);
+        }
+        // Round ends close the gaps at corners.
+        let (dir, length) = (ends[1] - ends[0]).normalize_and_length();
+        self.fill(Rect::new(ends[0], ends[1]).grow(width * 0.5), color, |pos| {
+            let along = (pos - ends[0]).dot(dir).clamp(0.0, length);
+            pos.distance(ends[0] + dir * along) < width * 0.5
+        });
+    }
+
+    fn dot(&mut self, middle: Vec2, radius: f32, color: Color) {
+        let area = Rect { min: middle, max: middle }.grow(radius);
+        self.fill(area, color, |pos| pos.distance(middle) < radius);
+    }
+
+    fn fill(&mut self, area: Rect, color: Color, inside: impl Fn(Vec2) -> bool) {
+        let limit = |v: f32| v.clamp(0.0, self.size as f32);
+        let from = (area.min.x - self.bounds.min.x, self.bounds.max.y - area.max.y);
+        let to = (area.max.x - self.bounds.min.x, self.bounds.max.y - area.min.y);
+        let xs = limit(from.0 / self.scale) as usize..limit((to.0 / self.scale).ceil()) as usize;
+        let ys = limit(from.1 / self.scale) as usize..limit((to.1 / self.scale).ceil()) as usize;
+        for y in ys {
+            for x in xs.clone() {
+                if inside(self.pos(x, y)) {
+                    self.set(x as isize, y as isize, color);
+                }
             }
         }
+    }
+
+    fn pos(&self, x: usize, y: usize) -> Vec2 {
+        let away = vec2(x as f32 + 0.5, y as f32 + 0.5) * self.scale;
+        vec2(self.bounds.min.x + away.x, self.bounds.max.y - away.y)
     }
 
     fn path(&mut self, points: &[Vec2], color: Color) {
