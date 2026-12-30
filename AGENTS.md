@@ -262,7 +262,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   copy in the HUD right above it (`show_panel`), and an arrow shows which can be opened (`draw_arrow`). It stays open only while the player sees the real one, so that the HUD doesn't replace it. For now that is
   only the air level. Contents are made as if the display was lying on the floor, so any `DisplayKind` could hang there.
   Try it with `mouse:display rclick` in a script.
-- `Column`s are obstacles, loaded from the biome: the ship collides with them, which damages the walls and machines close to where
+- `Column`s and `Obstacle`s (boxes) are loaded from the biome: the ship collides with them, which damages the walls and machines close to where
   it hit. The ship map shows that. Ships collide as the convex shapes of `Plan::shell`. The towers from `megastructure.rs` are scenery below the ship.
 - The platform beside the ship (`Layout::landing`, `Biome::landing`), with its maze, is a placeholder. Surfaces are solid for ships and
   debris, and the lowest rays of the radar see them.

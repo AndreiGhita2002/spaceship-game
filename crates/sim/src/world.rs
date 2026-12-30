@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
     Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc,
-    Parts, Place, Printer, Radar, Ship, Shooting, Station, StationKind, Structure, TICK_RATE,
-    Turret, Walls, creatures, debris,
+    Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind, Structure,
+    TICK_RATE, Turret, Walls, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
     maze::Maze,
@@ -191,14 +191,9 @@ impl World {
 
     /// Replaces the surroundings of the ships.
     pub fn change_biome(&mut self, biome: Biome) {
-        let columns: Vec<Entity> = self
-            .entities
-            .columns
-            .entities()
-            .chain(self.entities.obstacles.entities())
-            .collect();
-        let surfaces: Vec<Entity> = self.surfaces()
-            .collect();
+        let columns: Vec<Entity> =
+            self.entities.columns.entities().chain(self.entities.obstacles.entities()).collect();
+        let surfaces: Vec<Entity> = self.surfaces().collect();
         let had_debris = std::mem::replace(&mut self.biome, biome).rules().debris;
         self.add_scenery();
         if !biome.rules().debris {
@@ -529,7 +524,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 7;
+    const PROTOCOL: u32 = 8;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {

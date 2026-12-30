@@ -47,7 +47,7 @@ pub use layout::{
     MachineKind, MachineSpot, Panel, Screen, Segment, Stairs, StationKind, StationSpot,
     WALL_THICKNESS,
 };
-pub use megastructure::{Biome, Column};
+pub use megastructure::{Biome, Column, Obstacle};
 pub use minds::{Mind, Mood, Senses};
 pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};
 pub use noises::{Noise, NoiseKind};
