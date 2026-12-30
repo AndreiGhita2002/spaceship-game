@@ -356,7 +356,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title, description and flavour text, size, edges, debris, how many exits and where they can lead, and
   `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of the client.
   The tests check that nobody gets stuck.
-- `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. Add new kinds of
+- `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. `fill_solid` doesn't: whoever made the map has to. Add new kinds of
   things there, with the same check, and not in the files of biomes.
 - Use `Rng::of(seed, purpose)` with a new number for each purpose, so that changing one thing doesn't change others, like the route.
 - `SectorNode::plan` plans a sector without changing the world: first the exits, in slots along the edge, and then the rest. Ships start at
@@ -365,8 +365,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Obstacle`s are solid boxes that cross the flight plane. Nobody can stand on them.
 - `cargo run -p sim --example mapgen -- --seeds 1-16` draws maps from above into `target/mapgen.png`, without the game, and lists those
   where ships can't get through. `--stages` shows each step, `--at dock --span 80` looks closer (or `opening`, `room`, `special`), and `--help` has the rest. Look at many seeds when changing how maps are made.
-- `Passages` (`biomes/passages.rs`) is the new way to make Maintenance Access. It decides where the void is, on a map of squares
-  (`Cells`), and the game doesn't use it yet. `streets.rs` adds
+- `Passages` (`biomes/passages.rs`) makes Maintenance Access. It decides where the void is, on a map of squares (`Cells`). The game has
+  only the void so far: `Sketch::fill_solid` turns everything else into `Obstacle`s that touch each other. `streets.rs` adds
   streets close to the void, in districts with their own angles, at multiples of how wide people are (`PERSON`). They are lines with a width, as
   they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: ruins, and people can't walk there yet.
   What is between streets are blocks that nobody can enter, and will be indestructible.
@@ -374,6 +374,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Its numbers for the hatch are those of the ship (`Deck::lower`), so change both together.
 - `rooms.rs` adds a `Room` beside some streets. `Room::from_dock` is how far people walk to it: far ones are more common and have more in them. A few are
   `special`, for things that aren't found everywhere. `Room::resources` are only places in corners; what is there is decided later.
+- `passages.rs` in the client lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
+  the map again from `World::sector`, so nothing of that is in the world. See a map from `mapgen` in the game with
+  `cargo run -- --debug --biome maintenance_access --seed 2`.
 
 ### Git
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.

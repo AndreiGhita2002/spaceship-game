@@ -831,9 +831,11 @@ impl Scene {
         }
     }
 
-    /// Placeholder boxes, some with a strip of light around them.
+    /// Placeholder boxes, some with a strip of light around them. Those of Maintenance Access are only
+    /// parts of something larger, and get their light from `passages.rs`.
     pub fn add_obstacles(&mut self, world: &World, base: &Frame) {
         let bounds = world.biome.bounds();
+        let whole = world.biome != Biome::MaintenanceAccess;
         for (id, obstacle) in &world.entities.obstacles {
             let mut rng = Rng::of(world.seed, id.0.into());
             let shape = obstacle.shape;
@@ -841,10 +843,10 @@ impl Scene {
             let at = |z: f32| base.to_local(shape.middle.extend(z));
             let size = (shape.half * 2.0).extend(obstacle.top - obstacle.bottom);
             let is_edge = !bounds.contains(shape.middle);
-            let rust = if is_edge { 0.0 } else { rng.unit() };
+            let rust = if is_edge || !whole { 0.0 } else { rng.unit() };
             let color = vec3(0.36, 0.38, 0.40).lerp(vec3(0.46, 0.36, 0.28), rust);
             self.solid_cubes.push(instance(at(obstacle.bottom), size, yaw, color, Layer::Outside));
-            if !is_edge && rng.unit() < 0.3 {
+            if !whole || !is_edge && rng.unit() < 0.3 {
                 continue;
             }
             let (z, strip) = (obstacle.top - 2.0, size.with_z(0.0) + vec3(0.5, 0.5, 0.8));

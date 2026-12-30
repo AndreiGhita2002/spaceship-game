@@ -38,7 +38,9 @@ Starting point:
   --heading DEGREES   turn the ship, counter-clockwise
   --camera DEGREES    camera angle, 30 to 90
   --look X,Y          point the camera here instead of at the player
-  --biome NAME        towers, concrete, space, debug, outside or surface_maintenance
+  --biome NAME        towers, concrete, space, debug, outside or maintenance_access
+  --seed NUMBER       another sector: 2002 unless told otherwise. The same number gives the same map
+                      as in `mapgen`
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
   --scale PERCENT     render the scene with fewer pixels, 25 to 100
@@ -120,6 +122,7 @@ struct Options {
     light: Option<f32>,
     scale: Option<f32>,
     biome: Biome,
+    seed: u64,
     unseen: Unseen,
     vision: Vision,
     style: Look,
@@ -208,7 +211,7 @@ fn start(options: &Options) -> Result<Game, String> {
 }
 
 fn world(options: &Options) -> Result<World, String> {
-    let mut world = World::demo(SEED);
+    let mut world = World::demo(options.seed);
     if let Some(plan) = &options.body {
         world.crew = plan.clone().into();
     }
@@ -271,6 +274,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         light: None,
         scale: None,
         biome: Biome::default(),
+        seed: SEED,
         unseen: Unseen::default(),
         vision: Vision::default(),
         style: Look::default(),
@@ -350,6 +354,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 }
                 options.camera = Some(angle);
             }
+            "--seed" => options.seed = number(&value()?)?,
             "--biome" => {
                 let name = value()?.to_ascii_lowercase();
                 let found = Biome::ALL.into_iter().find(|biome| biome.rules().name == name);
