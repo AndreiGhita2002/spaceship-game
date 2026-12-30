@@ -117,30 +117,6 @@ const SAMPLES: [(Material, &str); 27] = [
     (Material::Ember, "EMBER"),
 ];
 
-/// Colours that belong to a biome.
-pub struct Palette {
-    /// For `Unseen::Flat`. Measured: the average colour of the outside with everything visible.
-    pub unseen: Vec3,
-    /// For `Unseen::Dimmed`: what a white surface looks like out of sight.
-    pub remembered: Vec3,
-}
-
-pub fn palette(biome: Biome) -> Palette {
-    match biome {
-        // A placeholder for the second.
-        Biome::Towers | Biome::MaintenanceAccess => {
-            Palette { unseen: vec3(0.206, 0.153, 0.166), remembered: vec3(0.62, 0.58, 0.66) }
-        }
-        Biome::Concrete => {
-            Palette { unseen: vec3(0.525, 0.513, 0.489), remembered: vec3(0.50, 0.53, 0.60) }
-        }
-        // Placeholders for the last two.
-        Biome::Space | Biome::Debug | Biome::Outside => {
-            Palette { unseen: vec3(0.449, 0.417, 0.375), remembered: vec3(0.50, 0.53, 0.60) }
-        }
-    }
-}
-
 /// Something that lights up what is around it.
 #[derive(Clone, Copy)]
 pub struct Light {

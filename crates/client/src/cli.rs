@@ -16,7 +16,7 @@ use sim::{Biome, BodyPlan, DT, Frame, Place, TICK_RATE, World, creatures};
 use winit::keyboard::KeyCode;
 
 use crate::{
-    app,
+    app, biomes,
     game::{Game, Picture, SEED},
     gpu::request_device,
     hud::{self, Settings, Unseen},
@@ -343,15 +343,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 options.camera = Some(angle);
             }
             "--biome" => {
-                options.biome = match value()?.to_ascii_lowercase().as_str() {
-                    "towers" => Biome::Towers,
-                    "concrete" => Biome::Concrete,
-                    "space" => Biome::Space,
-                    "debug" => Biome::Debug,
-                    "outside" => Biome::Outside,
-                    "maintenance" => Biome::MaintenanceAccess,
-                    other => return Err(format!("unknown biome '{other}'")),
-                }
+                let name = value()?.to_ascii_lowercase();
+                let found = Biome::ALL.into_iter().find(|biome| biomes::look(*biome).name == name);
+                options.biome = found.ok_or_else(|| format!("unknown biome '{name}'"))?;
             }
             "--unseen" => {
                 options.unseen = match value()?.to_ascii_lowercase().as_str() {

@@ -1,5 +1,5 @@
 //! What sectors of each biome are like. Every biome has its own file with its `BiomeRules`, so that
-//! nothing about one can be forgotten. How they look is up to the client.
+//! nothing about one can be forgotten. How they look is in `biomes.rs` of the client.
 //!
 //! To add one: a name in `Biome` and `Biome::ALL`, a file here, and a line in `Biome::rules`. Then add
 //! it to the `leads` of others, or nobody gets there.
