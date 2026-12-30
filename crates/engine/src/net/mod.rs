@@ -58,6 +58,10 @@ pub trait Simulation: Clone + Serialize + DeserializeOwned {
     fn restrict(input: &mut Self::Input);
 }
 
+/// Why a server refuses clients with another `Simulation::PROTOCOL`. Clients recognise it by this text, so
+/// that old and new ones still understand each other. Don't change it.
+pub const OTHER_VERSION: &str = "The server runs another version of the game";
+
 #[derive(Serialize, Deserialize)]
 enum ToServer<I> {
     /// Has to come first.

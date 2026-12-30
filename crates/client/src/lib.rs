@@ -47,6 +47,27 @@ pub fn run() {
     }
 }
 
+/// A server refused us because it runs another version. The web page then looks for a newer build
+/// (`index.html`).
+fn other_version() {
+    #[cfg(target_arch = "wasm32")]
+    if let Err(error) = page::other_version() {
+        log::warn!("could not look for a newer version: {error:?}");
+    }
+}
+
+/// What the script in `index.html` provides.
+#[cfg(target_arch = "wasm32")]
+mod page {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name = otherVersion, catch)]
+        pub fn other_version() -> Result<(), JsValue>;
+    }
+}
+
 /// Adding `?server=ws://127.0.0.1:7777` to the address of the page joins that server.
 #[cfg(target_arch = "wasm32")]
 fn server_in_url() -> Option<String> {

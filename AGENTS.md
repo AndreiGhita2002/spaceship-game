@@ -374,4 +374,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The HUD is egui (`hud.rs`). egui decides the wgpu version, so bump `wgpu`, `egui`, `egui-wgpu`
   and `egui-winit` together.
 - `renderer.rs` draws into any texture; `gpu.rs` is only the window's surface.
+- The script in `index.html` looks for newer builds, by the hashes in the names of the files. An old page refreshes itself when it
+  starts, or when a server refuses it for its version (`OTHER_VERSION`), but only once for each build. While someone plays it only
+  offers to, because refreshing ends a game played alone.
 - `.github/workflows/pages.yml` deploys the web build to GitHub Pages on every push to `main`.

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, f32::consts::PI, f32::consts::TAU, sync::Arc};
 
-use engine::net::{Client, Server, Status, memory_pair};
+use engine::net::{Client, OTHER_VERSION, Server, Status, memory_pair};
 use glam::{Vec2, Vec3, vec2};
 use sim::{
     Biome, DT, Entity, Event, Frame, Item, Join, Layout, Noise, NoiseKind, Place, PlayerInput,
@@ -272,7 +272,11 @@ impl Game {
 
     fn try_joining(&mut self) {
         let Some(mut client) = self.joining.take() else { return };
+        let waiting = *client.status() == Status::Joining;
         client.receive();
+        if waiting && *client.status() == Status::Lost(OTHER_VERSION.into()) {
+            crate::other_version();
+        }
         if *client.status() != Status::Playing {
             self.joining = Some(client);
         } else if let Some(game) = Self::with(client) {
