@@ -473,6 +473,8 @@ pub struct Renderer {
     dust_pipeline: wgpu::RenderPipeline,
     background_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    /// For the materials on show in debug mode.
+    samples_pipeline: wgpu::RenderPipeline,
     /// Like the ones for the scene and walls, but without blending.
     feed_pipelines: [wgpu::RenderPipeline; 2],
     feeds: [FeedGlobals; MAX_FEEDS],
@@ -621,6 +623,21 @@ impl Renderer {
         }
         .create(&device);
 
+        let samples_pipeline = Pipeline {
+            label: "samples",
+            layouts: &main_layouts,
+            shader: &scene_shader,
+            vertex: "vs_scene",
+            fragment: "fs_sample",
+            meshes: true,
+            hollow: false,
+            depth: true,
+            formats: &[SCENE_FORMAT; 2],
+            blend: None,
+            samples: SAMPLES,
+        }
+        .create(&device);
+
         let walls_pipeline = Pipeline {
             label: "walls",
             layouts: &main_layouts,
@@ -725,6 +742,7 @@ impl Renderer {
             dust_pipeline,
             background_pipeline,
             scene_pipeline,
+            samples_pipeline,
             feed_pipelines,
             feeds,
             walls_pipeline,
@@ -825,6 +843,7 @@ impl Renderer {
             }
             draw_mesh(&mut pass, &self.cube, &self.cubes);
             draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
+            pass.set_pipeline(&self.samples_pipeline);
             draw_mesh(&mut pass, &self.sphere, &self.spheres);
             for feed in feeds {
                 let [solid, hollow] = &self.feed_pipelines;

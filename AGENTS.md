@@ -327,6 +327,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   too: debug mode shows a sphere of each to port of the ship, all in the same light in every biome
   (`sample_light`). They are only visual. Look at them with `--debug --look -19,-1 --run 'zoom:-10'`. Reflections of a room only
   exist in that light, so metals look duller on the ship.
+- `fs_scene` only has the worn metal, as the game uses nothing else yet. The spheres have `fs_sample`, with all of the materials. In Chrome each
+  material in a shader makes every pixel slower, even where it isn't used: with all of them in `fs_scene`, a frame took 29 ms instead of 5. So
+  materials that the game starts to use should get pipelines of their own, or be few. Firefox was fine, so measure it in Chrome.
 - `walls.wgsl` has the materials from Iulia's board of inspiration, shown in the four rows closest to the ship.
   Many are laid out on `Spot::at` (metres sideways and up). `spot_on_ball` provides that for the spheres; their
   patterns must repeat every 3 m to join up there. Peeling layers use `coat`.

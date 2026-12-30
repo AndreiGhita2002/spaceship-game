@@ -589,19 +589,11 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     } else if in.material.x > 0.0 {
         // Into the space of the material and back.
         let back = vec4<f32>(-in.turn.xyz, in.turn.w);
-        let view = normalize(camera - in.world);
         let own_normal = rotate(back, normal);
         let far = distance(in.world, camera);
-        let material = i32(in.material.x);
-        var spot = spot_at(in.attached, in.surface, own_normal, far);
-        if in.layer == SAMPLE && material >= CONCRETE {
-            spot = spot_on_ball(in.attached, own_normal, far);
-        }
-        surface = material_surface(material, spot, rotate(back, view), paint, in.material.y, far);
+        // The only material that the game uses so far, see `fs_sample`.
+        surface = worn_metal(in.attached, in.surface, own_normal, paint, in.material.y, far);
         normal = rotate(in.turn, surface.normal);
-        if in.layer == SAMPLE {
-            return Pixel(vec4<f32>(encode(sample_light(surface, normal, view)), 1.0), about(1.0, in.normal, far));
-        }
     }
     // Bare metal right at the edge, and soot around it.
     let soot = smoothstep(0.0, 0.16, edge - 0.02);
@@ -685,6 +677,26 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         facts.y = 1.0;
     }
     return Pixel(vec4<f32>(encode(color), alpha), facts);
+}
+
+// The spheres that show the materials. They are apart from `fs_scene`, because in Chrome every pixel
+// gets slower with each material that a shader could use, even where it doesn't.
+@fragment
+fn fs_sample(in: VsOut) -> Pixel {
+    let camera = globals.camera.xyz;
+    // Into the space of the material and back.
+    let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+    let view = normalize(camera - in.world);
+    let own_normal = rotate(back, normalize(in.normal));
+    let far = distance(in.world, camera);
+    let material = i32(in.material.x);
+    var spot = spot_at(in.attached, in.surface, own_normal, far);
+    if material >= CONCRETE {
+        spot = spot_on_ball(in.attached, own_normal, far);
+    }
+    let surface = material_surface(material, spot, rotate(back, view), in.color.rgb, in.material.y, far);
+    let normal = rotate(in.turn, surface.normal);
+    return Pixel(vec4<f32>(encode(sample_light(surface, normal, view)), 1.0), about(1.0, in.normal, far));
 }
 
 // What is on the displays, for post.wgsl to put on them. Multiplied by alpha already.
