@@ -364,10 +364,12 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Edge` says what keeps ships in: thin walls, solid matter further than anyone can see, or `Biome::pull` brings them back.
 - `Obstacle`s are solid boxes that cross the flight plane. Nobody can stand on them.
 - `cargo run -p sim --example mapgen -- --seeds 1-16` draws maps from above into `target/mapgen.png`, without the game, and lists those
-  where ships can't get through. `--stages` shows each step, and `--help` the rest. Look at many seeds when changing how maps are made.
+  where ships can't get through. `--stages` shows each step, `--at opening --span 80` looks closer, and `--help` has the rest. Look at many seeds when changing how maps are made.
 - `Passages` (`biomes/passages.rs`) is the new way to make Maintenance Access. It decides where the void is, on a map of squares
-  (`Cells`), and the game doesn't use it yet. Still missing: streets and blocks (some at odd angles, some messy and narrow), rooms, places
-  to dock, ruins. Blocks nobody can enter will be indestructible, and streets only close to the void.
+  (`Cells`), and the game doesn't use it yet. `streets.rs` adds
+  streets close to the void, in districts with their own angles, at multiples of how wide people are (`PERSON`). They are lines with a width, as
+  they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: rooms, places to dock, ruins.
+  What is between streets are blocks that nobody can enter, and will be indestructible.
 
 ### Git
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.
