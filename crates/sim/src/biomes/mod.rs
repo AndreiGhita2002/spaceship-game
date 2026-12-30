@@ -1,14 +1,16 @@
 //! What sectors of each biome are like. Every biome has its own file with its `BiomeRules`, so that
 //! nothing about one can be forgotten. How they look is in `biomes.rs` of the client.
 //!
-//! To add one: a name in `Biome` and `Biome::ALL`, a file here, and a line in `Biome::rules`. Then add
+//! To add one: a name in `Biome` and `Biome::ALL`, a file here with the same name in snake_case, and a line in `Biome::rules`. Then add
 //! it to the `leads` of others, or nobody gets there.
 
+mod concrete;
 mod debug;
-mod maintenance;
 mod outside;
-mod scenery;
+mod space;
+mod surface_maintenance;
 mod tools;
+mod towers;
 
 use std::ops::RangeInclusive;
 
@@ -24,6 +26,12 @@ const EDGE_PULL: f32 = 0.5;
 const MAX_EDGE_PULL: f32 = 30.0;
 
 pub struct BiomeRules {
+    /// The same as its file, and as in `Biome`, but in snake_case. For `--biome` and the like.
+    pub name: &'static str,
+    /// What players read.
+    pub title: &'static str,
+    /// For players too, in a sentence or so.
+    pub description: &'static str,
     /// How wide and long its sectors are, in metres.
     pub size: Vec2,
     pub edge: Edge,
@@ -67,10 +75,12 @@ impl Lead {
 impl Biome {
     pub fn rules(self) -> &'static BiomeRules {
         match self {
-            Self::Towers | Self::Concrete | Self::Space => &scenery::RULES,
+            Self::Towers => &towers::RULES,
+            Self::Concrete => &concrete::RULES,
+            Self::Space => &space::RULES,
             Self::Debug => &debug::RULES,
             Self::Outside => &outside::RULES,
-            Self::MaintenanceAccess => &maintenance::RULES,
+            Self::SurfaceMaintenance => &surface_maintenance::RULES,
         }
     }
 
@@ -127,7 +137,7 @@ mod tests {
     #[test]
     fn runs_never_get_trapped_in_a_few_biomes_or_lead_to_the_ones_for_testing() {
         let run = reachable(SectorNode::start(1).biome);
-        for biome in [Biome::Outside, Biome::MaintenanceAccess] {
+        for biome in [Biome::Outside, Biome::SurfaceMaintenance] {
             assert!(run.contains(&biome), "{biome:?} is never reached");
         }
         for biome in [Biome::Debug, Biome::Towers, Biome::Concrete, Biome::Space] {
@@ -136,6 +146,24 @@ mod tests {
         for biome in &run {
             let onwards = reachable(*biome);
             assert!(run.iter().all(|other| onwards.contains(other)), "stuck after {biome:?}");
+        }
+    }
+
+    #[test]
+    fn names_match_the_files_and_everything_is_described() {
+        for biome in Biome::ALL {
+            let BiomeRules { name, title, description, .. } = biome.rules();
+            let mut expected = String::new();
+            for letter in format!("{biome:?}").chars() {
+                if letter.is_uppercase() && !expected.is_empty() {
+                    expected.push('_');
+                }
+                expected.push(letter.to_ascii_lowercase());
+            }
+            assert_eq!(*name, expected);
+            let file = format!("{}/src/biomes/{name}.rs", env!("CARGO_MANIFEST_DIR"));
+            assert!(std::path::Path::new(&file).exists(), "{file}");
+            assert!(!title.is_empty() && !description.is_empty(), "{name}");
         }
     }
 }

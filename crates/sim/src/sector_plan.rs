@@ -73,7 +73,7 @@ mod tests {
     use crate::Biome;
 
     fn nodes() -> impl Iterator<Item = SectorNode> {
-        let biomes = [Biome::Debug, Biome::Outside, Biome::MaintenanceAccess].into_iter();
+        let biomes = [Biome::Debug, Biome::Outside, Biome::SurfaceMaintenance].into_iter();
         biomes.flat_map(|biome| (0..400).map(move |seed| SectorNode { seed, biome, depth: 2 }))
     }
 
@@ -97,9 +97,9 @@ mod tests {
 
     #[test]
     fn exits_can_be_anywhere_that_there_is_a_slot() {
-        let slots = exit_slots(Biome::MaintenanceAccess.bounds());
+        let slots = exit_slots(Biome::SurfaceMaintenance.bounds());
         let mut used = [0; 7];
-        for node in nodes().filter(|node| node.biome == Biome::MaintenanceAccess) {
+        for node in nodes().filter(|node| node.biome == Biome::SurfaceMaintenance) {
             for exit in node.plan().exits {
                 let slot = slots.iter().position(|s| s.distance(exit.area.center()) < 0.1);
                 used[slot.unwrap()] += 1;
@@ -126,8 +126,8 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_access_is_closed_and_has_obstacles_on_the_flight_plane() {
-        for node in nodes().filter(|node| node.biome == Biome::MaintenanceAccess) {
+    fn surface_maintenance_is_closed_and_has_obstacles_on_the_flight_plane() {
+        for node in nodes().filter(|node| node.biome == Biome::SurfaceMaintenance) {
             let SectorPlan { bounds, obstacles, .. } = node.plan();
             assert!((10..80).contains(&obstacles.len()), "{}", obstacles.len());
             assert!(obstacles.iter().all(|o| o.bottom < -5.0 && o.top > 2.5));

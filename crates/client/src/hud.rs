@@ -225,10 +225,12 @@ fn settings_window(
             // Only whoever runs the server can change the world or cheat.
             ui.add_enabled_ui(game.is_trusted(), |ui| {
                 egui::ComboBox::from_label("Biome")
-                    .selected_text(format!("{:?}", settings.biome))
+                    .selected_text(settings.biome.rules().title)
                     .show_ui(ui, |ui| {
                         for biome in Biome::ALL {
-                            ui.selectable_value(&mut settings.biome, biome, format!("{biome:?}"));
+                            let rules = biome.rules();
+                            ui.selectable_value(&mut settings.biome, biome, rules.title)
+                                .on_hover_text(rules.description);
                         }
                     });
                 ui.checkbox(&mut settings.debug, "Debug: see all, no walls");

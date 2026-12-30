@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn all_choices_come_up_about_as_often_as_they_should() {
-        let maintenance = |seed| SectorNode { seed, biome: Biome::MaintenanceAccess, depth: 3 };
+        let maintenance = |seed| SectorNode { seed, biome: Biome::SurfaceMaintenance, depth: 3 };
         let all: Vec<_> = (0..3000).map(|seed| maintenance(seed).exits()).collect();
         // One exit, or as many as there are different biomes, for both two and three.
         let single: Vec<_> = all.iter().filter(|exits| exits.len() == 1).collect();

@@ -1987,7 +1987,7 @@ fn biomes_of_sectors_bring_their_own_obstacles_and_take_them_away_again() {
     };
     assert_eq!(go(Biome::Debug), (0, 0, 0));
     assert_eq!(go(Biome::Outside), (0, rocks, 0));
-    let (obstacles, debris, surfaces) = go(Biome::MaintenanceAccess);
+    let (obstacles, debris, surfaces) = go(Biome::SurfaceMaintenance);
     assert!(obstacles > 10 && debris == 0 && surfaces == 0);
     assert_eq!(go(Biome::Towers), (0, rocks, 1));
 }
