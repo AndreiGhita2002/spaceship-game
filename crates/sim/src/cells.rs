@@ -9,7 +9,7 @@ use crate::Rect;
 /// How long and wide a square is, in metres.
 pub const CELL: f32 = 4.0;
 /// Nothing is measured further than this.
-const FAR: f32 = 48.0;
+const FAR: f32 = 80.0;
 /// Fewer squares than this are rubble and not an island.
 const ISLAND: usize = 25;
 
@@ -40,7 +40,7 @@ impl Cells {
         self.index(pos).map_or(Cell::Solid, |i| self.cells[i])
     }
 
-    fn index(&self, pos: Vec2) -> Option<usize> {
+    pub(crate) fn index(&self, pos: Vec2) -> Option<usize> {
         let at = ((pos - self.min) / CELL).floor();
         let inside =
             at.cmpge(Vec2::ZERO).all() && at.x < self.size[0] as f32 && at.y < self.size[1] as f32;
@@ -84,8 +84,8 @@ impl Cells {
         sides.into_iter().flatten()
     }
 
-    /// From the middle of each square to the closest that is solid, in metres.
-    fn clearance(&self) -> Vec<f32> {
+    /// From the middle of each square to the closest one of a kind, in metres, but at most `FAR`.
+    pub(crate) fn distances(&self, to: Cell) -> Vec<f32> {
         let bounds = Rect {
             min: self.min,
             max: self.min + vec2(self.size[0] as f32, self.size[1] as f32) * CELL,
@@ -93,22 +93,32 @@ impl Cells {
         let reach = (FAR / CELL) as isize;
         let [width, height] = self.size.map(|size| size as isize);
         let measure = |i: usize| {
-            if self.cells[i] == Cell::Solid {
+            if self.cells[i] == to {
                 return 0.0;
             }
             let pos = self.middle(i);
-            let edge = (pos - bounds.min).min(bounds.max - pos).min_element().min(FAR);
+            let edge = match to {
+                Cell::Solid => (pos - bounds.min).min(bounds.max - pos).min_element().min(FAR),
+                Cell::Void => FAR,
+            };
             let (x, y) = (i as isize % width, i as isize / width);
             let mut closest = edge * edge;
-            for dy in (-reach).max(-y)..=reach.min(height - 1 - y) {
-                for dx in (-reach).max(-x)..=reach.min(width - 1 - x) {
-                    // To its side or corner, and not to its middle.
-                    let gap = vec2(dx.abs() as f32 - 0.5, dy.abs() as f32 - 0.5).max(Vec2::ZERO);
-                    let distance = (gap * CELL).length_squared();
-                    if distance < closest
-                        && self.cells[((y + dy) * width + x + dx) as usize] == Cell::Solid
-                    {
-                        closest = distance;
+            // In growing squares, until nothing further out can be closer.
+            for ring in 1..=reach {
+                let nearest = (ring as f32 - 0.5) * CELL;
+                if nearest * nearest >= closest {
+                    break;
+                }
+                for dy in (-ring).max(-y)..=ring.min(height - 1 - y) {
+                    let step = if dy.abs() == ring { 1 } else { 2 * ring };
+                    for dx in (-ring..=ring).step_by(step as usize) {
+                        let inside = (0..width).contains(&(x + dx));
+                        if !inside || self.cells[((y + dy) * width + x + dx) as usize] != to {
+                            continue;
+                        }
+                        // To its side or corner, and not to its middle.
+                        let gap = vec2(dx.abs() as f32 - 0.5, dy.abs() as f32 - 0.5);
+                        closest = closest.min((gap.max(Vec2::ZERO) * CELL).length_squared());
                     }
                 }
             }
@@ -120,7 +130,7 @@ impl Cells {
     /// The widest way through the void to each of these places, as the radius of the largest circle that
     /// gets there. It is 0 where there is no way.
     pub fn widest_ways(&self, from: Vec2, to: &[Vec2]) -> Vec<f32> {
-        let clearance = self.clearance();
+        let clearance = self.distances(Cell::Solid);
         let mut found = vec![0; self.cells.len()];
         // In millimetres, as floats can't be sorted.
         let room = |i: usize| (clearance[i] * 1000.0) as u32;

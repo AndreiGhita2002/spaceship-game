@@ -77,3 +77,30 @@ fn leaves_way(obstacle: Rect, exit: Vec2) -> bool {
     let (dir, length) = exit.normalize_and_length();
     !shape.grow(ROUTE).raycast(Vec2::ZERO, dir).is_some_and(|distance| distance < length)
 }
+
+/// Random numbers from 0 to 1 which change smoothly from place to place.
+pub(crate) struct Noise {
+    min: Vec2,
+    scale: f32,
+    width: i32,
+    values: Vec<f32>,
+}
+
+impl Noise {
+    /// `scale` is about how large areas with similar numbers are, in metres.
+    pub fn new(area: Rect, scale: f32, rng: &mut Rng) -> Self {
+        let size = (area.size() / scale).floor().as_ivec2() + 2;
+        let values = (0..size.x * size.y).map(|_| rng.unit()).collect();
+        Self { min: area.min, scale, width: size.x, values }
+    }
+
+    /// Only for places in the area.
+    pub fn at(&self, pos: Vec2) -> f32 {
+        let pos = (pos - self.min) / self.scale;
+        let (corner, part) = (pos.floor().as_ivec2(), pos.fract());
+        let at = |x, y| self.values[((corner.y + y) * self.width + corner.x + x) as usize];
+        let low = at(0, 0) + (at(1, 0) - at(0, 0)) * part.x;
+        let high = at(0, 1) + (at(1, 1) - at(0, 1)) * part.x;
+        low + (high - low) * part.y
+    }
+}
