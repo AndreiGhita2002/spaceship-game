@@ -1,11 +1,11 @@
 //! Decides where the void is in Maintenance Access, step by step: large hollows, what they are linked with,
-//! crooked lines along those links, dead ends, the void around all of it, and then `streets.rs`. The game doesn't use it yet. Look at it with `examples/mapgen.rs`.
+//! crooked lines along those links, dead ends, the void around all of it, and then `streets.rs`, `docks.rs` and `rooms.rs`. The game doesn't use it yet. Look at it with `examples/mapgen.rs`.
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 use glam::{IVec2, Vec2, ivec2, vec2};
 
-use super::{Streets, tools::Noise};
+use super::{Room, Streets, rooms, tools::Noise};
 use crate::{Cell, Cells, Rect, Rng, SectorNode};
 
 /// How many hollows there can be, and half of how wide they are.
@@ -66,6 +66,8 @@ const FOR_LINES: u64 = 6;
 const FOR_DEAD_ENDS: u64 = 7;
 const FOR_WIDTHS: u64 = 8;
 const FOR_STREETS: u64 = 9;
+const FOR_ROOMS: u64 = 10;
+const FOR_RESOURCES: u64 = 11;
 
 /// All steps, so that they can be looked at.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +82,7 @@ pub struct Passages {
     pub dead_ends: Vec<Vec<Vec2>>,
     pub cells: Cells,
     pub streets: Streets,
+    pub rooms: Vec<Room>,
 }
 
 /// A large open space, with its corners cut off.
@@ -115,11 +118,23 @@ impl Passages {
         let lines: Vec<_> = links.iter().map(|link| lattice.add_line(*link)).collect();
         let dead_ends = lattice.dead_ends(entrance, &hollows, &exits, &mut rng(FOR_DEAD_ENDS));
         let cells = Cells::new(bounds);
-        let streets = Streets::default();
-        let mut new =
-            Self { bounds, entrance, exits, hollows, links, lines, dead_ends, cells, streets };
+        let (streets, rooms) = Default::default();
+        let mut new = Self {
+            bounds,
+            entrance,
+            exits,
+            hollows,
+            links,
+            lines,
+            dead_ends,
+            cells,
+            streets,
+            rooms,
+        };
         new.carve(&mut rng(FOR_WIDTHS));
-        new.streets = Streets::new(bounds, &new.cells, &mut rng(FOR_STREETS));
+        new.streets = Streets::new(bounds, &new.cells, entrance, &mut rng(FOR_STREETS));
+        let (mut places, mut luck) = (rng(FOR_ROOMS), rng(FOR_RESOURCES));
+        new.rooms = rooms::place(bounds, &new.cells, &new.streets, &mut places, &mut luck);
         new
     }
 

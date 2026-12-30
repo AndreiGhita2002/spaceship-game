@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use glam::Vec2;
 
-use super::tools::Noise;
-use crate::{AGENT_RADIUS, Cell, Cells, Rect, Rng};
+use super::{Dock, tools::Noise};
+use crate::{AGENT_RADIUS, Cell, Cells, Rect, Rng, Slat};
 
 /// How wide people are.
 const PERSON: f32 = AGENT_RADIUS * 2.0;
@@ -47,6 +47,9 @@ const TIDY: f32 = 0.55;
 /// Between openings, and how far they reach through the wall at most.
 const OPENINGS_APART: f32 = 38.0;
 const OPENING_LENGTH: f32 = 14.0;
+/// Between docks, unless there is no other way into some streets.
+const DOCKS_APART: f32 = 110.0;
+const DOCKS_CLOSEST: f32 = 32.0;
 /// Streets that go nowhere else are longer than this together.
 const SHORTEST: f32 = 40.0;
 /// Corners on borders which are closer than this become one.
@@ -60,8 +63,10 @@ pub struct Streets {
     pub districts: Vec<District>,
     /// They only meet at their ends.
     pub streets: Vec<Street>,
-    /// Where streets end at the void, so that people get in and out. All streets can be reached from one.
+    /// Where streets end at the void.
     pub openings: Vec<Vec2>,
+    /// At some of the openings. All streets can be reached from one.
+    pub docks: Vec<Dock>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,10 +87,16 @@ impl Street {
     pub fn length(&self) -> f32 {
         self.ends[0].distance(self.ends[1])
     }
+
+    /// Where people walk, also in the corners at its ends.
+    pub fn floor(&self) -> Slat {
+        let slat = Slat::between(self.ends[0], self.ends[1], self.width);
+        Slat { half: slat.half + Vec2::new(self.width * 0.5, 0.0), ..slat }
+    }
 }
 
 impl Streets {
-    pub fn new(bounds: Rect, cells: &Cells, rng: &mut Rng) -> Self {
+    pub fn new(bounds: Rect, cells: &Cells, entrance: Vec2, rng: &mut Rng) -> Self {
         let mut plan = Plan {
             districts: place_districts(bounds, rng),
             bounds: bounds.grow(-TO_EDGE),
@@ -101,7 +112,7 @@ impl Streets {
             plan.add_grid(district, rng);
         }
         plan.add_borders();
-        plan.finish(rng)
+        plan.finish(entrance, rng)
     }
 
     /// The one that a place belongs to.
@@ -358,7 +369,7 @@ impl Plan<'_> {
     }
 
     /// Decides which openings there are, and takes away what can't be reached from any.
-    fn finish(mut self, rng: &mut Rng) -> Streets {
+    fn finish(mut self, entrance: Vec2, rng: &mut Rng) -> Streets {
         for _ in 0..3 {
             let mut uses = vec![0; self.corners.len()];
             self.streets.iter().flat_map(|(ends, _)| ends).for_each(|end| uses[*end] += 1);
@@ -375,17 +386,36 @@ impl Plan<'_> {
         }
         let mut waiting = std::mem::take(&mut self.openings);
         waiting.retain(|(corner, _)| lengths[parts[*corner]] > SHORTEST);
+        let corners = &self.corners;
+        let mut possible: Vec<Option<Dock>> = waiting
+            .iter()
+            .map(|(corner, pos)| Dock::new(self.cells, corners[*corner], *pos))
+            .collect();
+        Dock::reachable(self.cells, entrance, &mut possible);
+        // In any order, but always the same.
+        let mut waiting: Vec<_> = waiting.into_iter().zip(possible).collect();
+        for i in (1..waiting.len()).rev() {
+            waiting.swap(i, rng.below(i as u32 + 1) as usize);
+        }
         let mut openings: Vec<(usize, Vec2)> = Vec::new();
-        let mut reached = vec![false; self.corners.len()];
-        while !waiting.is_empty() {
-            let (corner, pos) = waiting.swap_remove(rng.below(waiting.len() as u32) as usize);
-            let apart = openings.iter().all(|(_, other)| other.distance(pos) > OPENINGS_APART);
-            if apart || !reached[parts[corner]] {
-                openings.push((corner, pos));
-                reached[parts[corner]] = true;
+        let mut docks: Vec<Dock> = Vec::new();
+        let mut reached = vec![false; corners.len()];
+        for ((corner, pos), dock) in &waiting {
+            let Some(dock) = dock else { continue };
+            let needed = !reached[parts[*corner]];
+            let apart = if needed { DOCKS_CLOSEST } else { DOCKS_APART };
+            if docks.iter().all(|other| other.opening.distance(*pos) > apart) {
+                docks.push(*dock);
+                openings.push((*corner, *pos));
+                reached[parts[*corner]] = true;
             }
         }
-        let corners = &self.corners;
+        for ((corner, pos), _) in waiting {
+            let apart = openings.iter().all(|(_, other)| other.distance(pos) > OPENINGS_APART);
+            if apart && reached[parts[corner]] {
+                openings.push((corner, pos));
+            }
+        }
         let street = |([a, b], width): &([usize; 2], f32)| Street {
             ends: [corners[*a], corners[*b]],
             width: *width,
@@ -396,7 +426,7 @@ impl Plan<'_> {
             |(corner, pos): &(usize, Vec2)| Street { ends: [corners[*corner], *pos], width: MAIN };
         streets.extend(openings.iter().map(out));
         let openings = openings.into_iter().map(|(_, pos)| pos).collect();
-        Streets { districts: self.districts, streets, openings }
+        Streets { districts: self.districts, streets, openings, docks }
     }
 
     /// Corners have the same number if streets lead from one to the other.
@@ -435,12 +465,13 @@ mod tests {
     }
 
     #[test]
-    fn every_street_can_be_reached_from_the_void() {
+    fn every_street_can_be_reached_from_a_dock() {
         for (seed, map) in all() {
-            let Streets { streets, openings, .. } = &map.streets;
-            assert!(!openings.is_empty(), "{seed}");
+            let Streets { streets, openings, docks, .. } = &map.streets;
+            assert!(!docks.is_empty(), "{seed}");
+            assert!(docks.iter().all(|dock| openings.contains(&dock.opening)), "{seed}");
             assert!(openings.iter().all(|pos| map.cells.at(*pos) == Cell::Void), "{seed}");
-            let mut reached: BTreeSet<_> = openings.iter().map(|pos| key(*pos)).collect();
+            let mut reached: BTreeSet<_> = docks.iter().map(|dock| key(dock.opening)).collect();
             loop {
                 let before = reached.len();
                 for ends in streets.iter().map(|street| street.ends.map(key)) {
@@ -470,6 +501,24 @@ mod tests {
                     let solid = [pos - side, pos + side].map(|pos| map.cells.at(pos));
                     assert_eq!(solid, [Cell::Solid; 2], "{seed}: {pos}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn ships_fit_at_docks_with_their_hatch_at_the_platform() {
+        for (seed, map) in all() {
+            for dock in &map.streets.docks {
+                let hull = Slat { middle: dock.ship, along: dock.bow, half: Vec2::new(10.0, 6.0) };
+                for corner in hull.grow(0.5).corners() {
+                    assert_eq!(map.cells.at(corner), Cell::Void, "{seed}: {corner}");
+                }
+                // The ramp is to starboard, and 2 m long.
+                let ramp = dock.ship + dock.bow * 4.3 - dock.bow.perp() * 7.9;
+                assert!(dock.platform.contains(ramp), "{seed}: {ramp}");
+                assert!(dock.platform.contains(dock.opening), "{seed}");
+                let gap = hull.closest(dock.platform.closest(dock.ship));
+                assert!(dock.platform.distance(gap) > 0.9, "{seed}: it bumps into the platform");
             }
         }
     }

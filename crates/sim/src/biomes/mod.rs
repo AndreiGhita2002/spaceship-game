@@ -6,9 +6,11 @@
 
 mod concrete;
 mod debug;
+mod docks;
 mod maintenance_access;
 mod outside;
 mod passages;
+mod rooms;
 mod space;
 mod streets;
 mod tools;
@@ -18,7 +20,9 @@ use std::ops::RangeInclusive;
 
 use glam::{Vec2, vec2};
 
+pub use docks::Dock;
 pub use passages::{Hollow, Link, Passages};
+pub use rooms::Room;
 pub use streets::{District, Street, Streets};
 pub(crate) use tools::Sketch;
 
