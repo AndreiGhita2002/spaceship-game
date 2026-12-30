@@ -14,6 +14,6 @@ pub static RULES: BiomeRules = BiomeRules {
     edge: Edge::Pull,
     debris: true,
     exits: 1..=1,
-    leads: &[Lead::to(Biome::SurfaceMaintenance)],
+    leads: &[Lead::to(Biome::MaintenanceAccess)],
     fill: |_| {},
 };

@@ -22,7 +22,7 @@ pub enum Biome {
     /// Open space, with some rocks drifting around.
     Outside,
     /// Passages for whoever kept the megastructure running.
-    SurfaceMaintenance,
+    MaintenanceAccess,
 }
 
 impl Biome {
@@ -32,7 +32,7 @@ impl Biome {
         Self::Space,
         Self::Debug,
         Self::Outside,
-        Self::SurfaceMaintenance,
+        Self::MaintenanceAccess,
     ];
 
     /// The columns in this biome.

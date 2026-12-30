@@ -8,7 +8,7 @@ mod concrete;
 mod debug;
 mod outside;
 mod space;
-mod surface_maintenance;
+mod maintenance_access;
 mod tools;
 mod towers;
 
@@ -97,7 +97,7 @@ impl Biome {
             Self::Space => &space::RULES,
             Self::Debug => &debug::RULES,
             Self::Outside => &outside::RULES,
-            Self::SurfaceMaintenance => &surface_maintenance::RULES,
+            Self::MaintenanceAccess => &maintenance_access::RULES,
         }
     }
 
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn runs_never_get_trapped_in_a_few_biomes_or_lead_to_the_ones_for_testing() {
         let run = reachable(SectorNode::start(1).biome);
-        for biome in [Biome::Outside, Biome::SurfaceMaintenance] {
+        for biome in [Biome::Outside, Biome::MaintenanceAccess] {
             assert!(run.contains(&biome), "{biome:?} is never reached");
         }
         for biome in [Biome::Debug, Biome::Towers, Biome::Concrete, Biome::Space] {
