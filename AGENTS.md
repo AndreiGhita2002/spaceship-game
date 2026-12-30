@@ -249,7 +249,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   - Clone printer: brings dead players back by itself, one after the other. They get a new body and new items, and the old ones stay
     where they died. Using it changes the colour (`Crew::suit`). It costs only time, as there are no resources yet.
   - Lockers: a number key swaps what is in that slot with what the locker has in it.
-- Life support is a machine that fills `Ship::air`. Where people can't breathe outside (`Biome::breathable`), it gets out through damaged
+- Life support is a machine that fills `Ship::air`. Where people can't breathe outside (`BiomeRules::breathable`), it gets out through damaged
   walls and open hatches. Too little only makes people slower, never kills them. There is one number for the whole ship, not for each room.
 - Not made yet: the forklift and cargo containers, decorating bedrooms, and hydroponics and the workshop, which Iulia wants to wait with.
 - Radar (`radar.rs`): automatic, manual (narrower and further, where the user looks) or off. It works
@@ -350,10 +350,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 ### Sectors
 - The plan: the world is an endless row of sectors, one loaded at a time, and the ship flies on to the next through an exit. There is no
   way back. So far there is the route (`sector.rs`) and what is in each sector (`sector_plan.rs`), but no way to
-  get from one to the next. `World::change_biome` shows them, always as if they were the first of a run.
+  get from one to the next. `World::change_biome` shows them, always as if they were the first of a run, and puts all ships at the entrance.
 - A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
   before anything in the sector is made. Whatever makes a sector must find room for all of them first.
-- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title and description, size, edges, debris, how many exits and where they can lead, and
+- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title and description, size, edges, debris, whether people can breathe, how many exits and where they can lead, and
   `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of the client.
   The tests check that nobody gets stuck.
 - `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. Add new kinds of

@@ -266,7 +266,7 @@ pub(crate) fn air(world: &mut World) {
     for ship in ships {
         let mut change = world.working(ship, MachineKind::LifeSupport) * AIR_SUPPLY;
         let entities = &world.entities;
-        if world.biome.breathable() {
+        if world.biome.rules().breathable {
             // It comes in by itself.
             change += AIR_SUPPLY;
         } else {

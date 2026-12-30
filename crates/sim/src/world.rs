@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
 use engine::{Entity, Join, PlayerId, Simulation};
-use glam::{Vec2, Vec3, vec2};
+use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
-    Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc,
-    Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind, Structure,
-    TICK_RATE, Turret, Walls, creatures, debris,
+    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Edge, Entities,
+    EntitiesPatch, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind,
+    NavPoint, Npc, Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind,
+    Structure, TICK_RATE, Turret, Walls, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
     maze::Maze,
@@ -32,6 +32,8 @@ const SAME_LEVEL: f32 = 1.0;
 const STEP_HEIGHT: f32 = 0.3;
 /// How thick surfaces are, in metres.
 const SURFACE_DEPTH: f32 = 1.0;
+/// Between ships that enter a sector together, in metres.
+const SHIP_GAP: f32 = 10.0;
 
 /// The whole state of the game.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,16 +191,37 @@ impl World {
         }
     }
 
-    /// Replaces the surroundings of the ships.
+    /// Puts all ships side by side at the entrance of a sector, standing still.
+    fn enter_sector(&mut self) {
+        let Entities { ships, frames, structures, .. } = &mut self.entities;
+        let widths = ships.entities().map(|ship| structures[ship].layout.hull.size().x);
+        let spacing = widths.fold(0.0, f32::max) + SHIP_GAP;
+        for (i, (_, (ship, frame))) in (ships, frames).join().enumerate() {
+            // The first is in the middle, and the others take turns to its right and left.
+            let side = if i % 2 == 1 { 1.0 } else { -1.0 };
+            let x = side * i.div_ceil(2) as f32 * spacing;
+            *frame = Frame::at(vec3(x, 0.0, 0.0));
+            ship.throttle = 0.0;
+        }
+    }
+
+    /// Replaces the surroundings of the ships. Sectors that end somewhere are entered at their entrance, as
+    /// ships could otherwise be inside or beyond their walls.
     pub fn change_biome(&mut self, biome: Biome) {
         let columns: Vec<Entity> =
             self.entities.columns.entities().chain(self.entities.obstacles.entities()).collect();
         let surfaces: Vec<Entity> = self.surfaces().collect();
         let had_debris = std::mem::replace(&mut self.biome, biome).rules().debris;
         self.add_scenery();
-        if !biome.rules().debris {
+        let enters = biome.rules().edge != Edge::Endless;
+        if enters {
+            self.enter_sector();
+        }
+        // It would still be around where the ships were.
+        if enters || !biome.rules().debris {
             self.entities.debris = Default::default();
-        } else if !had_debris {
+        }
+        if biome.rules().debris && (enters || !had_debris) {
             self.add_debris();
         }
         columns.into_iter().for_each(|column| self.entities.despawn(column));

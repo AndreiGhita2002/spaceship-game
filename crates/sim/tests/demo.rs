@@ -1993,6 +1993,37 @@ fn biomes_of_sectors_bring_their_own_obstacles_and_take_them_away_again() {
 }
 
 #[test]
+fn ships_enter_sectors_at_the_entrance_wherever_they_were() {
+    for biome in [Biome::Debug, Biome::Outside, Biome::SurfaceMaintenance] {
+        for start in [vec2(0.0, 900.0), vec2(-900.0, 100.0), vec2(500.0, 0.0), vec2(100.0, 100.0)] {
+            let mut world = World::demo(7);
+            world.add_player(P1);
+            let first = world.ship_id();
+            let away = Frame { heading: 2.0, ..Frame::at(start.extend(0.0)) };
+            let others = [30.0, 60.0].map(|x| Frame { pos: away.pos + Vec3::X * x, ..away });
+            let others = others.map(|frame| world.add_ship(Layout::demo(), frame));
+            *world.frame_mut() = Frame { vel: vec3(30.0, 5.0, 0.0), turn_rate: 1.0, ..away };
+            world.entities.ships[first].mode = FlightMode::Cruise;
+            world.entities.ships[first].throttle = 1.0;
+            world.change_biome(biome);
+
+            assert_eq!(*world.frame(), Frame::default(), "{biome:?} from {start}");
+            // Nothing is in the way, neither obstacles, rocks nor the other ships.
+            let ships = [first, others[0], others[1]].map(|ship| world.entities.frames[ship].pos);
+            for (i, ship) in ships.iter().enumerate() {
+                assert!(ships[..i].iter().all(|other| other.distance(*ship) > 20.0));
+                let ship = ship.truncate();
+                assert!(world.entities.obstacles.values().all(|o| o.shape.distance(ship) > 12.0));
+            }
+            assert!(world.entities.debris.values().all(|rock| rock.pos.length() >= 30.0));
+            run(&mut world, 60, PlayerInput::default());
+            assert!(biome.bounds().contains(world.frame().pos.truncate()));
+            assert!(dents(&world).is_empty());
+        }
+    }
+}
+
+#[test]
 fn ships_are_pulled_back_into_sectors_without_walls() {
     for biome in [Biome::Debug, Biome::Outside] {
         let (mut world, _) = world();
@@ -2204,10 +2235,13 @@ fn air_gets_out_through_holes_in_space_and_people_get_slower() {
     run(&mut world, 600, PlayerInput::default());
     assert_eq!(air(&world), 1.0, "there is air outside");
 
-    world.biome = Biome::Space;
     let speed = world.speed(me);
-    run(&mut world, 5000, PlayerInput::default());
-    assert_eq!(air(&world), 0.0);
+    for biome in [Biome::Debug, Biome::Outside, Biome::Space] {
+        world.entities.ships[ship].air = 1.0;
+        world.biome = biome;
+        run(&mut world, 5000, PlayerInput::default());
+        assert_eq!(air(&world), 0.0, "{biome:?} has no air");
+    }
     assert!(world.alive(me) && world.speed(me) < speed && world.speed(me) > speed * 0.4);
     set_health(&mut world, hull, 150);
     world.entities.machines[support].health = MachineKind::LifeSupport.toughness().health;
