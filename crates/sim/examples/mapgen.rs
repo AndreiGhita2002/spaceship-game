@@ -3,7 +3,7 @@
 use std::{error::Error, fs::File, io::BufWriter, ops::RangeInclusive, path::PathBuf};
 
 use glam::{Vec2, vec2};
-use sim::{Biome, Cell, Passages, Rect, SectorNode, SectorPlan};
+use sim::{Biome, Cell, Passages, Rect, SectorNode, SectorPlan, Slat};
 
 const HELP: &str = "\
 Draws maps of sectors, many next to each other, and checks them.
@@ -13,8 +13,9 @@ Draws maps of sectors, many next to each other, and checks them.
   --seeds 1-16      which ones, or only one like 7
   --biome NAME      maintenance_access unless told otherwise
   --stages          one row for each seed: 1 hollows, 2 links, 3 lines, 4 dead ends, 5 void,
-                    6 districts, 7 streets
-  --at 0,100        looks closer at a place, in metres from the entrance. Or --at opening
+                    6 districts, 7 streets and docks, 8 rooms
+  --at 0,100        looks closer at a place, in metres from the entrance. Or at the first
+                    opening, dock, room or special
   --span 80         and how much of it to show
   --game            what the game has now, instead of what is being tried out
   --depth 2         how many sectors came before
@@ -23,6 +24,8 @@ Draws maps of sectors, many next to each other, and checks them.
 
 Green: the entrance, with the ship. Red: exits. Yellow: hollows. Grey: links. Blue: lines.
 Orange: dead ends. White: main streets. Cyan: other streets. Pink: where they open to the void.
+Purple: docks, and from close how a ship stops there, with a green dot at its bow. Brown: rooms.
+Gold: special rooms, with a star. Light green: where resources could be.
 Light areas are solid, and dark ones are void. North is where ships face at first.
 From close, streets are as wide as they are, and the yellow dots at openings are as large as people.
 Maps with a red frame have a problem, which is in the list.";
@@ -42,11 +45,15 @@ const GAP: usize = 10;
 const SHIP_HALF: Vec2 = vec2(6.0, 10.0);
 const SHIP_RADIUS: f32 = 11.7;
 /// How many there are. The last one is what other maps show too.
-const STAGES: usize = 7;
+const STAGES: usize = 8;
 const MAIN_STREET: Color = [235, 235, 240];
 const STREET: Color = [95, 185, 190];
 const OPENING: Color = [255, 90, 200];
 const PERSON: Color = [255, 220, 60];
+const DOCK: Color = [170, 110, 255];
+const ROOM: Color = [176, 128, 88];
+const SPECIAL: Color = [250, 190, 40];
+const RESOURCE: Color = [150, 255, 130];
 /// Districts at an angle are tinted, and messy ones are red.
 const DISTRICTS: [Color; 3] = [[74, 78, 88], [70, 92, 120], [120, 76, 72]];
 
@@ -65,8 +72,11 @@ struct Options {
 #[derive(Clone, Copy)]
 enum At {
     Place(Vec2),
-    /// The first one, wherever that is.
+    /// The first of these, wherever that is.
     Opening,
+    Dock,
+    Room,
+    Special,
 }
 
 fn options() -> Result<Options, Box<dyn Error>> {
@@ -102,8 +112,13 @@ fn options() -> Result<Options, Box<dyn Error>> {
                 let value = value()?;
                 options.at = Some(match value.split_once(',') {
                     Some((x, y)) => At::Place(vec2(x.parse()?, y.parse()?)),
-                    None if value == "opening" => At::Opening,
-                    None => return Err("--at needs a place like 0,100, or opening".into()),
+                    None => match value.as_str() {
+                        "opening" => At::Opening,
+                        "dock" => At::Dock,
+                        "room" => At::Room,
+                        "special" => At::Special,
+                        _ => return Err("--at needs a place like 0,100. See --help".into()),
+                    },
                 });
             }
             "--span" => options.span = value()?.parse()?,
@@ -127,11 +142,19 @@ fn options() -> Result<Options, Box<dyn Error>> {
 }
 
 impl Options {
-    fn view(&self, all: Rect, openings: &[Vec2]) -> Rect {
+    fn view(&self, all: Rect, map: Option<&Passages>) -> Rect {
+        let first = |find: fn(&Passages) -> Option<Vec2>| map.and_then(find).unwrap_or_default();
         let middle = match self.at {
             None => return all,
             Some(At::Place(pos)) => pos,
-            Some(At::Opening) => openings.first().copied().unwrap_or_default(),
+            Some(At::Opening) => first(|map| map.streets.openings.first().copied()),
+            Some(At::Dock) => first(|map| map.streets.docks.first().map(|dock| dock.opening)),
+            Some(At::Room) => first(|map| {
+                map.rooms.iter().find(|room| !room.special).map(|room| room.shape.middle)
+            }),
+            Some(At::Special) => first(|map| {
+                map.rooms.iter().find(|room| room.special).map(|room| room.shape.middle)
+            }),
         };
         Rect { min: middle, max: middle }.grow(self.span * 0.5)
     }
@@ -154,7 +177,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let node = SectorNode { seed, biome: options.biome, depth: options.depth };
         let place = |i: usize| [GAP + i % columns * side, GAP + i / columns * side];
         if !new {
-            let view = options.view(node.biome.bounds(), &[]);
+            let view = options.view(node.biome.bounds(), None);
             let mut map = image.map(place(i), options.size, view);
             draw_plan(&mut map, &node.plan());
             map.number(seed);
@@ -166,7 +189,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         for stage in 1..=STAGES {
             if options.stages || stage == STAGES {
                 let at = if options.stages { place(i * STAGES + stage - 1) } else { place(i) };
-                let view = options.view(passages.bounds, &passages.streets.openings);
+                let view = options.view(passages.bounds, Some(&passages));
                 let mut map = image.map(at, options.size, view);
                 draw_passages(&mut map, &passages, stage);
                 map.number(seed);
@@ -193,7 +216,8 @@ fn check(seed: u64, map: &Passages) -> bool {
     let narrowest = ways.iter().copied().fold(f32::INFINITY, f32::min);
     let fine = narrowest > SHIP_RADIUS;
     println!(
-        "seed {seed:3}: {} exits, {} hollows, {} dead ends, {} islands, {:2.0}% void, at least {:.0} m wide, {:4.1} km of streets, {} openings{}",
+        "seed {seed:3}: {} exits, {} hollows, {} dead ends, {} islands, {:2.0}% void, at least {:.0} m wide, \
+         {:4.1} km of streets, {} openings, {} docks, {} rooms ({} special), {} resources{}",
         map.exits.len(),
         map.hollows.len(),
         map.dead_ends.len(),
@@ -202,6 +226,10 @@ fn check(seed: u64, map: &Passages) -> bool {
         narrowest * 2.0,
         map.streets.length() / 1000.0,
         map.streets.openings.len(),
+        map.streets.docks.len(),
+        map.rooms.len(),
+        map.rooms.iter().filter(|room| room.special).count(),
+        map.rooms.iter().map(|room| room.resources.len()).sum::<usize>(),
         if fine { "" } else { "   PROBLEM: too narrow for the ship" },
     );
     fine
@@ -217,6 +245,9 @@ fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
         _ => SOLID,
     });
     if stage >= 7 {
+        for dock in &passages.streets.docks {
+            map.slat(&dock.platform, DOCK);
+        }
         // The wide ones last, so that they aren't hidden.
         let mut streets: Vec<_> = passages.streets.streets.iter().collect();
         streets.sort_by(|a, b| a.width.total_cmp(&b.width));
@@ -230,6 +261,26 @@ fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
             if map.scale < 0.4 {
                 map.dot(*opening, sim::AGENT_RADIUS, PERSON);
             }
+        }
+        for dock in &passages.streets.docks {
+            if map.scale < 0.4 {
+                let half = vec2(SHIP_HALF.y, SHIP_HALF.x);
+                let hull = Slat { middle: dock.ship, along: dock.bow, half };
+                map.outline(&hull.corners(), SHIP);
+                map.dot(dock.ship + dock.bow * 8.0, 0.8, ENTRANCE);
+            }
+        }
+    }
+    if stage >= 8 {
+        for room in &passages.rooms {
+            map.slat(&room.shape, if room.special { SPECIAL } else { ROOM });
+            map.street(room.door.ends, room.door.width, STREET);
+            for pos in &room.resources {
+                map.dot(*pos, (0.6 * map.scale).max(0.35), RESOURCE);
+            }
+        }
+        for room in passages.rooms.iter().filter(|room| room.special) {
+            map.star(room.shape.middle);
         }
     }
     for exit in &passages.exits {
@@ -357,6 +408,22 @@ impl Map<'_> {
             let along = (pos - ends[0]).dot(dir).clamp(0.0, length);
             pos.distance(ends[0] + dir * along) < width * 0.5
         });
+    }
+
+    fn slat(&mut self, shape: &Slat, color: Color) {
+        let corners = shape.corners();
+        let (min, max) = corners.iter().fold((corners[0], corners[0]), |(min, max), corner| {
+            (min.min(*corner), max.max(*corner))
+        });
+        self.fill(Rect { min, max }.grow(self.scale), color, |pos| shape.contains(pos));
+    }
+
+    /// As large at any scale.
+    fn star(&mut self, middle: Vec2) {
+        for i in 0..4 {
+            let ray = Vec2::from_angle(i as f32 * std::f32::consts::FRAC_PI_4) * 6.0 * self.scale;
+            self.line(middle - ray, middle + ray, [255, 255, 255]);
+        }
     }
 
     fn dot(&mut self, middle: Vec2, radius: f32, color: Color) {
