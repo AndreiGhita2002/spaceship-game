@@ -353,7 +353,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   get from one to the next. `World::change_biome` shows them, always as if they were the first of a run.
 - A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
   before anything in the sector is made. Whatever makes a sector must find room for all of them first.
-- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title and description, size, edges, debris, how many exits and where they can lead, and
+- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title, description and flavour text, size, edges, debris, how many exits and where they can lead, and
   `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of the client.
   The tests check that nobody gets stuck.
 - `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. Add new kinds of

@@ -32,6 +32,8 @@ pub struct BiomeRules {
     pub title: &'static str,
     /// For players too, in a sentence or so.
     pub description: &'static str,
+    /// Sets the mood, and says nothing that players need to know. Empty until someone writes it.
+    pub flavour: &'static str,
     /// How wide and long its sectors are, in metres.
     pub size: Vec2,
     pub edge: Edge,

@@ -9,6 +9,7 @@ pub static RULES: BiomeRules = BiomeRules {
     name: "surface_maintenance",
     title: "Surface Maintenance",
     description: "A cramped area with dense rooms and shafts, and occasional large open voids.",
+    flavour: "",
     size: vec2(600.0, 600.0),
     edge: Edge::Solid,
     debris: false,

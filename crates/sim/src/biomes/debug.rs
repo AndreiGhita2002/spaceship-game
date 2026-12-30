@@ -9,6 +9,7 @@ pub static RULES: BiomeRules = BiomeRules {
     name: "debug",
     title: "Debug",
     description: "An empty void for testing.",
+    flavour: "",
     size: vec2(300.0, 300.0),
     edge: Edge::Pull,
     debris: false,
