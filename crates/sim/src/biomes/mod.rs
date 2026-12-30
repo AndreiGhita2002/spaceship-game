@@ -10,6 +10,7 @@ mod maintenance_access;
 mod outside;
 mod passages;
 mod space;
+mod streets;
 mod tools;
 mod towers;
 
@@ -18,6 +19,7 @@ use std::ops::RangeInclusive;
 use glam::{Vec2, vec2};
 
 pub use passages::{Hollow, Link, Passages};
+pub use streets::{District, Street, Streets};
 pub(crate) use tools::Sketch;
 
 use crate::{Biome, Rect, sector_plan::ENTRANCE};

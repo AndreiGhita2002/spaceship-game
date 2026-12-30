@@ -1,11 +1,11 @@
 //! Decides where the void is in Maintenance Access, step by step: large hollows, what they are linked with,
-//! crooked lines along those links, dead ends, and then the void around all of it. Everything else stays
-//! solid for now. The game doesn't use it yet. Look at it with `examples/mapgen.rs`.
+//! crooked lines along those links, dead ends, the void around all of it, and then `streets.rs`. The game doesn't use it yet. Look at it with `examples/mapgen.rs`.
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 use glam::{IVec2, Vec2, ivec2, vec2};
 
+use super::{Streets, tools::Noise};
 use crate::{Cell, Cells, Rect, Rng, SectorNode};
 
 /// How many hollows there can be, and half of how wide they are.
@@ -65,6 +65,7 @@ const FOR_LINKS: u64 = 5;
 const FOR_LINES: u64 = 6;
 const FOR_DEAD_ENDS: u64 = 7;
 const FOR_WIDTHS: u64 = 8;
+const FOR_STREETS: u64 = 9;
 
 /// All steps, so that they can be looked at.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +79,7 @@ pub struct Passages {
     pub lines: Vec<Vec<Vec2>>,
     pub dead_ends: Vec<Vec<Vec2>>,
     pub cells: Cells,
+    pub streets: Streets,
 }
 
 /// A large open space, with its corners cut off.
@@ -113,8 +115,11 @@ impl Passages {
         let lines: Vec<_> = links.iter().map(|link| lattice.add_line(*link)).collect();
         let dead_ends = lattice.dead_ends(entrance, &hollows, &exits, &mut rng(FOR_DEAD_ENDS));
         let cells = Cells::new(bounds);
-        let mut new = Self { bounds, entrance, exits, hollows, links, lines, dead_ends, cells };
+        let streets = Streets::default();
+        let mut new =
+            Self { bounds, entrance, exits, hollows, links, lines, dead_ends, cells, streets };
         new.carve(&mut rng(FOR_WIDTHS));
+        new.streets = Streets::new(bounds, &new.cells, &mut rng(FOR_STREETS));
         new
     }
 
@@ -234,15 +239,10 @@ impl Lattice {
     fn new(bounds: Rect, rng: &mut Rng) -> Self {
         let area = bounds.grow(-LINE_MARGIN);
         let size = (area.size() / STEP).floor().as_ivec2() + 1;
-        let rough = (area.size() / COST_AREA).floor().as_ivec2() + 2;
-        let areas: Vec<f32> = (0..rough.x * rough.y).map(|_| rng.unit()).collect();
+        let detours = Noise::new(area, COST_AREA, rng);
         let costs = (0..size.x * size.y).map(|i| {
-            let pos = vec2((i % size.x) as f32, (i / size.x) as f32) * STEP / COST_AREA;
-            let (corner, part) = (pos.floor().as_ivec2(), pos.fract());
-            let at = |x, y| areas[((corner.y + y) * rough.x + corner.x + x) as usize];
-            let low = at(0, 0) + (at(1, 0) - at(0, 0)) * part.x;
-            let high = at(0, 1) + (at(1, 1) - at(0, 1)) * part.x;
-            let detour = low + (high - low) * part.y;
+            let pos = area.min + vec2((i % size.x) as f32, (i / size.x) as f32) * STEP;
+            let detour = detours.at(pos);
             (COST + DETOUR * detour * detour + rng.range(0.0, 8.0)) as u32
         });
         Self { min: area.min, size, costs: costs.collect(), lines: Vec::new() }
