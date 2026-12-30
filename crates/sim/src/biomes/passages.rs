@@ -1,5 +1,5 @@
 //! Decides where the void is in Maintenance Access, step by step: large hollows, what they are linked with,
-//! crooked lines along those links, dead ends, the void around all of it, and then `streets.rs`, `docks.rs` and `rooms.rs`. The game doesn't use it yet. Look at it with `examples/mapgen.rs`.
+//! crooked lines along those links, dead ends, the void around all of it, and then `streets.rs`, `docks.rs` and `rooms.rs`. Look at it with `examples/mapgen.rs`.
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
@@ -109,8 +109,19 @@ pub struct Link {
 impl Passages {
     pub fn new(node: SectorNode) -> Self {
         let rng = |purpose| Rng::of(node.seed, purpose);
+        let mut new = Self::without_streets(node);
+        let (bounds, entrance) = (new.bounds, new.entrance);
+        new.streets = Streets::new(bounds, &new.cells, entrance, &mut rng(FOR_STREETS));
+        let (mut places, mut luck) = (rng(FOR_ROOMS), rng(FOR_RESOURCES));
+        new.rooms = rooms::place(bounds, &new.cells, &new.streets, &mut places, &mut luck);
+        new
+    }
+
+    /// Only the void, which is all that ships need.
+    pub(super) fn without_streets(node: SectorNode) -> Self {
+        let rng = |purpose| Rng::of(node.seed, purpose);
         let bounds = node.biome.bounds();
-        let exits: Vec<Rect> = node.plan().exits.iter().map(|exit| exit.area).collect();
+        let exits: Vec<Rect> = node.place_exits(bounds).iter().map(|exit| exit.area).collect();
         let entrance = Vec2::ZERO;
         let hollows = place_hollows(bounds, &exits, &mut rng(FOR_HOLLOWS));
         let links = link(entrance, &hollows, &exits, &mut rng(FOR_LINKS));
@@ -132,9 +143,6 @@ impl Passages {
             rooms,
         };
         new.carve(&mut rng(FOR_WIDTHS));
-        new.streets = Streets::new(bounds, &new.cells, entrance, &mut rng(FOR_STREETS));
-        let (mut places, mut luck) = (rng(FOR_ROOMS), rng(FOR_RESOURCES));
-        new.rooms = rooms::place(bounds, &new.cells, &new.streets, &mut places, &mut luck);
         new
     }
 

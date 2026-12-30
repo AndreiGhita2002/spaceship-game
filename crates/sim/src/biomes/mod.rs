@@ -24,6 +24,7 @@ pub use docks::Dock;
 pub use passages::{Hollow, Link, Passages};
 pub use rooms::Room;
 pub use streets::{District, Street, Streets};
+pub use tools::SOLID_TOP;
 pub(crate) use tools::Sketch;
 
 use crate::{Biome, Rect, sector_plan::ENTRANCE};
