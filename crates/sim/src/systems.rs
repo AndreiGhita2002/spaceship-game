@@ -381,11 +381,14 @@ fn ships(
     let engines: Vec<f32> =
         ids.iter().map(|ship| world.working(*ship, MachineKind::Engine)).collect();
     let mut hits = Vec::new();
+    let biome = world.biome;
     let entities = &mut world.entities;
     let all = (&mut entities.ships, &mut entities.frames, &entities.structures).join();
     for ((id, (ship, frame, structure)), engines) in all.zip(engines) {
         let mut hull = Hull { ship, frame, shell: &structure.shell };
         hull.step(controls.get(&id).copied().unwrap_or_default(), engines);
+        let pull = biome.pull(hull.frame.pos.truncate());
+        hull.frame.vel += pull.extend(0.0) * DT;
         hull.frame.step();
         let mut hit = |hit: Option<(Vec2, f32)>| hits.extend(hit.map(|hit| (id, hit)));
         surroundings.columns.iter().for_each(|column| hit(hull.collide(column)));

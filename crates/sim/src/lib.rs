@@ -1,5 +1,6 @@
 //! Game state and rules. No rendering, IO or clocks: see AGENTS.md for why.
 
+mod biomes;
 mod body;
 pub mod creatures;
 mod damage;
@@ -19,6 +20,8 @@ mod noises;
 mod pose;
 mod radar;
 mod rng;
+mod sector;
+mod sector_plan;
 mod shapes;
 mod ship;
 mod stations;
@@ -26,6 +29,7 @@ mod surroundings;
 mod systems;
 mod world;
 
+pub use biomes::{BiomeRules, Edge, Lead};
 pub use body::{
     Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece, Posture,
     Role, Stance, Tumble,
@@ -43,13 +47,15 @@ pub use layout::{
     MachineKind, MachineSpot, Panel, Screen, Segment, Stairs, StationKind, StationSpot,
     WALL_THICKNESS,
 };
-pub use megastructure::{Biome, Column};
+pub use megastructure::{Biome, Column, Obstacle};
 pub use minds::{Mind, Mood, Senses};
 pub use nav::{AGENT_RADIUS, Gates, Ledge, NavLink, NavMesh, NavPoint, NavPolygon};
 pub use noises::{Noise, NoiseKind};
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
+pub use sector::SectorNode;
+pub use sector_plan::{Exit, SectorPlan};
 pub use ship::{FlightMode, Ship};
 pub use stations::{Locker, Printer, TURRET_BARREL, TURRET_HEIGHT, Turret};
 pub use world::*;

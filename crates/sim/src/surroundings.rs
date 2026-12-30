@@ -18,7 +18,7 @@ pub(crate) struct Surroundings {
     pub columns: Vec<Column>,
     /// See `Biome::wall`.
     pub wall: Option<f32>,
-    /// Surfaces. These are solid.
+    /// Surfaces and obstacles. These are solid.
     pub slabs: Vec<Slab>,
     /// What stands on them. Only the radar needs these, as they can't be reached without hitting
     /// the surface first.

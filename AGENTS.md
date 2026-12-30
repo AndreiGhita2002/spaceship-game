@@ -262,7 +262,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   copy in the HUD right above it (`show_panel`), and an arrow shows which can be opened (`draw_arrow`). It stays open only while the player sees the real one, so that the HUD doesn't replace it. For now that is
   only the air level. Contents are made as if the display was lying on the floor, so any `DisplayKind` could hang there.
   Try it with `mouse:display rclick` in a script.
-- `Column`s are obstacles, loaded from the biome: the ship collides with them, which damages the walls and machines close to where
+- `Column`s and `Obstacle`s (boxes) are loaded from the biome: the ship collides with them, which damages the walls and machines close to where
   it hit. The ship map shows that. Ships collide as the convex shapes of `Plan::shell`. The towers from `megastructure.rs` are scenery below the ship.
 - The platform beside the ship (`Layout::landing`, `Biome::landing`), with its maze, is a placeholder. Surfaces are solid for ships and
   debris, and the lowest rays of the radar see them.
@@ -291,8 +291,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   windows (`outside_visibility`). People and effects down there must use the same (`thing_visibility`), and not `seen` directly.
 - Each instance has a `Layer` saying what happens when it is out of sight: the ship goes dim,
   creatures disappear, and the outside depends on the `Unseen` setting: a flat colour, or dimmed like
-  the ship, with moving things (`Layer::Drifting`) hidden. The colours belong to the biome (`palette`
-  in `scene.rs`).
+  the ship, with moving things (`Layer::Drifting`) hidden. The colours belong to the biome (`biomes.rs`
+  in the client).
 - On ships players see in every direction, so that they can follow what the rest of the crew is doing, but not
   through walls. The outside is dimmed where they can't see. The older versions are still settings
   (`--vision around`, `--vision cone`, `--unseen flat`). Elsewhere they only see in a cone, which narrows while stepping off (`--vision outside`, the default).
@@ -311,7 +311,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   stays below the flight plane so that it never hides gameplay objects. It is only visual.
 - `look.rs` has the `Style`s (`--style ink`), which are presets for the numbers of a `Look`. `Standard` is what Iulia chose for the
   game: only what is out of sight is dithered. Keep all effects in the shader settings, also those it has switched off. The tint is off
-  until the biomes are finished; each has its own (`Palette::of`, placeholders for now). Try others with
+  until the biomes are finished; each has its own (`BiomeLook::tint`, placeholders for now). Try others with
   `--effect grain=0.5` or in the shader settings, where each can be switched off (`Look::off`; draw only with `Look::shown`). For large pixels the scene is drawn with fewer (`Look::block`), so in scene shaders
   `globals.output` is the size of the scene and not of the screen. Besides its colour, the scene writes `about`: how visible each
   pixel is, which way it faces and how far away it is, which dithering and outlines use. Strong colours are dithered and tinted
@@ -339,12 +339,30 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   meant to be dark apart from those lamps; the background light is a setting.
 
 - `World::biome` picks the scenery (`--biome`, or the settings). The ship and debris are the same in
-  all of them, but obstacles (`Biome::columns`, `Biome::wall`) belong to the biome. New ones need a `palette` in `scene.rs` and a number in `common.wgsl`.
+  all of them, but obstacles (`Biome::columns`, `Biome::wall`) belong to the biome. How they look is in `biomes.rs` of the client.
+  New `Scenery` needs a number in `common.wgsl`.
   - Concrete: the ground detail, ceiling and shadows are all worked out in the shaders: `sunshine` in
     `common.wgsl` follows a point towards the sun and asks if the ceiling or the ship is in the way. The ceiling itself is never drawn.
   - Space: outside the megastructure, beside one of its walls. The wall is solid (`Biome::wall`) for the
     ship, debris and radar. `space_sunshine` works out the shadow of the ship. The wall is
     cut off below the ship when it would be between the camera and the ship.
+
+### Sectors
+- The plan: the world is an endless row of sectors, one loaded at a time, and the ship flies on to the next through an exit. There is no
+  way back. So far there is the route (`sector.rs`) and what is in each sector (`sector_plan.rs`), but no way to
+  get from one to the next. `World::change_biome` shows them, always as if they were the first of a run.
+- A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
+  before anything in the sector is made. Whatever makes a sector must find room for all of them first.
+- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title and description, size, edges, debris, how many exits and where they can lead, and
+  `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of the client.
+  The tests check that nobody gets stuck.
+- `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. Add new kinds of
+  things there, with the same check, and not in the files of biomes.
+- Use `Rng::of(seed, purpose)` with a new number for each purpose, so that changing one thing doesn't change others, like the route.
+- `SectorNode::plan` plans a sector without changing the world: first the exits, in slots along the edge, and then the rest. Ships start at
+  the origin facing +Y, and `ROUTE` metres to each side of the straight line to every exit stay empty. Exits aren't in the world yet.
+- `Edge` says what keeps ships in: thin walls, solid matter further than anyone can see, or `Biome::pull` brings them back.
+- `Obstacle`s are solid boxes that cross the flight plane. Nobody can stand on them.
 
 ### Git
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.

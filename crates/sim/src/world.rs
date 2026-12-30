@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
     Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc,
-    Parts, Place, Printer, Radar, Ship, Shooting, Station, StationKind, Structure, TICK_RATE,
-    Turret, Walls, creatures, debris,
+    Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind, Structure,
+    TICK_RATE, Turret, Walls, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
     maze::Maze,
@@ -60,10 +60,6 @@ impl World {
     pub fn demo(seed: u64) -> Self {
         let mut entities = Entities::default();
         let ship = spawn_ship(&mut entities, Layout::demo(), Frame::default());
-        for piece in debris::field(seed) {
-            let entity = entities.spawn();
-            entities.insert(entity, piece);
-        }
         let mut world = Self {
             tick: 0,
             seed,
@@ -73,6 +69,7 @@ impl World {
             players: BTreeMap::new(),
             entities,
         };
+        world.add_debris();
         world.add_scenery();
         world
     }
@@ -147,14 +144,27 @@ impl World {
         spawn_ship(&mut self.entities, layout, frame)
     }
 
+    fn add_debris(&mut self) {
+        for piece in debris::field(self.seed) {
+            let entity = self.entities.spawn();
+            self.entities.insert(entity, piece);
+        }
+    }
+
     /// The obstacles and surfaces of the biome.
     fn add_scenery(&mut self) {
         for column in self.biome.columns() {
             let entity = self.entities.spawn();
             self.entities.insert(entity, column);
         }
+        let plan = SectorNode { seed: self.seed, biome: self.biome, depth: 0 }.plan();
+        for obstacle in plan.obstacles {
+            let entity = self.entities.spawn();
+            self.entities.insert(entity, obstacle);
+        }
+        let Some(frame) = self.biome.landing() else { return };
         let landing = self.entities.spawn();
-        self.entities.insert(landing, self.biome.landing());
+        self.entities.insert(landing, frame);
         let mut maze = Maze::new(self.seed, Layout::MAZE, Layout::MAZE_WIDTH);
         let layout = Layout::landing(&maze);
         self.entities.insert(landing, Walls::whole(&layout));
@@ -181,10 +191,16 @@ impl World {
 
     /// Replaces the surroundings of the ships.
     pub fn change_biome(&mut self, biome: Biome) {
-        let columns: Vec<Entity> = self.entities.columns.entities().collect();
+        let columns: Vec<Entity> =
+            self.entities.columns.entities().chain(self.entities.obstacles.entities()).collect();
         let surfaces: Vec<Entity> = self.surfaces().collect();
-        self.biome = biome;
+        let had_debris = std::mem::replace(&mut self.biome, biome).rules().debris;
         self.add_scenery();
+        if !biome.rules().debris {
+            self.entities.debris = Default::default();
+        } else if !had_debris {
+            self.add_debris();
+        }
         columns.into_iter().for_each(|column| self.entities.despawn(column));
         surfaces.into_iter().for_each(|surface| self.remove(surface));
         self.entities.radars.values_mut().for_each(Radar::forget_echoes);
@@ -374,6 +390,12 @@ impl World {
             wall: self.biome.wall(),
             ..Default::default()
         };
+        surroundings.slabs.extend(self.entities.obstacles.values().map(|obstacle| Slab {
+            frame: Frame::default(),
+            shape: obstacle.shape,
+            bottom: obstacle.bottom,
+            top: obstacle.top,
+        }));
         for on in self.surfaces() {
             let layout = &self.entities.structures[on].layout;
             let frame = self.entities.frames[on];
@@ -502,7 +524,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 7;
+    const PROTOCOL: u32 = 8;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {

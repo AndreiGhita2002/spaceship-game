@@ -5,7 +5,7 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use sim::{
     Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, Machine,
     MachineKind, Mood, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
@@ -119,28 +119,6 @@ const SAMPLES: [(Material, &str); 27] = [
     (Material::Ember, "EMBER"),
 ];
 
-/// Colours that belong to a biome.
-pub struct Palette {
-    /// For `Unseen::Flat`. Measured: the average colour of the outside with everything visible.
-    pub unseen: Vec3,
-    /// For `Unseen::Dimmed`: what a white surface looks like out of sight.
-    pub remembered: Vec3,
-}
-
-pub fn palette(biome: Biome) -> Palette {
-    match biome {
-        Biome::Towers => {
-            Palette { unseen: vec3(0.206, 0.153, 0.166), remembered: vec3(0.62, 0.58, 0.66) }
-        }
-        Biome::Concrete => {
-            Palette { unseen: vec3(0.525, 0.513, 0.489), remembered: vec3(0.50, 0.53, 0.60) }
-        }
-        Biome::Space => {
-            Palette { unseen: vec3(0.449, 0.417, 0.375), remembered: vec3(0.50, 0.53, 0.60) }
-        }
-    }
-}
-
 /// Something that lights up what is around it.
 #[derive(Clone, Copy)]
 pub struct Light {
@@ -211,6 +189,8 @@ const FLOOR_DEPTH: f32 = 0.25;
 const WALL_COLOR: Vec3 = vec3(0.42, 0.45, 0.5);
 const WALL_WEAR: f32 = 0.65;
 /// Of ceiling lights and lamp posts.
+/// Between lamps on long obstacles, in metres.
+const LAMP_SPACING: f32 = 60.0;
 pub const LAMP_COLOR: Vec3 = vec3(1.0, 0.88, 0.7);
 /// Columns end far above anything the camera can see.
 const COLUMN_TOP: f32 = 120.0;
@@ -765,6 +745,9 @@ impl Scene {
             self.add_wall(world, base, wall, camera);
             return;
         }
+        if world.biome != Biome::Towers {
+            return; // only obstacles
+        }
         for tower in megastructure::towers_near(world.seed, base.pos, VIEW_DISTANCE) {
             let bottom = base.to_local(tower.top - Vec3::Z * tower.size.z);
             let color = vec3(0.30, 0.33, 0.40).lerp(vec3(0.50, 0.38, 0.30), tower.shade);
@@ -844,6 +827,60 @@ impl Scene {
                     color: glow * 0.4,
                     turn: 0.0,
                 });
+            }
+        }
+    }
+
+    /// Placeholder boxes, some with a strip of light around them.
+    pub fn add_obstacles(&mut self, world: &World, base: &Frame) {
+        let bounds = world.biome.bounds();
+        for (id, obstacle) in &world.entities.obstacles {
+            let mut rng = Rng::of(world.seed, id.0.into());
+            let shape = obstacle.shape;
+            let yaw = shape.along.to_angle() - base.heading;
+            let at = |z: f32| base.to_local(shape.middle.extend(z));
+            let size = (shape.half * 2.0).extend(obstacle.top - obstacle.bottom);
+            let is_edge = !bounds.contains(shape.middle);
+            let rust = if is_edge { 0.0 } else { rng.unit() };
+            let color = vec3(0.36, 0.38, 0.40).lerp(vec3(0.46, 0.36, 0.28), rust);
+            self.solid_cubes.push(instance(at(obstacle.bottom), size, yaw, color, Layer::Outside));
+            if !is_edge && rng.unit() < 0.3 {
+                continue;
+            }
+            let (z, strip) = (obstacle.top - 2.0, size.with_z(0.0) + vec3(0.5, 0.5, 0.8));
+            self.solid_cubes.push(instance(at(z), strip, yaw, LAMP_COLOR, Layer::OutsideGlow));
+            if is_edge {
+                self.add_edge_lamps(bounds, shape, obstacle.top, base);
+                continue;
+            }
+            // Above it, so that it lights up its roof and whatever is around.
+            let long = if shape.half.x >= shape.half.y {
+                shape.along * size.x
+            } else {
+                shape.along.perp() * size.y
+            };
+            let count = (long.length() / LAMP_SPACING).ceil();
+            for i in 0..count as usize {
+                let along = long * ((i as f32 + 0.5) / count - 0.5);
+                let pos = at(obstacle.top + 9.0) + base.turn_to_local(along).extend(0.0);
+                self.lamps.push(Light { pos, range: 90.0, color: LAMP_COLOR * 1.5, turn: 0.0 });
+            }
+        }
+    }
+
+    /// Along the side of it that faces the sector, however thick it is.
+    fn add_edge_lamps(&mut self, bounds: Rect, wall: Slat, top: f32, base: &Frame) {
+        let Rect { min, max } = bounds;
+        let corners = [min, vec2(max.x, min.y), max, vec2(min.x, max.y)];
+        for (from, to) in corners.into_iter().zip(corners.into_iter().cycle().skip(1)) {
+            if wall.distance(from.midpoint(to)) > 0.1 {
+                continue;
+            }
+            let count = (from.distance(to) / LAMP_SPACING).ceil();
+            for i in 0..count as usize {
+                let pos = from.lerp(to, (i as f32 + 0.5) / count).extend(top + 9.0);
+                let color = LAMP_COLOR * 1.5;
+                self.lamps.push(Light { pos: base.to_local(pos), range: 90.0, color, turn: 0.0 });
             }
         }
     }

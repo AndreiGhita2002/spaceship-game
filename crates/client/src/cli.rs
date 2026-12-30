@@ -38,7 +38,7 @@ Starting point:
   --heading DEGREES   turn the ship, counter-clockwise
   --camera DEGREES    camera angle, 30 to 90
   --look X,Y          point the camera here instead of at the player
-  --biome NAME        towers, concrete or space
+  --biome NAME        towers, concrete, space, debug, outside or surface_maintenance
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
   --scale PERCENT     render the scene with fewer pixels, 25 to 100
@@ -351,12 +351,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 options.camera = Some(angle);
             }
             "--biome" => {
-                options.biome = match value()?.to_ascii_lowercase().as_str() {
-                    "towers" => Biome::Towers,
-                    "concrete" => Biome::Concrete,
-                    "space" => Biome::Space,
-                    other => return Err(format!("unknown biome '{other}'")),
-                }
+                let name = value()?.to_ascii_lowercase();
+                let found = Biome::ALL.into_iter().find(|biome| biome.rules().name == name);
+                options.biome = found.ok_or_else(|| format!("unknown biome '{name}'"))?;
             }
             "--unseen" => {
                 options.unseen = match value()?.to_ascii_lowercase().as_str() {

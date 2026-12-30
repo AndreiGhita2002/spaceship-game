@@ -5,17 +5,17 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4, vec2, vec4};
-use sim::Biome;
 use wgpu::util::DeviceExt;
 
 use crate::{
+    biomes,
     feeds::{FeedView, MAX_FEEDS, MAX_PANES},
     game::Picture,
     hud::Unseen,
     look::{Dither, Grid, Pattern},
     mesh::{self, Vertex},
     noise,
-    scene::{self, Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
+    scene::{Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
     vision,
 };
 
@@ -919,19 +919,15 @@ impl Renderer {
             ),
             outside: vec4(
                 frame.background_light,
-                match frame.biome {
-                    Biome::Towers => 0.0,
-                    Biome::Concrete => 1.0,
-                    Biome::Space => 2.0,
-                },
+                biomes::look(frame.biome).scenery as u8 as f32,
                 0.0,
                 0.0,
             ),
             unseen: {
-                let palette = scene::palette(frame.biome);
+                let look = biomes::look(frame.biome);
                 let (color, dimmed) = match frame.unseen {
-                    Unseen::Flat => (palette.unseen, 0.0),
-                    Unseen::Dimmed => (palette.remembered, 1.0),
+                    Unseen::Flat => (look.unseen, 0.0),
+                    Unseen::Dimmed => (look.remembered, 1.0),
                 };
                 color.powf(2.2).extend(dimmed)
             },

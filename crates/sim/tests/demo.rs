@@ -1930,6 +1930,92 @@ fn both_helms_steer_the_ship() {
     }
 }
 
+/// A wall across the bow, turned a bit.
+fn with_obstacle() -> (World, Entity, Obstacle) {
+    let (mut world, me) = world();
+    let shape = Slat::between(vec2(-30.0, 38.0), vec2(30.0, 44.0), 8.0);
+    let obstacle = Obstacle { shape, bottom: -50.0, top: 5.0 };
+    let entity = world.entities.spawn();
+    world.entities.insert(entity, obstacle);
+    (world, me, obstacle)
+}
+
+#[test]
+fn obstacles_stop_ships_and_show_on_the_radar() {
+    let (mut world, _, obstacle) = with_obstacle();
+    for tick in 0..300 {
+        if tick < 150 {
+            world.frame_mut().vel.y = 20.0; // not for longer, or it slides past the end
+        }
+        run(&mut world, 1, PlayerInput::default());
+        let bow = world.frame().to_world(vec3(0.0, world.layout().hull.max.y, 0.0));
+        assert!(obstacle.shape.grow(-0.5).distance(bow.truncate()) > 0.0, "it went in");
+    }
+    assert!(!dents(&world).is_empty());
+    let near = |pos| obstacle.shape.distance(pos) < 0.8;
+    let seen = world.radar().echoes().filter(|echo| near(echo.pos)).count();
+    assert!(seen > 30, "{seen}");
+}
+
+#[test]
+fn debris_bounces_off_obstacles() {
+    let (mut world, _, obstacle) = with_obstacle();
+    let piece = world.entities.spawn();
+    world.entities.insert(piece, rock(vec2(0.0, 60.0), vec2(0.0, -3.0), 2.0));
+    for _ in 0..1200 {
+        run(&mut world, 1, PlayerInput::default());
+        assert!(obstacle.shape.distance(world.entities.debris[piece].pos) > 1.8);
+    }
+    assert!(world.entities.debris[piece].vel.y > 0.0);
+}
+
+#[test]
+fn biomes_of_sectors_bring_their_own_obstacles_and_take_them_away_again() {
+    let mut world = World::demo(7);
+    world.add_player(P1);
+    // Someone on the platform, which these biomes don't have.
+    let platform = world.surfaces().next().unwrap();
+    let me = world.player(P1).unwrap();
+    world.entities.places[me] = Place { on: platform, deck: 0, pos: vec2(0.0, 0.0) };
+    let rocks = world.entities.debris.len();
+    let mut go = |biome| {
+        run(&mut world, 1, PlayerInput { biome: Some(biome), ..Default::default() });
+        run(&mut world, 60, PlayerInput::default());
+        assert_eq!(world.entities.places[me].on, world.ship_id());
+        let entities = &world.entities;
+        (entities.obstacles.len(), entities.debris.len(), world.surfaces().count())
+    };
+    assert_eq!(go(Biome::Debug), (0, 0, 0));
+    assert_eq!(go(Biome::Outside), (0, rocks, 0));
+    let (obstacles, debris, surfaces) = go(Biome::SurfaceMaintenance);
+    assert!(obstacles > 10 && debris == 0 && surfaces == 0);
+    assert_eq!(go(Biome::Towers), (0, rocks, 1));
+}
+
+#[test]
+fn ships_are_pulled_back_into_sectors_without_walls() {
+    for biome in [Biome::Debug, Biome::Outside] {
+        let (mut world, _) = world();
+        run(&mut world, 1, PlayerInput { biome: Some(biome), ..Default::default() });
+        world.entities.debris = Store::default();
+        let ship = world.ship_id();
+        let edge = biome.bounds().max.y;
+        world.frame_mut().pos.y = edge - 100.0;
+        world.entities.ships[ship].mode = FlightMode::Cruise;
+        for _ in 0..1800 {
+            world.entities.ships[ship].throttle = 1.0;
+            run(&mut world, 1, PlayerInput::default());
+            let y = world.frame().pos.y;
+            assert!(y < edge + 90.0, "{biome:?}: {}", y - edge);
+        }
+        assert!(world.frame().pos.y > edge, "full thrust gets a bit further than the edge");
+        world.entities.ships[ship].throttle = 0.0;
+        run(&mut world, 1800, PlayerInput::default());
+        assert!(world.frame().pos.y < edge + 1.0);
+        assert!(dents(&world).is_empty(), "it does no damage");
+    }
+}
+
 #[test]
 fn every_station_can_be_reached_and_only_from_its_own_room() {
     let (mut world, me) = world();

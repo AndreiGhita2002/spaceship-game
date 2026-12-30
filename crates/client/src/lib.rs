@@ -1,6 +1,7 @@
 //! Window, input and rendering for the game. All rules live in the `sim` crate.
 
 mod app;
+mod biomes;
 mod bodies;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;

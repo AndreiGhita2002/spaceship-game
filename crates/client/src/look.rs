@@ -3,6 +3,8 @@
 use glam::{Vec3, vec3};
 use sim::Biome;
 
+use crate::biomes;
+
 /// Where to draw with few shades and a pattern in between.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dither {
@@ -395,20 +397,11 @@ impl Grid {
 }
 
 impl Palette {
-    /// The tint of a biome. Placeholders, until the biomes are finished.
-    fn of(biome: Biome) -> Self {
-        match biome {
-            Biome::Towers => Self::Ink,
-            Biome::Concrete => Self::Rust,
-            Biome::Space => Self::Phosphor,
-        }
-    }
-
     /// As they look on screen.
     pub fn colors(self, biome: Biome) -> Colors {
         let colors = |dark, middle, bright, unseen| Colors { dark, middle, bright, unseen };
         match self {
-            Self::Biome => Self::of(biome).colors(biome),
+            Self::Biome => biomes::look(biome).tint.colors(biome),
             Self::Plain => colors(Vec3::ZERO, Vec3::splat(0.5), Vec3::ONE, Vec3::ONE),
             Self::Ink => colors(
                 vec3(0.02, 0.02, 0.03),

@@ -4,9 +4,9 @@
 use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Frame, Rng};
+use crate::{Frame, Rng, Slat};
 
-/// What the megastructure looks like around the ship. The debris is the same in all.
+/// What kind of place a sector is. What that means is in `biomes`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Biome {
     /// Dark, dusty towers with lamps on them.
@@ -16,17 +16,31 @@ pub enum Biome {
     Concrete,
     /// Outside the megastructure, next to one of its walls, with nothing but stars beyond.
     Space,
+    /// Nothing at all, for testing. This and the next two are for sectors, and the ones above only
+    /// to look at.
+    Debug,
+    /// Open space, with some rocks drifting around.
+    Outside,
+    /// Passages for whoever kept the megastructure running.
+    SurfaceMaintenance,
 }
 
 impl Biome {
-    pub const ALL: [Self; 3] = [Self::Towers, Self::Concrete, Self::Space];
+    pub const ALL: [Self; 6] = [
+        Self::Towers,
+        Self::Concrete,
+        Self::Space,
+        Self::Debug,
+        Self::Outside,
+        Self::SurfaceMaintenance,
+    ];
 
     /// The columns in this biome.
     pub fn columns(self) -> Vec<Column> {
         match self {
             // Off the starboard bow: visible from the bridge, and in radar range.
             Self::Towers => vec![Column { pos: vec2(22.0, 60.0), radius: 7.0 }],
-            Self::Concrete | Self::Space => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
@@ -36,9 +50,10 @@ impl Biome {
     }
 
     /// Where the landing platform is. Its near edge is beside the ship at the start, level with the
-    /// lower deck.
-    pub fn landing(self) -> Frame {
-        Frame::at(vec3(16.5, 4.0, LANDING_Z))
+    /// lower deck. The biomes of sectors have none.
+    pub fn landing(self) -> Option<Frame> {
+        let has_one = matches!(self, Self::Towers | Self::Concrete | Self::Space);
+        has_one.then(|| Frame::at(vec3(16.5, 4.0, LANDING_Z)))
     }
 
     /// Some biomes have an endless wall along the Y axis. Everything past this X is solid.
@@ -63,6 +78,15 @@ pub const GROUND_Z: f32 = -140.0;
 pub struct Column {
     pub pos: Vec2,
     pub radius: f32,
+}
+
+/// A solid box, turned any way. It has to cross the flight plane, as ships hit it at any height.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Obstacle {
+    pub shape: Slat,
+    /// Heights in the world.
+    pub bottom: f32,
+    pub top: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
