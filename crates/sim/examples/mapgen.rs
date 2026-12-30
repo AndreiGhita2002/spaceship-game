@@ -41,9 +41,8 @@ const ENTRANCE: Color = [90, 220, 120];
 const EXIT: Color = [235, 75, 75];
 const SHIP: Color = [255, 255, 255];
 const GAP: usize = 10;
-/// Half of how wide and long the ship is, and what it needs to turn around, in metres.
+/// Half of how wide and long the ship is, in metres.
 const SHIP_HALF: Vec2 = vec2(6.0, 10.0);
-const SHIP_RADIUS: f32 = 11.7;
 /// How many there are. The last one is what other maps show too.
 const STAGES: usize = 8;
 const MAIN_STREET: Color = [235, 235, 240];
@@ -214,7 +213,8 @@ fn check(seed: u64, map: &Passages) -> bool {
     let goals: Vec<Vec2> = exits.chain(ends).collect();
     let ways = map.cells.widest_ways(map.entrance, &goals);
     let narrowest = ways.iter().copied().fold(f32::INFINITY, f32::min);
-    let fine = narrowest > SHIP_RADIUS;
+    let ways = map.cells.ways_for_ship(map.entrance, SHIP_HALF + 0.5, &goals);
+    let fine = ways.iter().all(|way| *way);
     println!(
         "seed {seed:3}: {} exits, {} hollows, {} dead ends, {} islands, {:2.0}% void, at least {:.0} m wide, \
          {:4.1} km of streets, {} openings, {} docks, {} rooms ({} special), {} resources{}",
@@ -230,7 +230,7 @@ fn check(seed: u64, map: &Passages) -> bool {
         map.rooms.len(),
         map.rooms.iter().filter(|room| room.special).count(),
         map.rooms.iter().map(|room| room.resources.len()).sum::<usize>(),
-        if fine { "" } else { "   PROBLEM: too narrow for the ship" },
+        if fine { "" } else { "   PROBLEM: ships don't get everywhere" },
     );
     fine
 }

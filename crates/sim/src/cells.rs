@@ -146,6 +146,60 @@ impl Cells {
         to.iter().map(|pos| self.index(*pos).map_or(0.0, |i| found[i] as f32 / 1000.0)).collect()
     }
 
+    /// Can a ship fly to each of these places? It is a box, `half` as wide and long as that, and only
+    /// flies ahead or back, and turns where there is room.
+    pub fn ways_for_ship(&self, from: Vec2, half: Vec2, to: &[Vec2]) -> Vec<bool> {
+        const STEP: f32 = 2.0;
+        const HEADINGS: usize = 16;
+        let clearance = self.distances(Cell::Solid);
+        let bounds = vec2(self.size[0] as f32, self.size[1] as f32) * CELL;
+        let [width, height] = (bounds / STEP).as_uvec2().to_array().map(|v| v as usize);
+        let place = |x: usize, y: usize| self.min + (vec2(x as f32, y as f32) + 0.5) * STEP;
+        let spots = |heading: usize| {
+            let bow = Vec2::from_angle(heading as f32 * std::f32::consts::TAU / HEADINGS as f32);
+            let count = (half * 2.0 / 1.5).ceil();
+            let across = (0..=count.x as usize).map(|i| (i as f32 / count.x * 2.0 - 1.0) * half.x);
+            let spots = across.flat_map(|x| {
+                (0..=count.y as usize)
+                    .map(move |i| vec2(x, (i as f32 / count.y * 2.0 - 1.0) * half.y))
+            });
+            (bow, spots.map(|spot| bow * spot.y - bow.perp() * spot.x).collect::<Vec<_>>())
+        };
+        let headings: Vec<(Vec2, Vec<Vec2>)> = (0..HEADINGS).map(spots).collect();
+        let fits = |x: usize, y: usize, heading: usize| {
+            let pos = place(x, y);
+            let room = self.index(pos).map_or(0.0, |i| clearance[i]);
+            // `room` is from the middle of the square.
+            room > half.length() + CELL * 0.75
+                || room > 0.0 && headings[heading].1.iter().all(|s| self.at(pos + *s) == Cell::Void)
+        };
+        let start = ((from - self.min) / STEP).as_uvec2();
+        let number = |x: usize, y: usize, heading: usize| (y * width + x) * HEADINGS + heading;
+        let mut found = vec![false; width * height * HEADINGS];
+        let mut next: Vec<_> =
+            (0..HEADINGS).map(|h| (start.x as usize, start.y as usize, h)).collect();
+        while let Some((x, y, heading)) = next.pop() {
+            if found[number(x, y, heading)] || !fits(x, y, heading) {
+                continue;
+            }
+            found[number(x, y, heading)] = true;
+            next.extend([1, HEADINGS - 1].map(|turn| (x, y, (heading + turn) % HEADINGS)));
+            for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                let way = vec2(dx as f32, dy as f32).normalize_or_zero();
+                let (x, y) = (x.wrapping_add_signed(dx), y.wrapping_add_signed(dy));
+                if way.dot(headings[heading].0).abs() > 0.9 && x < width && y < height {
+                    next.push((x, y, heading));
+                }
+            }
+        }
+        let reached = |pos: &Vec2| {
+            let at = ((*pos - self.min) / STEP).as_uvec2();
+            let (x, y) = (at.x as usize, at.y as usize);
+            x < width && y < height && (0..HEADINGS).any(|heading| found[number(x, y, heading)])
+        };
+        to.iter().map(reached).collect()
+    }
+
     /// How many solid parts have void all around them.
     pub fn islands(&self) -> usize {
         let [width, height] = self.size;
@@ -267,5 +321,22 @@ mod tests {
         let length: f32 = edges.iter().map(|([from, to], _)| from.distance(*to)).sum();
         assert_eq!(length, 2.0 * (60.0 + 40.0));
         assert_eq!(edges.len(), 8);
+    }
+
+    #[test]
+    fn ships_need_room_for_their_whole_length_in_bends() {
+        let ship = vec2(6.0, 10.0);
+        let (from, to) = (vec2(30.0, 30.0), vec2(168.0, 150.0));
+        let bend = |width: f32| {
+            let mut cells = Cells::new(Rect { min: Vec2::ZERO, max: Vec2::splat(200.0) });
+            let mut void = |a, b| cells.fill(Rect::new(a, b), Cell::Void, |_| true);
+            void(vec2(12.0, 12.0), vec2(48.0, 48.0));
+            void(vec2(28.0, 28.0), vec2(168.0 + width * 0.5, 28.0 + width));
+            void(vec2(168.0 - width * 0.5, 28.0), vec2(168.0 + width * 0.5, 180.0));
+            cells.ways_for_ship(from, ship, &[vec2(100.0, 28.0 + width * 0.5), to])
+        };
+        assert_eq!(bend(8.0), [false, false]);
+        assert_eq!(bend(16.0), [true, false], "it gets in, but not around the corner");
+        assert_eq!(bend(28.0), [true, true]);
     }
 }
