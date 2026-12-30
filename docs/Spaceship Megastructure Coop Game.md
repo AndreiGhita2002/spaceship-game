@@ -47,3 +47,77 @@ We should go for a atmospheric look, maybe pixelated and low poly because it is 
 
 We love shaders!
 
+## Jon's Little Thing
+- Death’s consequence is getting cloned again
+    
+
+- This wastes time
+    
+- Time is a precious resource for the player
+    
+
+- Continue to think of this at large throughout the development of ideas.
+    
+
+- A fun (well not really) punishment for dying multiple times could be increasing the timer on death, or maybe instead dying further away from the ship makes it take longer as well. 
+    
+
+- There’s a range outside of it players are unable to like respawn?
+    
+- There’s a range and players just take longer up to a certain cap?
+    
+
+- Range could be influenced depending on where in megastructure player is
+    
+
+- There’s no range, the timer just increases with each player death
+    
+
+- Per run or per biome depending on result
+    
+
+  
+
+- Exploration
+    
+
+- Core gameplay pillar of the game is exploring the megastructure in rougelite fashion. This means that you’ll need some version of
+    
+
+- Points of Interest
+    
+- Things to pickup
+    
+- Reasons to pick things up 
+    
+- Enemies to fight
+    
+
+- Naval Combat
+    
+- Land Combat
+    
+
+- PGA (Procedurally Generated Areas)
+    
+- Restpoints (Shops, etc)
+    
+
+  
+
+- Risk-Reward is something we want to lean into heavily
+    
+
+- This is apparent through timing the player
+    
+- Apparent through the ideas we have of adding in loot the player can receive off the beaten path, but then receive less of their own stuff
+    
+
+-   
+
+  
+
+- Rougelites also traditionally have some form of progression, albeit temporary, and should make each run feel unique to a certain extent. Peak does this with the items you pick up, whereas other games do it through optimizing builds in a far deeper fashion, but the principle is relatively the same now that I think about it tbh. 
+    
+
+- How do we then determine where we like cut stuff off. Is the customization in weapons for the ship? Does it extent to player armor? Health? At what point does it get confusing and how do we establish an economy system that is interesting enough to get the players to engage in the risk reward factors that we seem to be going towards.
