@@ -1,9 +1,10 @@
-//! Passages for whoever kept the megastructure running. A placeholder: boxes wherever there is room.
+//! Passages for whoever kept the megastructure running. Everything is solid apart from the void of `Passages`. Its streets
+//! and rooms aren't there yet.
 
 use glam::vec2;
 
-use super::{BiomeRules, Edge, Lead, Sketch};
-use crate::{Biome, Rect};
+use super::{BiomeRules, Edge, Lead, Passages, Sketch};
+use crate::Biome;
 
 pub static RULES: BiomeRules = BiomeRules {
     name: "maintenance_access",
@@ -18,15 +19,6 @@ pub static RULES: BiomeRules = BiomeRules {
     fill,
 };
 
-/// How many boxes it tries to add. Most don't fit.
-const TRIES: usize = 120;
-
 fn fill(sketch: &mut Sketch) {
-    for _ in 0..TRIES {
-        let rng = &mut sketch.rng;
-        let half = vec2(rng.range(8.0, 45.0), rng.range(8.0, 45.0));
-        let part = vec2(rng.unit(), rng.unit());
-        let middle = sketch.bounds.min + sketch.bounds.size() * part;
-        sketch.try_box(Rect { min: middle - half, max: middle + half });
-    }
+    sketch.fill_solid(&Passages::without_streets(sketch.node).cells);
 }

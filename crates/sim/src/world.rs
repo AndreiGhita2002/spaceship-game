@@ -151,13 +151,18 @@ impl World {
         }
     }
 
+    /// The sector that everything around the ships belongs to.
+    pub fn sector(&self) -> SectorNode {
+        SectorNode { seed: self.seed, biome: self.biome, depth: 0 }
+    }
+
     /// The obstacles and surfaces of the biome.
     fn add_scenery(&mut self) {
         for column in self.biome.columns() {
             let entity = self.entities.spawn();
             self.entities.insert(entity, column);
         }
-        let plan = SectorNode { seed: self.seed, biome: self.biome, depth: 0 }.plan();
+        let plan = self.sector().plan();
         for obstacle in plan.obstacles {
             let entity = self.entities.spawn();
             self.entities.insert(entity, obstacle);

@@ -18,7 +18,7 @@ Draws maps of sectors, many next to each other, and checks them.
                     opening, dock, room or special
   --span 80         and how much of it to show
   --game            what the game has now, instead of what is being tried out
-  --depth 2         how many sectors came before
+  --depth 2         how many sectors came before. 0 unless told otherwise, like in the game
   --size 360        pixels for each map
   --out FILE        target/mapgen.png unless told otherwise
 
@@ -85,7 +85,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
         biome: Biome::MaintenanceAccess,
         stages: false,
         game: false,
-        depth: 2,
+        depth: 0,
         size: 360,
         at: None,
         span: 80.0,

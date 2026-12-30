@@ -3,7 +3,7 @@
 use glam::{Vec2, vec2};
 
 use super::Edge;
-use crate::{Obstacle, Rect, Rng, Slat, sector_plan::Exit};
+use crate::{Cell, Cells, Obstacle, Rect, Rng, SectorNode, Slat, sector_plan::Exit};
 
 /// Nothing is this close to the straight line from the entrance to an exit, so ships fit through.
 const ROUTE: f32 = 24.0;
@@ -11,26 +11,34 @@ const ROUTE: f32 = 24.0;
 const CLEARING: f32 = 45.0;
 /// Between obstacles, so that ships fit through there too.
 const GAP: f32 = 30.0;
-/// Of the walls around sectors. All the same, so that it looks like one piece.
-const EDGE_TOP: f32 = 5.0;
+/// Of the walls around sectors, and of `Sketch::fill_solid`. All the same, so that it looks like one piece.
+pub const SOLID_TOP: f32 = 5.0;
 /// Of all obstacles.
 const BOTTOM: f32 = -60.0;
 
 /// A sector that is being filled. Whatever is added with its methods leaves the way to all exits free.
 pub(crate) struct Sketch<'a> {
+    pub node: SectorNode,
     pub bounds: Rect,
     pub exits: &'a [Exit],
     /// Only for what is in the sector, so using it more or less doesn't change the route.
     pub rng: Rng,
     boxes: Vec<Rect>,
+    solid: Vec<Rect>,
 }
 
 impl<'a> Sketch<'a> {
-    pub fn new(bounds: Rect, exits: &'a [Exit], rng: Rng) -> Self {
-        Self { bounds, exits, rng, boxes: Vec::new() }
+    pub fn new(node: SectorNode, bounds: Rect, exits: &'a [Exit], rng: Rng) -> Self {
+        Self { node, bounds, exits, rng, boxes: Vec::new(), solid: Vec::new() }
+    }
+
+    /// Makes everything solid that isn't void. Whoever made the map has to leave a way to the exits.
+    pub fn fill_solid(&mut self, cells: &Cells) {
+        self.solid.extend(cells.boxes(Cell::Solid));
     }
 
     /// Adds a solid box, unless ships could get stuck because of it. Says if it did.
+    #[expect(dead_code, reason = "for biomes that aren't filled yet")]
     pub fn try_box(&mut self, new: Rect) -> bool {
         let inside = self.bounds.contains(new.min - GAP) && self.bounds.contains(new.max + GAP);
         let apart = self.boxes.iter().all(|other| !overlap(new.grow(GAP), *other));
@@ -44,7 +52,7 @@ impl<'a> Sketch<'a> {
 
     pub fn finish(mut self, edge: Edge) -> Vec<Obstacle> {
         let walls = edge.thickness().map(|thickness| edge_walls(self.bounds, thickness));
-        let walls = walls.into_iter().flatten().map(|rect| (rect, EDGE_TOP));
+        let walls = walls.into_iter().flatten().chain(self.solid).map(|rect| (rect, SOLID_TOP));
         let rng = &mut self.rng;
         // Not all the same, and low enough for the camera to look over them.
         let boxes = self.boxes.into_iter().map(|rect| (rect, rng.range(3.0, 6.0)));

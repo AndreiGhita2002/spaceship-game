@@ -164,6 +164,66 @@ impl Cells {
         }
         islands
     }
+
+    /// Few boxes that cover all squares of a kind, and nothing else. They touch, but never overlap.
+    pub fn boxes(&self, cell: Cell) -> Vec<Rect> {
+        let [width, height] = self.size;
+        let mut left: Vec<bool> = self.cells.iter().map(|c| *c == cell).collect();
+        let mut boxes = Vec::new();
+        for i in 0..left.len() {
+            if !left[i] {
+                continue;
+            }
+            let (x, y) = (i % width, i / width);
+            // As wide as possible, and then as long as that fits.
+            let wide = (x..width).take_while(|x| left[y * width + x]).count();
+            let is_free = |y: &usize| left[y * width + x..][..wide].iter().all(|free| *free);
+            let long = (y..height).take_while(is_free).count();
+            for row in y..y + long {
+                left[row * width + x..][..wide].fill(false);
+            }
+            let min = self.min + vec2(x as f32, y as f32) * CELL;
+            boxes.push(Rect { min, max: min + vec2(wide as f32, long as f32) * CELL });
+        }
+        boxes
+    }
+
+    /// Straight lines where the void ends, and for each the direction towards the void.
+    pub fn edges(&self) -> Vec<([Vec2; 2], Vec2)> {
+        let mut edges = Vec::new();
+        for (axis, along) in [(0, Vec2::X), (1, Vec2::Y)] {
+            let out = Vec2::ONE - along;
+            let (length, lines) = (self.size[axis], self.size[1 - axis]);
+            let is_void = |at: usize, line: Option<usize>| {
+                line.filter(|line| *line < lines).is_some_and(|line| {
+                    let i = if axis == 0 { line * length + at } else { at * lines + line };
+                    self.cells[i] == Cell::Void
+                })
+            };
+            for line in 0..=lines {
+                // Where the current one started, and on which side of it the void is.
+                let mut run: Option<(usize, f32)> = None;
+                for at in 0..=length {
+                    let sides = [line.checked_sub(1), Some(line)];
+                    let side = match sides.map(|line| at < length && is_void(at, line)) {
+                        [false, true] => Some(1.0),
+                        [true, false] => Some(-1.0),
+                        _ => None,
+                    };
+                    if run.map(|(_, side)| side) == side {
+                        continue;
+                    }
+                    if let Some((from, side)) = run {
+                        let place =
+                            |at: usize| self.min + (along * at as f32 + out * line as f32) * CELL;
+                        edges.push(([place(from), place(at)], out * side));
+                    }
+                    run = side.map(|side| (at, side));
+                }
+            }
+        }
+        edges
+    }
 }
 
 #[cfg(test)]
@@ -185,5 +245,27 @@ mod tests {
         let ring = |pos: Vec2| pos.distance(left) > 12.0;
         cells.fill(Rect::new(left - 12.0, left + 12.0), Cell::Solid, |pos| !ring(pos));
         assert_eq!(cells.islands(), 1);
+    }
+
+    #[test]
+    fn boxes_cover_everything_solid_once_and_edges_go_around_the_void() {
+        let mut cells = Cells::new(Rect { min: vec2(-40.0, -20.0), max: vec2(40.0, 60.0) });
+        cells.fill(Rect::new(vec2(-20.0, 0.0), vec2(12.0, 24.0)), Cell::Void, |_| true);
+        cells.fill(Rect::new(vec2(0.0, 20.0), vec2(40.0, 40.0)), Cell::Void, |_| true);
+        let boxes = cells.boxes(Cell::Solid);
+        for i in 0..cells.cells.len() {
+            let pos = cells.middle(i);
+            let covered = boxes.iter().filter(|rect| rect.contains(pos)).count();
+            assert_eq!(covered, usize::from(cells.cells[i] == Cell::Solid), "{pos}");
+        }
+        let edges = cells.edges();
+        for ([from, to], out) in &edges {
+            let middle = from.midpoint(*to);
+            assert_eq!(cells.at(middle + *out), Cell::Void);
+            assert_eq!(cells.at(middle - *out), Cell::Solid);
+        }
+        let length: f32 = edges.iter().map(|([from, to], _)| from.distance(*to)).sum();
+        assert_eq!(length, 2.0 * (60.0 + 40.0));
+        assert_eq!(edges.len(), 8);
     }
 }
