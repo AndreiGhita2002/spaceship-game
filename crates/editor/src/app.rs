@@ -40,6 +40,8 @@ pub struct Editor {
     pub mode: Mode,
     pub ship_view: ShipView,
     pub evaluation: Evaluation,
+    /// Of the roof that is suggested next.
+    pub roof_seed: u64,
     /// What the paint tool paints with. `None` takes the paint away.
     pub material: Option<Material>,
     pub walls: Walls,
@@ -159,6 +161,7 @@ impl Editor {
             mode: Mode::Plan,
             ship_view: ShipView::default(),
             evaluation: Evaluation::default(),
+            roof_seed: 1,
             material: Some(Material::WornMetal),
             walls: Walls::default(),
             last_whole: None,
@@ -355,12 +358,16 @@ impl Editor {
     fn undo(&mut self) {
         self.drawing.clear();
         self.last_whole = None;
+        // What was held may not be there any more.
+        self.drag = None;
         self.document.undo();
     }
 
     fn redo(&mut self) {
         self.drawing.clear();
         self.last_whole = None;
+        // What was held may not be there any more.
+        self.drag = None;
         self.document.redo();
     }
 

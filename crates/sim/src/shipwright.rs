@@ -5,8 +5,8 @@ use glam::Vec2;
 
 use crate::{
     Choice, Corner, Deck, DeckPlan, Finish, Floorplan, Gates, Hatch, Layout, MachineKind,
-    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, RoofPlace, RoofShape, Room, RoomKind,
-    Segment, Slat, WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
+    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, Roof, RoofPlace, RoofShape, Room,
+    RoomKind, Segment, Slat, WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
     furnish::furnish,
     layout::{Gap, SEGMENT},
     shapes,
@@ -122,6 +122,11 @@ impl Floorplan {
     /// How its roof will be, whatever the rooms become. It has to have no `problem`.
     pub fn roof_shape(&self) -> RoofShape {
         self.roof.shape(&points(&trace(&self.outline)))
+    }
+
+    /// Replaces its roof with one that was made up. The same seed gives the same one again.
+    pub fn suggest_roof(&mut self, seed: u64) {
+        self.roof = Roof::idea(&points(&trace(&self.outline)), seed);
     }
 
     /// Can a ship that was made from it before have its roof as well?

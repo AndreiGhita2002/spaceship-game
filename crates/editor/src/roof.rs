@@ -102,6 +102,22 @@ impl Editor {
                 tool(ui, Tool::RoofItem(kind), &format!("{kind:?}"), "Stands on the roof");
             }
         });
+        ui.horizontal(|ui| {
+            let hint = "Replaces all of the roof. The same number makes the same one again.";
+            let hull = self.document.plan.outline.len() > 2;
+            let button = eframe::egui::Button::new("Suggest a roof");
+            let suggest = ui.add_enabled(hull, button).on_hover_text(hint).clicked();
+            ui.add(eframe::egui::DragValue::new(&mut self.roof_seed).speed(0.1));
+            let next = eframe::egui::Button::new("Next");
+            let next = ui.add_enabled(hull, next).on_hover_text(hint).clicked();
+            if next {
+                self.roof_seed = self.roof_seed.wrapping_add(1);
+            }
+            if suggest || next {
+                self.document.plan.suggest_roof(self.roof_seed);
+                self.selection = None;
+            }
+        });
         let hint =
             "What is on one side is on the other too, and parts in the middle stay symmetrical";
         ui.checkbox(&mut self.options.both_sides, "Both sides").on_hover_text(hint);

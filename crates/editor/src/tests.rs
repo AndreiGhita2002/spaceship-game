@@ -801,7 +801,17 @@ fn in_game_pictures() {
     println!("{:?} for each frame in which the roof changes", started.elapsed() / 20);
     stage.editor.mode = Mode::Plan;
     stage.picture(&folder.join("roof-plan.png")).unwrap();
-    stage.editor.document.undo();
+    stage.editor.mode = Mode::Game;
+    stage.editor.selection = None;
+    for seed in 1..=6 {
+        stage.editor.document.plan.suggest_roof(seed);
+        (0..3).for_each(|_| _ = stage.frame(Vec::new()));
+        stage.picture(&folder.join(format!("idea-{seed}.png"))).unwrap();
+    }
+    stage.editor.mode = Mode::Plan;
+    while stage.editor.document.can_undo() {
+        stage.editor.document.undo();
+    }
     stage.editor.ship_view.roof = false;
     // Another document must not lose the GPU.
     stage.press("Example");
@@ -990,4 +1000,81 @@ fn the_roof_can_be_pulled_in_the_picture_of_the_game() {
     let (_, at, dir) = of(crate::roof_handles::Pull::EdgeWidth(None));
     drag_on_ship(&mut stage, at, at - dir * 0.8);
     assert_eq!(stage.editor.document.plan.roof.edge.size(), vec2(1.5, 1.0));
+}
+
+#[test]
+fn suggested_roofs_are_one_step_to_undo() {
+    let mut stage = Stage::small();
+    stage.press("Roof");
+    stage.press("Suggest a roof");
+    let first = stage.editor.document.plan.clone();
+    assert_ne!(first, small_ship());
+    assert_eq!(first.roof_problems(), []);
+    stage.press("Next");
+    assert_ne!(stage.editor.document.plan, first);
+    // Everything keeps its mirror image when it is changed.
+    for (i, item) in stage.editor.document.plan.roof.items.clone().into_iter().enumerate() {
+        let mut plan = stage.editor.document.plan.clone();
+        crate::roof_plan::remove_item(&mut plan, i, true);
+        let gone = stage.editor.document.plan.roof.items.len() - plan.roof.items.len();
+        assert_eq!(gone, if item.at.x == 0.0 { 1 } else { 2 });
+    }
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, first);
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, small_ship());
+}
+
+#[test]
+fn random_input_on_the_roof_in_the_game_breaks_nothing() {
+    for seed in 0..6 {
+        let mut rng = sim::Rng::of(seed, 0);
+        let mut stage = Stage::small();
+        (0..60).for_each(|_| _ = stage.frame(Vec::new()));
+        // Only the roof changes, which needs no building.
+        stage.editor.options.automatic = false;
+        stage.press("Roof");
+        stage.press("Suggest a roof");
+        stage.editor.mode = Mode::Game;
+        stage.frame(Vec::new());
+        for _ in 0..150 {
+            let rect = stage.editor.view.rect;
+            let handles = stage.editor.roof_handles();
+            let ship = stage.editor.evaluation.ship().unwrap().clone();
+            let lens = stage.editor.ship_view.lens(&ship, rect);
+            let shape = stage.editor.document.plan.roof_shape();
+            let mut at = || {
+                let on_ship = vec2(rng.range(-7.0, 7.0), rng.range(-9.0, 9.0));
+                let height = shape.at(on_ship).map_or(2.5, |(height, _)| height);
+                match handles.get(rng.below(6) as usize) {
+                    Some((_, at, _)) => lens.to_screen(*at),
+                    None => lens.to_screen(on_ship.extend(height)),
+                }
+            };
+            let (from, to) = (at(), at());
+            stage.button(from, PointerButton::Primary, true);
+            if rng.below(3) > 0 {
+                let on_the_way = from.lerp(to, rng.unit());
+                stage.frame(vec![Event::PointerMoved(on_the_way)]);
+                match rng.below(8) {
+                    0 | 1 => stage.key(Key::Z, Modifiers::COMMAND),
+                    2 => stage.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+                    3 => stage.key(Key::Delete, Modifiers::NONE),
+                    _ => {}
+                }
+                stage.frame(vec![Event::PointerMoved(to)]);
+                stage.button(to, PointerButton::Primary, false);
+            } else {
+                stage.button(from, PointerButton::Primary, false);
+            }
+            if rng.below(10) == 0 {
+                stage.editor.document.plan.suggest_roof(rng.bits());
+            }
+            stage.frame(Vec::new());
+        }
+        while stage.editor.document.can_undo() {
+            stage.editor.document.undo();
+        }
+        assert_eq!(stage.editor.document.plan, small_ship());
+    }
 }

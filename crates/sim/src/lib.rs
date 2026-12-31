@@ -28,6 +28,7 @@ mod pose;
 mod radar;
 mod rng;
 mod roof;
+mod roof_ideas;
 mod sector;
 mod sector_plan;
 mod shapes;

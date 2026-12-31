@@ -397,7 +397,9 @@ impl Scene {
         }
         let edge = layout.decks.first().into_iter().flat_map(|deck| &deck.segments);
         for segment in edge.filter(|segment| segment.hull) {
-            self.walls.push(wall(segment, top, FLOOR_DEPTH, WALL_COLOR, WALL_WEAR, layer));
+            // A bit higher than the rim of the roof, or both would be at the same height.
+            let height = FLOOR_DEPTH + 0.02;
+            self.walls.push(wall(segment, top, height, WALL_COLOR, WALL_WEAR, layer));
         }
     }
 

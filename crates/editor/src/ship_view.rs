@@ -287,7 +287,7 @@ impl ShipView {
             danger: 0.0,
             render_scale: 1.0,
             // Its lamps are all inside.
-            background_light: if self.roof { 0.6 } else { 0.1 },
+            background_light: if self.roof { 1.2 } else { 0.1 },
             base,
             frames: vec![Frame::default(), place],
             hull: layout.hull,
