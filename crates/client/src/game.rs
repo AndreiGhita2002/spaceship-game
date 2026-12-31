@@ -17,6 +17,7 @@ use crate::{
     held::Held,
     hud::{Settings, Unseen},
     input::Input,
+    passages::{self, PassageLook},
     scene::{
         CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, LAMP_COLOR, Layer, Light, MAX_FRAMES,
         MAX_LIGHTS, Scene, Viewer, room_light,
@@ -211,6 +212,8 @@ pub struct Game {
     hurt: BTreeMap<Entity, f32>,
     motions: Motions,
     corrections: Corrections,
+    /// Only in Maintenance Access.
+    passages: Option<PassageLook>,
 }
 
 impl Game {
@@ -262,6 +265,7 @@ impl Game {
             hurt: BTreeMap::new(),
             motions: Motions::default(),
             corrections: Corrections::default(),
+            passages: None,
         })
     }
 
@@ -634,17 +638,22 @@ impl Game {
         let floor_z = eye.z - EYE_HEIGHT;
 
         // The closest things to stand on. Others are not drawn.
-        let mut structures: Vec<(Entity, Frame)> = (&entities.frames, &entities.structures)
-            .join()
-            .map(|(on, (frame, _))| (on, frame.seen_from(&base)))
+        let all = (&entities.frames, &entities.structures).join();
+        let mut structures: Vec<(f32, (Entity, Frame))> = all
+            .filter_map(|(on, (frame, structure))| {
+                let frame = frame.seen_from(&base);
+                let distance = structure.distance(frame.to_local(eye).truncate());
+                // Nothing is drawn of streets that are far away.
+                let near = structure.tunnels.is_none() || distance < passages::NEAR;
+                match on == place.on {
+                    true => Some((-1.0, (on, frame))),
+                    false => near.then_some((distance, (on, frame))),
+                }
+            })
             .collect();
-        structures.sort_by(|a, b| {
-            let distance = |(on, frame): &(Entity, Frame)| {
-                if *on == place.on { -1.0 } else { frame.pos.distance(eye) }
-            };
-            distance(a).total_cmp(&distance(b))
-        });
+        structures.sort_by(|(a, _), (b, _)| a.total_cmp(b));
         structures.truncate(MAX_FRAMES - 1);
+        let structures: Vec<(Entity, Frame)> = structures.into_iter().map(|(_, it)| it).collect();
         let frames = [Frame::default()].into_iter().chain(structures.iter().map(|(_, f)| *f));
         let frames: Vec<Frame> = frames.collect();
 
@@ -663,6 +672,14 @@ impl Game {
         scene.add_outside(view, &base, self.camera(eye, screen).eye);
         scene.add_columns(view, &base);
         scene.add_obstacles(view, &base);
+        PassageLook::update(&mut self.passages, view);
+        if let Some(look) = &self.passages {
+            scene.add_void_edges(look, &base, eye);
+            if settings.debug {
+                let on_foot = entities.structures[place.on].tunnels.is_some();
+                scene.add_passage_plan(look, &base, eye, on_foot);
+            }
+        }
         scene.pick_lamps(eye);
         scene.add_debris(view, &base);
 

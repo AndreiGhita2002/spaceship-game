@@ -7,8 +7,9 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind, NavMesh,
-    NavPoint, Parts, Piece, Printer, Radar, Ship, Shooting, StationKind, Turret, Walls,
+    Anatomy, Body, Bullet, Burrow, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind,
+    NavMesh, NavPoint, Parts, Piece, Printer, Radar, Ship, Shooting, Slat, StationKind, Tunnels,
+    Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
 };
@@ -94,6 +95,8 @@ pub struct Plan {
     pub floors: Vec<Vec<Shape>>,
     /// What others bump into, in convex pieces.
     pub(crate) shell: Vec<Shape>,
+    /// Walls of floors that are dug into something.
+    pub tunnels: Option<Tunnels>,
 }
 
 impl From<Layout> for Structure {
@@ -109,10 +112,21 @@ impl From<Structure> for Layout {
 }
 
 impl Structure {
+    /// From the closest part of it, seen from above. In its own space.
+    pub fn distance(&self, pos: Vec2) -> f32 {
+        match &self.layout.burrow {
+            Some(burrow) => {
+                burrow.all_floors().map(|floor| floor.distance(pos)).fold(f32::INFINITY, f32::min)
+            }
+            None => Slat::from(self.layout.hull).distance(pos),
+        }
+    }
+
     pub fn new(layout: Layout) -> Self {
         let floors = (0..layout.decks.len()).map(|deck| layout.floor(deck)).collect();
         let (nav, shell) = (layout.nav_mesh(), layout.shell());
-        Self(Arc::new(Plan { layout, nav, floors, shell }))
+        let tunnels = layout.burrow.as_ref().map(Burrow::tunnels);
+        Self(Arc::new(Plan { layout, nav, floors, shell, tunnels }))
     }
 }
 

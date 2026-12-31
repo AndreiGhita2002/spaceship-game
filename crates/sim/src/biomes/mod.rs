@@ -6,9 +6,14 @@
 
 mod concrete;
 mod debug;
+mod docks;
+mod maintenance_access;
+mod networks;
 mod outside;
+mod passages;
+mod rooms;
 mod space;
-mod surface_maintenance;
+mod streets;
 mod tools;
 mod towers;
 
@@ -16,6 +21,12 @@ use std::ops::RangeInclusive;
 
 use glam::{Vec2, vec2};
 
+pub use docks::Dock;
+pub use networks::Network;
+pub use passages::{Hollow, Link, Passages};
+pub use rooms::Room;
+pub use streets::{District, Street, Streets};
+pub use tools::SOLID_TOP;
 pub(crate) use tools::Sketch;
 
 use crate::{Biome, Rect, sector_plan::ENTRANCE};
@@ -32,6 +43,8 @@ pub struct BiomeRules {
     pub title: &'static str,
     /// For players too, in a sentence or so.
     pub description: &'static str,
+    /// Sets the mood, and says nothing that players need to know. Empty until someone writes it.
+    pub flavour: &'static str,
     /// How wide and long its sectors are, in metres.
     pub size: Vec2,
     pub edge: Edge,
@@ -97,7 +110,7 @@ impl Biome {
             Self::Space => &space::RULES,
             Self::Debug => &debug::RULES,
             Self::Outside => &outside::RULES,
-            Self::SurfaceMaintenance => &surface_maintenance::RULES,
+            Self::MaintenanceAccess => &maintenance_access::RULES,
         }
     }
 
@@ -154,7 +167,7 @@ mod tests {
     #[test]
     fn runs_never_get_trapped_in_a_few_biomes_or_lead_to_the_ones_for_testing() {
         let run = reachable(SectorNode::start(1).biome);
-        for biome in [Biome::Outside, Biome::SurfaceMaintenance] {
+        for biome in [Biome::Outside, Biome::MaintenanceAccess] {
             assert!(run.contains(&biome), "{biome:?} is never reached");
         }
         for biome in [Biome::Debug, Biome::Towers, Biome::Concrete, Biome::Space] {

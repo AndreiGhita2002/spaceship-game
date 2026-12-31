@@ -29,7 +29,7 @@ impl Arena {
             deck.segments.push(segment);
         }
         let outline = hull.corners().to_vec();
-        let layout = Layout { outline, hull, decks: vec![deck], stairs: Vec::new() };
+        let layout = Layout { outline, hull, decks: vec![deck], stairs: Vec::new(), burrow: None };
         let floor = world.entities.spawn();
         world.entities.insert(floor, Frame::at(Vec3::new(200.0, 0.0, -2.6)));
         world.entities.insert(floor, Walls::whole(&layout));

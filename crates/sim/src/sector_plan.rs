@@ -36,14 +36,14 @@ impl SectorNode {
         let bounds = self.biome.bounds();
         let exits = self.place_exits(bounds);
         let rules = self.biome.rules();
-        let mut sketch = Sketch::new(bounds, &exits, Rng::of(self.seed, OBSTACLES));
+        let mut sketch = Sketch::new(self, bounds, &exits, Rng::of(self.seed, OBSTACLES));
         (rules.fill)(&mut sketch);
         let obstacles = sketch.finish(rules.edge);
         SectorPlan { bounds, exits, obstacles }
     }
 
     /// Before everything else, so that there is always room for them.
-    fn place_exits(self, bounds: Rect) -> Vec<Exit> {
+    pub(crate) fn place_exits(self, bounds: Rect) -> Vec<Exit> {
         let mut slots = exit_slots(bounds).to_vec();
         let mut rng = Rng::of(self.seed, SLOTS);
         let exits = self.exits().into_iter();
@@ -73,7 +73,7 @@ mod tests {
     use crate::Biome;
 
     fn nodes() -> impl Iterator<Item = SectorNode> {
-        let biomes = [Biome::Debug, Biome::Outside, Biome::SurfaceMaintenance].into_iter();
+        let biomes = [Biome::Debug, Biome::Outside, Biome::MaintenanceAccess].into_iter();
         biomes.flat_map(|biome| (0..400).map(move |seed| SectorNode { seed, biome, depth: 2 }))
     }
 
@@ -97,9 +97,9 @@ mod tests {
 
     #[test]
     fn exits_can_be_anywhere_that_there_is_a_slot() {
-        let slots = exit_slots(Biome::SurfaceMaintenance.bounds());
+        let slots = exit_slots(Biome::MaintenanceAccess.bounds());
         let mut used = [0; 7];
-        for node in nodes().filter(|node| node.biome == Biome::SurfaceMaintenance) {
+        for node in nodes().filter(|node| node.biome == Biome::MaintenanceAccess) {
             for exit in node.plan().exits {
                 let slot = slots.iter().position(|s| s.distance(exit.area.center()) < 0.1);
                 used[slot.unwrap()] += 1;
@@ -109,8 +109,9 @@ mod tests {
     }
 
     #[test]
-    fn ships_can_fly_to_every_exit() {
-        for node in nodes() {
+    fn ships_can_fly_straight_to_every_exit() {
+        // In Maintenance Access the way is crooked, see `passages.rs`.
+        for node in nodes().filter(|node| node.biome != Biome::MaintenanceAccess) {
             let plan = node.plan();
             for exit in &plan.exits {
                 let goal = exit.area.center();
@@ -126,10 +127,10 @@ mod tests {
     }
 
     #[test]
-    fn surface_maintenance_is_closed_and_has_obstacles_on_the_flight_plane() {
-        for node in nodes().filter(|node| node.biome == Biome::SurfaceMaintenance) {
+    fn maintenance_access_is_closed_and_has_obstacles_on_the_flight_plane() {
+        for node in nodes().filter(|node| node.biome == Biome::MaintenanceAccess) {
             let SectorPlan { bounds, obstacles, .. } = node.plan();
-            assert!((10..80).contains(&obstacles.len()), "{}", obstacles.len());
+            assert!((50..600).contains(&obstacles.len()), "{}", obstacles.len());
             assert!(obstacles.iter().all(|o| o.bottom < -5.0 && o.top > 2.5));
             for i in 0..90 {
                 let dir = Vec2::from_angle((i as f32 * 4.0).to_radians());
