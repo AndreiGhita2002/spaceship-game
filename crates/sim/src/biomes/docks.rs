@@ -2,7 +2,8 @@
 
 use glam::Vec2;
 
-use crate::{Cell, Cells, Slat};
+use super::{passages::ENTRANCE_HALF, rooms::overlap};
+use crate::{Cell, Cells, Rect, Slat};
 
 /// Half of how long platforms are, and how far they reach into the solid part, to close gaps.
 const HALF_LENGTH: f32 = 5.0;
@@ -20,6 +21,8 @@ const CLEAR_AHEAD: f32 = 26.0;
 /// How much room ships need all the way there, and how finely the space at the dock is checked.
 const WAY: f32 = 8.0;
 const CHECK: f32 = 1.0;
+/// Half of how long and wide ships are.
+const SHIP_HALF: Vec2 = Vec2::new(10.0, 6.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dock {
@@ -57,6 +60,19 @@ impl Dock {
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         found.first().map(|(_, dock)| *dock)
+    }
+
+    /// The ship that is there.
+    pub(super) fn hull(&self) -> Slat {
+        Slat { middle: self.ship, along: self.bow, half: SHIP_HALF }
+    }
+
+    /// Is any of it, or a ship that is there, where ships arrive or leave the sector?
+    pub(super) fn is_at(&self, entrance: Vec2, exits: &[Rect]) -> bool {
+        [self.platform, self.hull()].iter().any(|part| {
+            part.distance(entrance) <= ENTRANCE_HALF
+                || exits.iter().any(|exit| overlap(part, &Slat::from(*exit)))
+        })
     }
 
     /// Where a ship can turn around in front of it.

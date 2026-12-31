@@ -35,7 +35,7 @@ const PINCHED: f32 = 0.6;
 /// The width changes over this distance.
 const WAVE: f32 = 30.0;
 /// Around the entrance, and where dead ends stop.
-const ENTRANCE_HALF: f32 = 30.0;
+pub(super) const ENTRANCE_HALF: f32 = 30.0;
 const TURNING_HALF: f32 = 26.0;
 
 /// Lines go from point to point, which are this far apart, and stay away from the edge.
@@ -115,7 +115,7 @@ impl Passages {
         let rng = |purpose| Rng::of(node.seed, purpose);
         let mut new = Self::without_streets(node);
         let (bounds, entrance) = (new.bounds, new.entrance);
-        new.streets = Streets::new(bounds, &new.cells, entrance, &mut rng(FOR_STREETS));
+        new.streets = Streets::new(bounds, &new.cells, entrance, &new.exits, &mut rng(FOR_STREETS));
         let (mut places, mut luck) = (rng(FOR_ROOMS), rng(FOR_RESOURCES));
         new.rooms = rooms::place(bounds, &new.cells, &new.streets, &mut places, &mut luck);
         new

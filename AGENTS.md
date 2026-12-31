@@ -371,7 +371,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   streets close to the void, in districts with their own angles, at multiples of how wide people are (`PERSON`). They are lines with a width, as
   they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: ruins.
   What is between streets are blocks that nobody can enter, and will be indestructible.
-- `docks.rs` turns some openings into a `Dock`: a platform where a ship fits with its hatch, and can turn around. Every street can be reached from one.
+- `docks.rs` turns some openings into a `Dock`: a platform where a ship fits with its hatch, and can turn around. Every street can be reached from one. None are at the entrance or
+  at exits (`Dock::is_at`).
   Its numbers for the hatch are those of the ship (`Deck::lower`), so change both together.
 - `rooms.rs` adds a `Room` beside some streets. `Room::from_dock` is how far people walk to it: far ones are more common and have more in them. A few are
   `special`, for things that aren't found everywhere. `Room::resources` are only places in corners; what is there is decided later.
