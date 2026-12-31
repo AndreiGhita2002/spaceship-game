@@ -9,12 +9,16 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
+use crate::{Rect, grid::Grid};
+
 /// The widest body that fits everywhere on the mesh.
 pub const AGENT_RADIUS: f32 = 0.4;
 /// Floors that meet with a bigger difference in height than this are not connected.
 const MAX_STEP: f32 = 0.1;
 /// Distances smaller than this, in metres, are rounding errors.
 const TOLERANCE: f32 = 1e-3;
+/// Meshes with more polygons than this have a `Grid`.
+const LARGE: usize = 600;
 
 /// A place on some floor. Its height comes from the mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,9 +85,20 @@ pub struct NavMesh {
     /// For each polygon, the ways out of it.
     pub links: Vec<Vec<NavLink>>,
     pub ledges: Vec<Ledge>,
+    /// Only for large ones, where looking at every polygon takes too long.
+    #[serde(skip)]
+    pub(crate) grid: Option<Grid>,
 }
 
 impl NavPolygon {
+    fn around(&self) -> Rect {
+        let corners = || self.corners.iter().map(|corner| corner.xy());
+        Rect {
+            min: corners().reduce(Vec2::min).unwrap_or_default(),
+            max: corners().reduce(Vec2::max).unwrap_or_default(),
+        }
+    }
+
     fn edges(&self) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
         let next = self.corners.iter().cycle().skip(1);
         self.corners.iter().zip(next).map(|(a, b)| (a.xy(), b.xy()))
@@ -114,18 +129,51 @@ impl NavPolygon {
 impl NavMesh {
     /// Connects polygons wherever their edges touch, even if only partly.
     pub fn new(polygons: Vec<NavPolygon>) -> Self {
+        let areas = || polygons.iter().map(NavPolygon::around).collect::<Vec<_>>();
+        let grid = (polygons.len() > LARGE).then(|| Grid::new(&areas()));
         let links = (0..polygons.len())
             .map(|from| {
-                let others = (0..polygons.len()).filter(|to| *to != from);
+                let near = near(&grid, polygons.len(), polygons[from].around().grow(TOLERANCE));
+                let others = near.filter(|to| *to != from);
                 others.flat_map(|to| find_links(&polygons, from, to)).collect()
             })
             .collect();
-        Self { polygons, links, ledges: Vec::new() }
+        Self { polygons, links, ledges: Vec::new(), grid }
+    }
+
+    /// The polygons that could be at this place.
+    fn at(&self, pos: Vec2) -> impl Iterator<Item = &NavPolygon> {
+        let area = Rect { min: pos, max: pos };
+        near(&self.grid, self.polygons.len(), area).map(|i| &self.polygons[i])
+    }
+
+    #[cfg(test)]
+    pub fn polygon_at(&self, at: NavPoint) -> Option<usize> {
+        self.locate(at, Gates::CLOSED).map(|(i, _)| i)
     }
 
     /// The polygon under a place, or else the closest one on that deck, and the closest point on it.
     fn locate(&self, at: NavPoint, gates: Gates) -> Option<(usize, Vec2)> {
-        let polygons = self.polygons.iter().enumerate();
+        if self.grid.is_some() {
+            for reach in [0.5, 4.0, 32.0] {
+                let area = Rect { min: at.pos, max: at.pos }.grow(reach);
+                let found = self.closest(at, gates, near(&self.grid, 0, area));
+                // Anything closer would have been in the area too.
+                if let Some((i, pos)) = found.filter(|(_, pos)| pos.distance(at.pos) <= reach) {
+                    return Some((i, pos));
+                }
+            }
+        }
+        self.closest(at, gates, 0..self.polygons.len())
+    }
+
+    fn closest(
+        &self,
+        at: NavPoint,
+        gates: Gates,
+        among: impl Iterator<Item = usize>,
+    ) -> Option<(usize, Vec2)> {
+        let polygons = among.map(|i| (i, &self.polygons[i]));
         let on_deck = polygons.filter(|(_, p)| p.deck == at.deck && gates.lets_into(p));
         let mut closest: Option<(usize, Vec2, f32)> = None;
         for (i, polygon) in on_deck {
@@ -153,7 +201,7 @@ impl NavMesh {
 
     /// The floor at exactly this place, if there is one at about this height.
     pub fn floor_at(&self, pos: Vec3, tolerance: f32, gates: Gates) -> Option<NavPoint> {
-        let found = self.polygons.iter().find(|polygon| {
+        let found = self.at(pos.xy()).find(|polygon| {
             gates.lets_into(polygon)
                 && polygon.contains(pos.xy())
                 && (polygon.height(pos.xy()) - pos.z).abs() <= tolerance
@@ -173,8 +221,7 @@ impl NavMesh {
 
     /// The highest floor under a point, and its height.
     pub fn floor_below(&self, pos: Vec3, gates: Gates) -> Option<(NavPoint, f32)> {
-        self.polygons
-            .iter()
+        self.at(pos.xy())
             .filter(|polygon| gates.lets_into(polygon) && polygon.contains(pos.xy()))
             .map(|polygon| {
                 (NavPoint { deck: polygon.deck, pos: pos.xy() }, polygon.height(pos.xy()))
@@ -378,17 +425,30 @@ fn closest_on_line(a: Vec2, b: Vec2, p: Vec2) -> Vec2 {
     a.lerp(b, along.clamp(0.0, 1.0))
 }
 
+/// The numbers of what could be in an area, out of so many. All of them, without a grid.
+fn near(grid: &Option<Grid>, count: usize, area: Rect) -> impl Iterator<Item = usize> + use<> {
+    let found = grid.as_ref().map(|grid| grid.near(area));
+    let all = if found.is_some() { 0..0 } else { 0..count };
+    found.into_iter().flatten().chain(all)
+}
+
 fn find_links(polygons: &[NavPolygon], from: usize, to: usize) -> Vec<NavLink> {
     let (a, b) = (&polygons[from], &polygons[to]);
     let mut links = Vec::new();
     for (edge, (start, end)) in a.edges().enumerate() {
         let along = (end - start).normalize();
         for (other_start, other_end) in b.edges() {
-            let apart = |p: Vec2| along.perp_dot(p - start).abs();
+            // From the longer one, as rounding errors turn short ones more. Otherwise some links would
+            // only go one way.
+            let from_line = |a: Vec2, b: Vec2, p: Vec2| (b - a).normalize().perp_dot(p - a).abs();
+            let apart = if start.distance(end) >= other_start.distance(other_end) {
+                [other_start, other_end].map(|p| from_line(start, end, p))
+            } else {
+                [start, end].map(|p| from_line(other_start, other_end, p))
+            };
+            let apart = apart[0].max(apart[1]);
             // Edges that touch run in opposite directions.
-            if (other_end - other_start).dot(along) >= 0.0
-                || apart(other_start).max(apart(other_end)) > TOLERANCE
-            {
+            if (other_end - other_start).dot(along) >= 0.0 || apart > TOLERANCE {
                 continue;
             }
             let near = (other_end - start).dot(along).max(0.0);

@@ -9,6 +9,7 @@ mod debris;
 mod entities;
 mod frame;
 mod geom;
+mod grid;
 mod guns;
 mod input;
 mod layout;
