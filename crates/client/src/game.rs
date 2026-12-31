@@ -18,8 +18,9 @@ use crate::{
     held::Held,
     hud::Settings,
     input::Input,
+    orbit::Orbit,
     picture::{Picture, clock, room_lights},
-    scene::{CAMERA_YAW, Camera, EYE_HEIGHT, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
+    scene::{Camera, EYE_HEIGHT, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
     sounds::{Playing, Sound},
     vision::{self, LightMaps},
 };
@@ -150,8 +151,7 @@ pub struct Game {
     elevation: f32,
     /// What the player stood on last time, and how it was turned.
     stood_on: Option<(Entity, f32)>,
-    /// How far the camera still has to turn after stepping onto something that faces elsewhere.
-    turning: f32,
+    orbit: Orbit,
     /// 0 where the player is safe, 1 elsewhere, and in between for a moment after a change.
     danger: f32,
     /// Look here instead of at the player. Only for testing.
@@ -214,7 +214,7 @@ impl Game {
             unsimulated: 0.0,
             elevation: 0.0, // set every frame
             stood_on: None,
-            turning: 0.0,
+            orbit: Orbit::default(),
             danger,
             focus: None,
             fallen: (0.0, None),
@@ -330,7 +330,7 @@ impl Game {
             *time_left > 0.0
         });
         self.shake *= (-dt * 6.0).exp();
-        self.turning *= (-dt * 4.0).exp();
+        self.orbit.update(input.take_turning(screen.y), dt);
         self.corrections.fade(dt);
         self.zoom.update(input.take_scroll(), if settings.debug { 120.0 } else { 19.0 }, dt);
 
@@ -372,7 +372,7 @@ impl Game {
         let using = self.world().station_used_by(self.me());
         let movement = match using {
             Some((_, StationKind::Helm)) => input.movement(),
-            _ => Vec2::from_angle(CAMERA_YAW + self.turning).rotate(input.movement()),
+            _ => Vec2::from_angle(self.orbit.yaw()).rotate(input.movement()),
         };
         let biome = self.world().biome;
         let events = self.client.send(PlayerInput {
@@ -486,7 +486,7 @@ impl Game {
         // Floors are thick.
         let muffled = if (-0.5..2.4).contains(&height) { 1.0 } else { 0.35 };
         let volume = volume * muffled / (1.0 + (away.length() / 7.0).powi(2));
-        let right = Vec2::from_angle(CAMERA_YAW + self.turning);
+        let right = Vec2::from_angle(self.orbit.yaw());
         let pan = (away.truncate().dot(right) / 9.0).clamp(-0.8, 0.8);
         let speed = speed * self.rng.range(0.94, 1.06);
         if volume > 0.01 {
@@ -568,8 +568,7 @@ impl Game {
         if let Some((before, old_heading)) = self.stood_on
             && before != on
         {
-            let change = self.turning + old_heading - heading;
-            self.turning = (change + PI).rem_euclid(TAU) - PI;
+            self.orbit.step_over(old_heading - heading);
         }
         self.stood_on = Some((on, heading));
     }
@@ -641,7 +640,14 @@ impl Game {
             // Those who fell off aren't really on a deck.
             let on_deck = *on == place.on && !entities.bodies[me].is_lost();
             let looks = [eye, self.camera(eye, screen).eye];
-            let viewer = viewer(layout, on_deck.then_some(place.deck), frame, floor_z, looks);
+            let viewer = viewer(
+                layout,
+                on_deck.then_some(place.deck),
+                frame,
+                floor_z,
+                looks,
+                self.orbit.yaw(),
+            );
             let is_ship = entities.ships.has(*on);
             // Debug mode sees everything.
             let closed = is_ship && !on_deck && !settings.debug;
@@ -690,7 +696,7 @@ impl Game {
         self.add_bodies(&stage, &frames, &mut scene, dt);
         let time = clock(view.tick, self.now());
         if settings.debug && entities.ships.has(place.on) {
-            scene.add_material_samples(time);
+            scene.add_material_samples(time, self.orbit.yaw());
         }
         if settings.show_nav {
             let nav = &entities.structures[place.on].nav;
@@ -777,7 +783,7 @@ impl Game {
             let look = Look::new(crew.map(|crew| crew.suit), layer, view.alive(entity), hurt);
             let life = entities.parts[entity].life(plan);
             let above = pose.at(plan, plan.root().tip).z.max(pose.pivot.z) + 0.5;
-            let yaw = CAMERA_YAW + self.turning - frames[frame].heading;
+            let yaw = self.orbit.yaw() - frames[frame].heading;
             let mut boxes = bodies::person(view, entity, &pose, look, &mut self.held);
             // The abyss is dark.
             let depth = -entities.bodies[entity].height / DARK;
@@ -803,7 +809,7 @@ impl Game {
         let Some(target) = self.repairing.filter(|_| !stage.settings.hidden) else { return };
         let (on, _, at) = stage.view.whereabouts(target);
         let Some(frame) = stage.number(on) else { return };
-        let yaw = CAMERA_YAW + self.turning - frames[frame].heading;
+        let yaw = self.orbit.yaw() - frames[frame].heading;
         let state = stage.view.state(target);
         scene.within(frame, |scene| {
             scene.add_health_bar(at + Vec3::Z * 1.1, state, yaw, Layer::Always);
@@ -936,7 +942,7 @@ impl Game {
 
     fn camera(&self, focus: Vec3, screen: Vec2) -> Camera {
         let focus = self.focus.map_or(focus, |at| at.extend(focus.z));
-        let yaw = CAMERA_YAW + self.turning;
+        let yaw = self.orbit.yaw();
         Camera::new(focus, self.zoom.current, self.elevation, yaw, screen.x / screen.y)
     }
 
@@ -972,7 +978,7 @@ impl Game {
                 let ndc = camera.view_proj.project_point3(at + lift).truncate();
                 (ndc * vec2(1.0, -1.0) + 1.0) * 0.5 * screen
             };
-            let right = Vec2::from_angle(CAMERA_YAW + self.turning).extend(0.0) * aim.radius;
+            let right = Vec2::from_angle(self.orbit.yaw()).extend(0.0) * aim.radius;
             let shooting = &view.entities.crews[me].shooting;
             let steady = view.wobble(me) == Vec2::ZERO;
             let center = pixels(aim.center);
@@ -1128,20 +1134,21 @@ fn shows(view: &World, me: Place, there: Place, at: Vec3) -> bool {
 
 /// How the player looks at something with decks. `on_deck` is where they are, if they are on it. `floor_z` is the height of their floor
 /// in the world.
-/// `looks` are the eye and the camera.
+/// `looks` are the eye and the camera, which is turned by `yaw`.
 fn viewer(
     layout: &Layout,
     on_deck: Option<usize>,
     frame: &Frame,
     floor_z: f32,
     looks: [Vec3; 2],
+    yaw: f32,
 ) -> Viewer {
     let floor_z = floor_z - frame.pos.z;
     let off = |deck: &usize| (Layout::deck_z(*deck) - floor_z).abs();
     let closest = (0..layout.decks.len()).min_by(|a, b| off(a).total_cmp(&off(b)));
     let deck = on_deck.or(closest).unwrap_or(0);
     let [eye, camera] = looks.map(|at| frame.to_local(at));
-    Viewer { deck, floor_z, eye, camera }
+    Viewer { deck, floor_z, eye, camera, yaw: yaw - frame.heading }
 }
 
 #[cfg(test)]
@@ -1149,6 +1156,7 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     use super::*;
+    use crate::{orbit::Turning, scene::CAMERA_YAW};
 
     fn impact(ship: Entity) -> Vec<Event> {
         vec![Event::Impact { ship, pos: Vec2::ZERO, severity: 1.0 }]
@@ -1210,7 +1218,35 @@ mod tests {
         game.stood_on = Some((Entity(9999), 1.0));
         let heading = game.world().entities.frames[on].heading;
         game.follow_turn();
-        assert!((heading + game.turning - 1.0).abs() < 1e-5);
+        assert!((heading + game.orbit.yaw() - CAMERA_YAW - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn walking_and_the_cursor_follow_the_screen_however_it_is_turned() {
+        let screen = vec2(1280.0, 800.0);
+        for turn in [0.0, 1.0, 2.5, -2.0] {
+            let mut world = World::demo(1);
+            let platform = world.surfaces().next().unwrap();
+            world.spawn = Place { on: platform, deck: 0, pos: vec2(-2.0, 0.0) };
+            let mut game = Game::alone(world);
+            game.orbit.update(Turning { by: turn, back: false }, 0.0);
+            let (mut input, mut settings) = (Input::default(), Settings::default());
+            input.cursor = screen * vec2(0.5, 0.2);
+            input.key(KeyCode::KeyW, true);
+            let from = game.my_place().pos;
+            for _ in 0..20 {
+                game.frame(&mut input, screen, &mut settings, DT);
+            }
+            let walked = game.my_place().pos - from;
+            let (view, base) = (game.interpolated(), game.base(game.world()));
+            let camera = game.camera(game.eye(&view, &base), screen);
+            let on_screen = |at: Vec2| camera.view_proj.project_point3(at.extend(0.0)).truncate();
+            let moved = on_screen(from + walked) - on_screen(from);
+            assert!(moved.y > 0.05 && moved.x.abs() < 0.01, "turned {turn}: {moved}");
+            // The cursor is straight above, so they look where they walk.
+            let facing = Vec2::from_angle(game.world().entities.bodies[game.me()].facing);
+            assert!(facing.dot(walked.normalize()) > 0.99, "turned {turn}: {facing}, {walked}");
+        }
     }
 
     #[test]

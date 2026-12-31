@@ -470,7 +470,8 @@ mod tests {
         let mut decorator = Decorator::default();
         let mut get = |world: &World| {
             let structure = &world.entities.structures[ship];
-            let viewer = Viewer { deck: 0, floor_z: 0.0, eye: Vec3::Z, camera: Vec3::Z * 9.0 };
+            let viewer =
+                Viewer { deck: 0, floor_z: 0.0, eye: Vec3::Z, camera: Vec3::Z * 9.0, yaw: 0.0 };
             let shown = Shown { on: ship, frame: 1, viewer, structure, hull: None };
             decorator.get(world, &[shown], Detail::High)
         };

@@ -15,7 +15,7 @@ use crate::{
     game::Game,
     gpu::Gpu,
     hud::{self, Settings},
-    input::Input,
+    input::{Input, TURN_CAMERA},
     sounds::{Playing, Speaker},
 };
 
@@ -148,12 +148,18 @@ impl ApplicationHandler<Gpu> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.input.cursor = glam::vec2(position.x as f32, position.y as f32);
+                self.input.move_cursor(glam::vec2(position.x as f32, position.y as f32));
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let down = state == ElementState::Pressed;
                 if !(down && for_hud) {
                     self.input.mouse_left(down);
+                }
+            }
+            WindowEvent::MouseInput { state, button: TURN_CAMERA, .. } => {
+                let down = state == ElementState::Pressed;
+                if !(down && for_hud) {
+                    self.input.mouse_turn(down);
                 }
             }
             WindowEvent::MouseInput {

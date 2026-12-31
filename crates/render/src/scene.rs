@@ -215,9 +215,16 @@ pub struct Viewer {
     /// Where they look from, and the camera, relative to it.
     pub eye: Vec3,
     pub camera: Vec3,
+    /// How far the view is turned, as in `Camera::new`, compared to it.
+    pub yaw: f32,
 }
 
 impl Viewer {
+    /// Would what is written towards starboard be upside down? Then it is turned around.
+    pub fn flips_text(&self) -> bool {
+        self.yaw.cos() < 0.0
+    }
+
     /// 0..1. Decks above dissolve as the viewer goes down the stairs.
     pub fn deck_opacity(&self, deck: usize) -> f32 {
         let decks_below = (Layout::deck_z(deck) - self.floor_z) / DECK_HEIGHT;
@@ -502,7 +509,7 @@ impl Scene {
                 StationKind::Radar | StationKind::Locker => {}
             }
             if index == viewer.deck {
-                self.add_station_label(station.kind, place.pos, z);
+                self.add_station_label(station.kind, place.pos, z, viewer.flips_text());
             }
         }
         for number in 0..deck.panels.len() {
@@ -515,7 +522,7 @@ impl Scene {
             self.solid_cubes
                 .push(Instance { layer: layer as u8 as f32, ..displays::background(display, z) });
             if index == viewer.deck {
-                self.add_display_contents(world, ship, display, z);
+                self.add_display_contents(world, ship, display, z, viewer.flips_text());
             }
         }
     }
@@ -1035,7 +1042,7 @@ impl Scene {
     }
 
     /// A sphere of every material, beside the ship on the port side. Not part of the world.
-    pub fn add_material_samples(&mut self, time: f32) {
+    pub fn add_material_samples(&mut self, time: f32, camera_yaw: f32) {
         // Exactly six metal plates around.
         const DIAMETER: f32 = 12.0 / PI;
         const SPACING: f32 = 5.6;
@@ -1043,8 +1050,8 @@ impl Scene {
         // The first four rows stand apart from the rest.
         const FIRST_BLOCK: usize = 4;
         // Leaning away from the camera, so that it looks at their sides and not at the poles.
-        let lean = Quat::from_axis_angle(Vec2::from_angle(CAMERA_YAW).extend(0.0), -0.65);
-        let rotation = lean * Quat::from_rotation_z(time * 0.2 - CAMERA_YAW);
+        let lean = Quat::from_axis_angle(Vec2::from_angle(camera_yaw).extend(0.0), -0.65);
+        let rotation = lean * Quat::from_rotation_z(time * 0.2 - camera_yaw);
         for (i, (material, name)) in SAMPLES.into_iter().enumerate() {
             let (row, column) = (i / PER_ROW, (i % PER_ROW) as f32);
             let gap = if row < FIRST_BLOCK { 0.0 } else { 3.0 };
@@ -1056,7 +1063,7 @@ impl Scene {
                 wear: WALL_WEAR,
                 ..tumbling(center, size, rotation, WALL_COLOR, Layer::Sample)
             });
-            self.add_sample_label(name, center - Vec3::Z * DIAMETER * 0.5);
+            self.add_sample_label(name, center - Vec3::Z * DIAMETER * 0.5, camera_yaw);
         }
     }
 
@@ -1211,7 +1218,7 @@ fn look(kind: BlockKind) -> (f32, Vec3, f32) {
     (kind.shown_height(), color, wear)
 }
 
-/// How far the view is turned: up on screen is halfway between the bow and
+/// How far the view is usually turned: up on screen is halfway between the bow and
 /// starboard, so the bow points to the upper left.
 pub const CAMERA_YAW: f32 = -FRAC_PI_4;
 /// Narrow, so the view is nearly parallel but the megastructure keeps some depth.
@@ -1308,6 +1315,7 @@ mod tests {
             floor_z: Layout::deck_z(deck),
             eye: Vec3::ZERO,
             camera: Vec3::ZERO,
+            yaw: 0.0,
         };
         assert_eq!([0, 1].map(|d| on(0).deck_opacity(d)), [1.0, 1.0]);
         assert_eq!([0, 1].map(|d| on(1).deck_opacity(d)), [0.0, 1.0]);

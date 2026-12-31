@@ -153,9 +153,9 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             }
             None => {
                 if CTRL_CROUCHES {
-                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom"
+                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
                 } else {
-                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom"
+                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
                 }
             }
         }));

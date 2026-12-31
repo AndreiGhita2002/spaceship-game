@@ -226,7 +226,7 @@ impl ShipView {
         let focus = eye.focus.extend(floor_z + up);
         let aspect = size[0] as f32 / size[1] as f32;
         let camera = Camera::new(focus, eye.half_height, eye.elevation, eye.yaw, aspect);
-        let viewer = Viewer { deck, floor_z, eye: focus, camera: camera.eye };
+        let viewer = Viewer { deck, floor_z, eye: focus, camera: camera.eye, yaw: eye.yaw };
 
         let hull = self.roof.then_some(Layer::Outside);
         let mut scene = Scene::default();

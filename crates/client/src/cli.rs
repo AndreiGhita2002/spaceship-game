@@ -93,6 +93,8 @@ A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
   ship:FILE               add a ship built from this floorplan, or from the freighter
   knock:180               throw the player this way, compared to where they look
   zoom:-3                 turn the mouse wheel; negative zooms out
+  turn:90                 turn the camera, as dragging to the right with the middle button does
+  turnback                turn it back, as a middle click does
   wait:1                  do nothing for a second
 
 Example: spaceship --deck 1 --run 'aim:90 2 click wait:0.05' --screenshot out.png";
@@ -113,6 +115,8 @@ enum Step {
     Blind(f32),
     Ship(String),
     Zoom(f32),
+    Turn(f32),
+    TurnBack,
     Wait(f32),
 }
 
@@ -469,6 +473,8 @@ fn parse_step(step: &str) -> Result<Step, String> {
         "aim" => Step::Aim(required()?),
         "slope" => Step::Slope(required()?),
         "zoom" => Step::Zoom(required()?),
+        "turn" => Step::Turn(required()?),
+        "turnback" => Step::TurnBack,
         "knock" => Step::Knock(required()?),
         "respawn" => Step::Respawn,
         "wreck" => Step::Wreck(required()?),
@@ -570,6 +576,11 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
                 advance(&mut input, &mut settings, 0.0)?;
             }
             Step::Zoom(amount) => input.scroll += amount,
+            Step::Turn(degrees) => input.turn(degrees.to_radians(), screen.y),
+            Step::TurnBack => {
+                input.mouse_turn(true);
+                input.mouse_turn(false);
+            }
             Step::Wait(seconds) => advance(&mut input, &mut settings, *seconds)?,
             Step::Click(seconds) => {
                 input.mouse_left(true);
