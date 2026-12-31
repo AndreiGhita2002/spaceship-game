@@ -9,8 +9,8 @@ use std::{
 use engine::net::{Client, OTHER_VERSION, Server, Status, memory_pair};
 use glam::{Vec2, Vec3, vec2};
 use sim::{
-    DT, Entity, Event, Frame, Item, Join, Layout, Noise, NoiseKind, Place, PlayerInput, Rect, Rng,
-    Sight, StationKind, Target, World,
+    DECK_HEIGHT, DT, Entity, Event, Frame, Item, Join, Layout, Noise, NoiseKind, Place,
+    PlayerInput, Rect, Rng, RoofShape, Sight, StationKind, Target, World,
 };
 
 use crate::{
@@ -757,6 +757,7 @@ impl Game {
         let nothing = (Rect::new(Vec2::ZERO, Vec2::ZERO), Frame::at(Vec3::splat(1e5)));
         let (hull, hull_place) =
             ship.map_or(nothing, |(on, frame)| (entities.structures[*on].layout.hull, *frame));
+        let roof = ship.and_then(|(on, _)| entities.structures[*on].roof.as_ref());
 
         let around = match entities.bodies[me].is_lost() {
             true => view.level_at(floor_z, &base),
@@ -770,6 +771,7 @@ impl Game {
             frames,
             hull,
             hull_place,
+            hull_top: roof.map_or(DECK_HEIGHT, RoofShape::average),
             time,
             eye,
             facing: Vec2::from_angle(aim),

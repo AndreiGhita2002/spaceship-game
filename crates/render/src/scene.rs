@@ -390,8 +390,11 @@ impl Scene {
                 self.solid_cubes.push(worn(WALL_WEAR, above));
             }
         }
-        // Placeholder.
-        self.add_floor(&layout.outline, DECK_HEIGHT, Finish::default(), None, layer);
+        if let Some((roof, shape)) =
+            layout.roof.as_ref().zip(entities.structures[ship].roof.as_ref())
+        {
+            self.add_roof(roof, shape, layer);
+        }
         let edge = layout.decks.first().into_iter().flat_map(|deck| &deck.segments);
         for segment in edge.filter(|segment| segment.hull) {
             self.walls.push(wall(segment, top, FLOOR_DEPTH, WALL_COLOR, WALL_WEAR, layer));

@@ -17,7 +17,7 @@ pub fn contains(shape: &[Vec2], p: Vec2) -> bool {
     !shape.is_empty() && edges(shape).all(|(a, b)| (b - a).perp_dot(p - a) >= 0.0)
 }
 
-fn area(shape: &[Vec2]) -> f32 {
+pub fn area(shape: &[Vec2]) -> f32 {
     edges(shape).map(|(a, b)| (a - shape[0]).perp_dot(b - shape[0])).sum::<f32>() * 0.5
 }
 

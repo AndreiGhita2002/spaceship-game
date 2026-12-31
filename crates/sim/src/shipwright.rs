@@ -5,7 +5,7 @@ use glam::Vec2;
 
 use crate::{
     Choice, Corner, Deck, DeckPlan, Finish, Floorplan, Gates, Hatch, Layout, MachineKind,
-    MachineSpot, Mount, NavPoint, Opening, OpeningKind, Rect, Rng, Room, RoomKind, Segment, Slat,
+    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, Roof, Room, RoomKind, Segment, Slat,
     WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
     furnish::furnish,
     layout::{Gap, SEGMENT},
@@ -75,7 +75,7 @@ pub(crate) fn trace(outline: &[Corner]) -> Vec<Edge> {
     edges.collect()
 }
 
-fn points(edges: &[Edge]) -> Vec<Vec2> {
+pub(crate) fn points(edges: &[Edge]) -> Vec<Vec2> {
     edges.iter().map(|edge| edge.ends[0]).collect()
 }
 
@@ -220,6 +220,7 @@ impl Floorplan {
         let hull = points(&trace(&self.outline));
         let mut layout = Layout { seed, ..Layout::new(hull, decks) };
         layout.stairs = self.stairs.clone();
+        layout.roof = Some(Roof::default());
         if layout.segments().count() + 32 > Gates::MAX {
             return Err("there are too many walls".into());
         }

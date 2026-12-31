@@ -48,6 +48,8 @@ pub struct Picture {
     /// Outline of the closest ship, and where it is relative to `base`.
     pub hull: Rect,
     pub hull_place: Frame,
+    /// The height of its roof, for its shadow. See `RoofShape::average`.
+    pub hull_top: f32,
     /// Seconds since the world began.
     pub time: f32,
 }

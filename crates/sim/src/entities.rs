@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind, NavMesh,
-    NavPoint, Parts, Piece, Printer, Radar, Rope, Ship, Shooting, StationKind, Turret, Walls,
+    NavPoint, Parts, Piece, Printer, Radar, RoofShape, Ship, Shooting, StationKind, Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
 };
@@ -94,6 +94,8 @@ pub struct Plan {
     pub nav: NavMesh,
     /// The floor of each deck in convex pieces, for drawing it, and which room each is in.
     pub floors: Vec<Vec<(Shape, Option<usize>)>>,
+    /// Only visual so far.
+    pub roof: Option<RoofShape>,
     /// What others bump into, in convex pieces.
     pub(crate) shell: Vec<Shape>,
     /// Walls of floors that are dug into something.
@@ -126,8 +128,8 @@ impl Structure {
     pub fn new(layout: Layout) -> Self {
         let floors = (0..layout.decks.len()).map(|deck| layout.floor(deck)).collect();
         let (nav, shell) = (layout.nav_mesh(), layout.shell());
-        let tunnels = layout.burrow.as_ref().map(Burrow::tunnels);
-        Self(Arc::new(Plan { layout, nav, floors, shell, tunnels }))
+        let roof = layout.roof.as_ref().map(|roof| roof.shape(&layout.outline));
+        Self(Arc::new(Plan { layout, nav, floors, roof, shell }))
     }
 }
 

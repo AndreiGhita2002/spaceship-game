@@ -229,7 +229,7 @@ fn concrete_ground(p: vec3<f32>, base: vec3<f32>, far: f32) -> vec3<f32> {
 // between it and the wall.
 const SPACE_SUN: vec3<f32> = vec3<f32>(-0.8152, -0.2398, 0.5275);
 const SPACE_SUNLIGHT: vec3<f32> = vec3<f32>(1.75, 1.66, 1.5);
-// Top and bottom of the ship.
+// Top of the walls and bottom of the ship.
 const SHIP_TOP: f32 = 2.5;
 const SHIP_BOTTOM: f32 = -2.8;
 
@@ -243,8 +243,11 @@ fn space_sunshine(point: vec3<f32>, blur: f32) -> f32 {
     let p = to_hull(point);
     let sun = turn_to_hull(to_scene(SPACE_SUN));
     // How much of the ship a ray towards the sun goes through.
+    // The roof is lower at its edges than a box, so it must not be in its own shadow.
+    let beside = any(p.xy < globals.hull.xy - 0.4) || any(p.xy > globals.hull.zw + 0.4);
+    let top = select(SHIP_TOP, globals.outside.z, beside);
     let a = (vec3<f32>(globals.hull.xy, SHIP_BOTTOM) - p) / sun;
-    let b = (vec3<f32>(globals.hull.zw, SHIP_TOP) - p) / sun;
+    let b = (vec3<f32>(globals.hull.zw, top) - p) / sun;
     let near = min(a, b);
     let far = max(a, b);
     let enter = max(max(near.x, near.y), max(near.z, 0.0));

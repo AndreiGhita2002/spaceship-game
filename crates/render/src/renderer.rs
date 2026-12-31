@@ -921,7 +921,7 @@ impl Renderer {
             outside: vec4(
                 frame.background_light,
                 biomes::look(frame.biome).scenery as u8 as f32,
-                0.0,
+                frame.hull_top,
                 0.0,
             ),
             unseen: {

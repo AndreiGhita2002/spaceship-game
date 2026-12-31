@@ -40,6 +40,7 @@ struct Globals {
     output: vec4<f32>,
     // x: 0..1, light outside that doesn't come from lamps
     // y: the biome. 0: towers, 1: concrete, 2: space
+    // z: how high the roof of the closest ship is on average, in its own space
     outside: vec4<f32>,
     // rgb: colour of the outside where the player can't see it, or if w is 1, what to multiply its
     // brightness with

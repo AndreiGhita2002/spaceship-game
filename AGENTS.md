@@ -188,21 +188,15 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   look like cover, so that nobody gets an advantage by switching them off. Those on damaged walls disappear.
   They have a buffer of their own, which is only sent when something changes, and are not drawn through screens.
 
-### Climbing
-- `Body::climb` (`climb.rs`) is someone who holds on to the hull of what their `Place` is on. `Climb::z` is the height of their feet and the
-  truth, and `Body::height` follows from it, so that whatever adds it to the floor just works. `Body::is_overboard` is for all who
-  are on no floor. `hold` finds where to hang, on `Layout::outline` and on the large machines outside, so any shape works.
-- People get out by crouching while they walk over an edge, and anything they walk against from outside. Falling, a new press on crouch
-  close to the hull does it. Jumping lets go. Limbs only change how fast it goes, and NPCs don't climb.
-- `PlayerInput::climb` is along the wall and up, because the camera turns towards the wall (`Orbit`), down to `CLIMB_ANGLE`.
-- When a ship hits something, `World::shake_off` throws people off its hull, towards the side that was hit. How hard depends on the crash and how
-  close it was. Crouching braces against slow ones, and those on the other side are only pressed against the hull.
-- Safety gear (`rope.rs`) is worn by whoever has a `Rope`, and is on a number key of its own until it is an item (`World::has_gear`). Everything
-  else is automatic: hooks are left behind every few metres and at corners, collected on the way back, and gone on any floor. Those who
-  fall hang on the last one (`Rope::caught`), and winch themselves up. A hook comes out when its segment is destroyed. All of it is in the
-  space of the ship, so flying doesn't swing anyone.
-- There is no roof to stand on yet: `World::climb_over` is where getting onto it belongs.
-- `hanging.rs` has the poses, also for hanging on a rope, from `BodyPlan::climbing`. Ropes are drawn by `ropes.rs`. Climbers have a lamp, as it is dark outside (`LAMP` in `game.rs`).
+### Roofs
+- `Layout::roof` (`roof.rs` in the sim) describes the roof of a ship: how the hull goes on inwards from its rim (`RoofEdge`), raised parts and
+  items. The rim is the outline of the hull at `DECK_HEIGHT`. Surfaces outside have none.
+- `Structure::roof` is its shape on that hull: flat, convex faces, and `RoofShape::at` for the height and direction of any place. The faces of one part
+  share their corners. All but upright ones are gentle enough to walk on by default (`RoofFace::is_walkable`), but so far nothing collides with roofs,
+  and whoever falls onto a ship still lands inside it.
+- Roofs must never depend on what rooms became, or they would show it from outside. They have no damage.
+- `roof.rs` in `render` draws the faces with wedges: about 320 for the usual roof, in every frame where a ship is closed. Its shadow is that of a box as
+  high as the roof is on average (`RoofShape::average`), and roofs cast none on themselves.
 
 ### Bodies
 - A `BodyPlan` (`body.rs`) describes a kind of body as data: a tree of parts with joints, bones, health and a

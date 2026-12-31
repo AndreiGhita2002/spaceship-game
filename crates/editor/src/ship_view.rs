@@ -18,12 +18,14 @@ use render::{
     scene::{CAMERA_YAW, Camera, EYE_HEIGHT, Layer, Scene, Viewer},
     vision::{LightMaps, RAYS, Vision},
 };
-use sim::{DECK_HEIGHT, Entity, Frame, Layout, TICK_RATE, World};
+use sim::{DECK_HEIGHT, Entity, Frame, Layout, RoofShape, TICK_RATE, World};
 
 /// Smooth on egui, and without the conversion of sRGB, like the window of the game.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The angle of the game above the horizon.
 const ELEVATION: f32 = 50.0;
+/// Above everything that can be on a roof.
+const HIGHEST: f32 = 15.0;
 /// Radians for each point that the mouse moves.
 const TURNING: f32 = 0.006;
 
@@ -220,8 +222,6 @@ impl ShipView {
         let base = Frame::default();
         let place = world.entities.frames[ship].seen_from(&base);
 
-        // The renderer leaves out what is higher than the eye, where it would cover the ship. That must not be
-        // the roof.
         let up = if self.roof { DECK_HEIGHT + EYE_HEIGHT } else { EYE_HEIGHT };
         let focus = eye.focus.extend(floor_z + up);
         let aspect = size[0] as f32 / size[1] as f32;
@@ -243,7 +243,8 @@ impl ShipView {
         scene.ceiling_lights = lights;
         Some(Picture {
             camera,
-            eye: focus,
+            // What is higher than that is left out where it would cover the ship, which must not be the roof.
+            eye: if self.roof { focus.with_z(HIGHEST) } else { focus },
             facing: Vec2::Y,
             visibility: vec![1e4; RAYS],
             scene,
@@ -261,6 +262,7 @@ impl ShipView {
             frames: vec![Frame::default(), place],
             hull: layout.hull,
             hull_place: place,
+            hull_top: structure.roof.as_ref().map_or(DECK_HEIGHT, RoofShape::average),
             time: clock(world.tick, ticks.fract() as f32),
         })
     }

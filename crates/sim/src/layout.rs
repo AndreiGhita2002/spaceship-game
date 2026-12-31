@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AGENT_RADIUS, Condition, Finish, Gates, Ledge, Material, NavMesh, NavPolygon, Prop, PropKind,
-    Rect, Rng, RoomKind, Slat, Toughness, WallKind,
+    Rect, Rng, Roof, RoomKind, Slat, Toughness, WallKind,
     maze::{Maze, Run},
     shapes::{self, Shape},
 };
@@ -414,8 +414,8 @@ pub struct Layout {
     /// From the top down: deck 0 has its floor at z = 0.
     pub decks: Vec<Deck>,
     pub stairs: Vec<Stairs>,
-    /// If it is dug into something. Then the floors are only there, and there is one deck, with nothing but lights.
-    pub burrow: Option<Burrow>,
+    /// Of ships. Surfaces outside have none.
+    pub roof: Option<Roof>,
 }
 
 /// Vertical distance between two decks.
@@ -456,7 +456,7 @@ impl Layout {
         let min = outline.iter().copied().reduce(Vec2::min).unwrap_or_default();
         let max = outline.iter().copied().reduce(Vec2::max).unwrap_or_default();
         let hull = Rect { min, max };
-        let mut layout = Self { seed: 0, outline, hull, decks, stairs: Vec::new() };
+        let mut layout = Self { seed: 0, outline, hull, decks, stairs: Vec::new(), roof: None };
         let outline = &layout.outline;
         for segment in layout.decks.iter_mut().flat_map(|deck| &mut deck.segments) {
             let at_edge = |p: &Vec2| shapes::nearest(outline, *p).distance.abs() < 0.01;
@@ -488,6 +488,7 @@ impl Layout {
             rect,
             down: Vec2::NEG_Y,
         });
+        ship.roof = Some(Roof::default());
         ship
     }
 

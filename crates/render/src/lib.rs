@@ -10,5 +10,6 @@ mod mesh;
 mod noise;
 pub mod picture;
 pub mod renderer;
+mod roof;
 pub mod scene;
 pub mod vision;
