@@ -83,26 +83,26 @@ impl Scene {
         let (Some(burrow), Some(tunnels)) = (&structure.layout.burrow, &structure.tunnels) else {
             return;
         };
-        let mut add = |shape: Slat, bottom: f32, top: f32, color: Vec3| {
+        let mut add = |shape: Slat, bottom: f32, top: f32, color: Vec3, layer: Layer| {
             if shape.distance(viewer.eye.truncate()) < NEAR {
                 let size = (shape.half * 2.0).extend(top - bottom);
                 let (at, yaw) = (shape.middle.extend(bottom), shape.along.to_angle());
-                self.solid_cubes.push(instance(at, size, yaw, color, Layer::Platform));
+                self.solid_cubes.push(instance(at, size, yaw, color, layer));
             }
         };
         let color = vec3(0.34, 0.33, 0.32);
         for floor in &burrow.platforms {
-            add(*floor, -1.0, 0.0, color);
+            add(*floor, -1.0, 0.0, color, Layer::Platform);
         }
         for floor in &burrow.floors {
-            add(*floor, -0.5, 0.0, color);
-            add(floor.grow(BELOW_WALLS), -0.5, -0.03, color * 0.3);
+            add(*floor, -0.5, 0.0, color, Layer::Platform);
+            add(floor.grow(BELOW_WALLS), -0.5, -0.03, color * 0.3, Layer::Platform);
         }
         // Only those facing the camera, as the others would cover the streets.
         let height = BlockKind::Wall.shown_height();
         for wall in &tunnels.walls[..tunnels.inside] {
             if wall.along.perp().dot(viewer.camera.truncate() - wall.middle) > 0.0 {
-                add(*wall, 0.0, height, color * 0.8);
+                add(*wall, 0.0, height, color * 0.8, Layer::StreetWall);
             }
         }
     }

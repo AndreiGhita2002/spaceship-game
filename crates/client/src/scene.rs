@@ -52,6 +52,8 @@ pub enum Layer {
     Overlay = 14,
     /// Like `Outside`, for what streets are dug into. It is left out where the player sees a street behind it.
     Solid = 15,
+    /// Like `Platform`, but left out where the player only sees what is behind it.
+    StreetWall = 16,
 }
 
 /// What a surface is made of. The shader draws them: values match `materials.wgsl`.
