@@ -77,7 +77,7 @@ Without opening a window (any of these):
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, E, R, C, 1-5, SPACE, CTRL
+  W, A, S, D, E, R, C, 1-6, SPACE, CTRL
                           press a key. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
   rclick                  right click, which opens the display on a wall below the mouse
@@ -503,6 +503,7 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "3" => KeyCode::Digit3,
         "4" => KeyCode::Digit4,
         "5" => KeyCode::Digit5,
+        "6" => KeyCode::Digit6,
         _ => return Err(format!("unknown step or key '{name}'")),
     })
 }

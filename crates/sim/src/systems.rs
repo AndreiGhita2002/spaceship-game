@@ -9,7 +9,7 @@ use crate::{
     DT, Debris, FlightMode, INVENTORY_SLOTS, MachineKind, Mood, Place, RadarMode, StationKind,
     Usable, World, climb, guns,
     input::{Event, PlayerInput},
-    limbs, minds,
+    limbs, minds, rope,
     ship::Hull,
     stations,
     surroundings::Surroundings,
@@ -45,6 +45,7 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
         go(world, person, vel * DT);
     }
     events.extend(limbs::jumps(world));
+    rope::run(world);
     events.extend(guns::steady(world));
     events.extend(guns::bullets(world));
     limbs::steps(world);
@@ -114,7 +115,11 @@ fn players(
         if let Some(number) = input.blind {
             events.extend(world.blind(person, number));
         }
+        if input.tie {
+            world.tie(person);
+        }
         climb::last_chances(world, person, &input);
+        rope::dangle(world, person, &input);
         if !world.in_control(person) {
             continue;
         }

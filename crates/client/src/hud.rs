@@ -157,12 +157,12 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             Some((_, StationKind::Radar)) => {
                 "1: automatic\n2: manual, scans where you look\n3: off"
             }
-            None if world.is_climbing(me) => &outside_help,
+            None if world.wall_beside(me).is_some() => &outside_help,
             None => {
                 if CTRL_CROUCHES {
-                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
+                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench, 6: safety rope\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
                 } else {
-                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
+                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench, 6: safety rope\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
                 }
             }
         }));
@@ -204,7 +204,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             {
                 locker(ui, open);
             }
-            inventory(ui, crew);
+            inventory(ui, crew, world.rope_left(me));
         });
     }
 }
@@ -634,7 +634,8 @@ fn body(ui: &mut Ui, world: &World, me: Entity) {
     }
 }
 
-fn inventory(ui: &mut Ui, crew: &Crew) {
+/// `rope` is how much is left of it, for those who are tied in.
+fn inventory(ui: &mut Ui, crew: &Crew, rope: Option<f32>) {
     ui.vertical_centered(|ui| {
         let name = crew.held().map_or("Hands", item_name);
         ui.label(match crew.held().and_then(Item::gun) {
@@ -680,6 +681,7 @@ fn inventory(ui: &mut Ui, crew: &Crew) {
                     if selected { Color32::GOLD } else { Color32::GRAY },
                 );
             }
+            outside::gear(ui, rope);
         });
     });
 }

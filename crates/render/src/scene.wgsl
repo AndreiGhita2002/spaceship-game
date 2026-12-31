@@ -393,7 +393,7 @@ fn hides_player(p: vec3<f32>, pixel: vec2<f32>) -> bool {
     let along = dot(to_pixel, ahead);
     // What stands behind them can't cover them, like the wall that they climb on.
     let level = normalize(to_player.xy + vec2<f32>(1e-5, 0.0));
-    if along > length(to_player) - 0.5 || dot(to_pixel.xy - to_player.xy, level) > -0.2 {
+    if along > length(to_player) - 0.1 || dot(to_pixel.xy - to_player.xy, level) > -0.2 {
         return false;
     }
     return 1.0 - smoothstep(1.6, 2.6, length(to_pixel - ahead * along)) > dither(pixel);

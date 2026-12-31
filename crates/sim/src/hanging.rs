@@ -127,3 +127,58 @@ fn held_beside(pose: &Pose, plan: &BodyPlan, holding: &[usize], out: Vec2) -> Ve
     let side = side.try_normalize().unwrap_or(Vec2::from_angle(-FRAC_PI_2).rotate(-out));
     shoulder + (side * 0.22 + out * 0.12).extend(-0.28)
 }
+
+/// How much those who hang on a rope lean back, in radians.
+const LEANING: f32 = 0.35;
+
+impl World {
+    /// The pose of someone who hangs on their rope: hands on it, and legs down.
+    pub(crate) fn dangling(&self, person: Entity) -> Option<Pose> {
+        let entities = &self.entities;
+        let body = entities.bodies.get(person).filter(|body| body.is_lost())?;
+        let rope = entities.ropes.get(person).filter(|rope| rope.caught.is_some())?;
+        let hook = rope.hooks.last()?;
+        let (place, plan) = (entities.places[person], &entities.anatomies[person]);
+        let floor = entities.structures[place.on].nav.height(place.point());
+        let alive = self.alive(person);
+        // The dead hang as they like.
+        let lean = LEANING * if alive { 1.0 } else { 3.0 };
+        let yaw = Quat::from_rotation_z(body.facing);
+        let turn = yaw * Quat::from_rotation_y(plan.climbing.posture.pitch - lean);
+        let mut pose = Pose {
+            pivot: place.pos.extend(floor + body.height + plan.climbing.posture.height),
+            turn,
+            hips: turn,
+            ends: Vec::new(),
+            hold: Vec3::ZERO,
+            floor,
+        };
+        let holding = self.holding_arms(person);
+        let out = -Vec2::from_angle(body.facing);
+        pose.hold = held_beside(&pose, plan, &holding, out);
+        let mut above = 0.8;
+        pose.ends = (0..plan.parts.len())
+            .map(|i| {
+                let part = &plan.parts[i];
+                let joint = pose.joint(plan, part);
+                match part.role {
+                    Role::Rigid => pose.at(plan, part.tip),
+                    Role::Arm if holding.contains(&i) => pose.hold,
+                    Role::Arm if alive => {
+                        // One above the other.
+                        above -= 0.2;
+                        let up = (hook.at - joint).normalize_or(Vec3::Z);
+                        joint + up * part.length() * (above + 0.2)
+                    }
+                    Role::Arm => joint - Vec3::Z * part.length() * 0.95,
+                    Role::Leg => {
+                        let rest = pose.at(plan, part.tip) - joint;
+                        let down = -Vec3::Z * part.length() * 0.9;
+                        joint + rest.lerp(down, 0.6).clamp_length_max(part.length() * 0.97)
+                    }
+                }
+            })
+            .collect();
+        Some(pose)
+    }
+}

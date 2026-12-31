@@ -1,13 +1,36 @@
 //! What the HUD says to those on the outside of ships, or about to get there.
 
+use egui::{Align2, Color32, FontId, Sense, StrokeKind, Ui, vec2};
 use sim::{Entity, World};
 
-use crate::input::{CROUCH_NAME, HANDS_NAME, INTERACT_NAME};
+use crate::input::{CROUCH_NAME, HANDS_NAME, INTERACT_NAME, TIE_IN_NAME};
+
+/// Safety gear, like an item. `left` is how many metres of rope there are, for those who are tied in.
+pub fn gear(ui: &mut Ui, left: Option<f32>) {
+    let rope = Color32::from_rgb(240, 150, 60);
+    let color = if left.is_some() { rope } else { Color32::DARK_GRAY };
+    let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, Color32::from_black_alpha(200));
+    painter.rect_stroke(rect, 4.0, (2.0, color), StrokeKind::Inside);
+    // A coil.
+    for radius in [6.0, 9.0, 12.0] {
+        painter.circle_stroke(rect.center(), radius, (1.5, color));
+    }
+    let small = FontId::proportional(13.0);
+    let at = rect.min + vec2(6.0, 4.0);
+    painter.text(at, Align2::LEFT_TOP, TIE_IN_NAME, small.clone(), color);
+    if let Some(left) = left {
+        let color = if left < 3.0 { Color32::LIGHT_RED } else { Color32::LIGHT_GRAY };
+        let at = rect.max - vec2(6.0, 3.0);
+        painter.text(at, Align2::RIGHT_BOTTOM, format!("{left:.0} m"), small, color);
+    }
+}
 
 /// What the keys do while climbing.
 pub fn help() -> String {
     format!(
-        "WASD: climb\n{CROUCH_NAME}: hold on tight, but slower\nSpace: let go\n{INTERACT_NAME}: climb in\nDrag with the \
+        "WASD: climb\n{CROUCH_NAME}: hold on tight, but slower\nSpace: let go\n{INTERACT_NAME}: climb in\n{TIE_IN_NAME}: tie in, or untie\nDrag with the \
          middle button: turn the camera\nMiddle click: turn it back"
     )
 }
@@ -22,8 +45,19 @@ pub fn prompt(world: &World, me: Entity) -> Option<String> {
         if world.way_in(me).is_some() {
             return Some(format!("[{INTERACT_NAME}] Climb in"));
         }
-        let stuck = world.climbing_speed(me) == 0.0;
-        return stuck.then(|| format!("Hands full: [{HANDS_NAME}] to put it away and climb"));
+        if world.climbing_speed(me) == 0.0 {
+            return Some(format!("Hands full: [{HANDS_NAME}] to put it away and climb"));
+        }
+        return match world.rope_left(me) {
+            None => Some(format!("[{TIE_IN_NAME}] Tie in")),
+            Some(left) if left < 0.3 => {
+                Some(format!("End of the rope: [{TIE_IN_NAME}] twice to tie in again here"))
+            }
+            Some(_) => None,
+        };
+    }
+    if world.is_dangling(me) {
+        return Some("[W] Climb up the rope".into());
     }
     if body.is_lost() {
         return world.can_grab(me).then(|| format!("[{CROUCH_NAME}] Grab the hull!"));

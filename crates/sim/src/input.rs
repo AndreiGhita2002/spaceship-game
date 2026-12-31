@@ -25,6 +25,8 @@ pub struct PlayerInput {
     /// Also true only on the tick the key was pressed.
     pub jump: bool,
     pub crouch: bool,
+    /// Puts on safety gear, or takes it off. Only when pressed too.
+    pub tie: bool,
     /// Also only when pressed.
     pub reload: bool,
     /// Picks an item, or the mode of the station being used.

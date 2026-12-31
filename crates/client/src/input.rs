@@ -13,7 +13,10 @@ const CROUCH: &[KeyCode] = if CTRL_CROUCHES {
 } else {
     &[KeyCode::KeyC]
 };
+/// Ties in with the safety gear. The next one after those of the items, as it will be one later.
+pub const TIE_IN: KeyCode = KeyCode::Digit6;
 /// How they are called in the HUD.
+pub const TIE_IN_NAME: &str = "6";
 pub const CROUCH_NAME: &str = "C";
 pub const INTERACT_NAME: &str = "E";
 pub const HANDS_NAME: &str = "1";
@@ -43,6 +46,7 @@ pub struct Input {
     crouch: bool,
     slot: Option<usize>,
     reload: bool,
+    tie: bool,
     pub cursor: Vec2,
     /// Replaces the cursor when input is scripted. An angle relative to what the player
     /// stands on.
@@ -71,6 +75,7 @@ impl Input {
             KeyCode::KeyE => self.interact = true,
             KeyCode::Space => self.jump = true,
             KeyCode::KeyR => self.reload = true,
+            TIE_IN => self.tie = true,
             key if CROUCH.contains(&key) => self.crouch = true,
             _ => {
                 if let Some(slot) = digits.iter().position(|d| *d == key) {
@@ -160,6 +165,10 @@ impl Input {
 
     pub fn take_reload(&mut self) -> bool {
         std::mem::take(&mut self.reload)
+    }
+
+    pub fn take_tie(&mut self) -> bool {
+        std::mem::take(&mut self.tie)
     }
 
     pub fn take_scroll(&mut self) -> f32 {

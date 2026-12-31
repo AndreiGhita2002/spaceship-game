@@ -709,6 +709,7 @@ impl Simulation for World {
         PlayerInput {
             interact: false,
             jump: false,
+            tie: false,
             reload: false,
             respawn: false,
             slot: None,
@@ -728,6 +729,7 @@ impl Simulation for World {
             // Pressing it twice cancels out.
             interact: older.interact != newer.interact,
             jump: older.jump || newer.jump,
+            tie: older.tie != newer.tie,
             crouch: older.crouch || newer.crouch,
             reload: older.reload || newer.reload,
             respawn: older.respawn || newer.respawn,

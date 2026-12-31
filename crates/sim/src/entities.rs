@@ -7,9 +7,8 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Bullet, Burrow, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind,
-    NavMesh, NavPoint, Parts, Piece, Printer, Radar, Ship, Shooting, Slat, StationKind, Tunnels,
-    Turret, Walls,
+    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind, NavMesh,
+    NavPoint, Parts, Piece, Printer, Radar, Rope, Ship, Shooting, StationKind, Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
 };
@@ -19,6 +18,7 @@ components! {
     /// - ship: `Frame`, `Structure`, `Walls`, `Ship`, `Radar`
     /// - surface to walk on: `Frame`, `Structure`, `Walls`
     /// - person or creature: `Place`, `Anatomy`, `Parts`, `Body`, `Feet`, and `Crew` or `Npc`
+    /// - person who is tied in: also `Rope`
     /// - enemy: like a person, with all of `Crew`, `Npc` and `Mind`
     /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
     /// - station: `Place`, `Station`, and `Printer` or `Locker` for those
@@ -39,6 +39,7 @@ components! {
         feet: Feet,
         pieces: Piece,
         crews: Crew,
+        ropes: Rope,
         npcs: Npc,
         minds: Mind,
         stations: Station,
@@ -56,8 +57,8 @@ components! {
 
 // `Radar` and `Feet` have their own way.
 whole_components!(
-    Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Npc, Mind, Station,
-    Door, Machine, Turret, Printer, Locker, Column, Obstacle, Debris, Bullet,
+    Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Rope, Npc, Mind,
+    Station, Door, Machine, Turret, Printer, Locker, Column, Obstacle, Debris, Bullet,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.

@@ -13,6 +13,7 @@ mod hud;
 mod input;
 mod orbit;
 mod outside;
+mod ropes;
 mod ship_file;
 mod sounds;
 

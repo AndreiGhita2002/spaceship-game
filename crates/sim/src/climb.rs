@@ -24,7 +24,7 @@ const CHEST: f32 = 0.9;
 /// How far below the end of the wall the feet stay, so that the hands hold on to its edge, in metres.
 const BELOW_TOP: f32 = 1.35;
 /// How far below the hull the feet of someone who falls can be for them to still get hold of it.
-const LAST_CHANCE: f32 = 1.4;
+const LAST_CHANCE: f32 = 1.8;
 /// People climb past what sticks out no further than this, in metres.
 const OVERHANG: f32 = 0.3;
 /// Of the speed that is left without any limbs. Nobody is ever stuck.
@@ -74,7 +74,7 @@ fn top() -> f32 {
 }
 
 /// The deck beside the chest of someone.
-fn deck_at(layout: &Layout, z: f32) -> usize {
+pub(crate) fn deck_at(layout: &Layout, z: f32) -> usize {
     let below = (-(z + CHEST) / DECK_HEIGHT).ceil().max(0.0) as usize;
     below.min(layout.decks.len().saturating_sub(1))
 }
@@ -103,6 +103,17 @@ pub(crate) fn hold(plan: &Plan, deck: usize, pos: Vec2, out: Option<Vec2>) -> Ho
         out = normal;
     }
     Hold { pos: to, out }
+}
+
+/// Where someone inside of the hull, or too close to it, has to go to be outside of it.
+pub(crate) fn outside(plan: &Plan, deck: usize, pos: Vec2) -> Option<Hold> {
+    let faces = faces(plan, deck);
+    let near = faces.iter().map(|(shape, skin)| {
+        let near = shapes::nearest(shape, pos);
+        (near.distance - skin - HANGING, near.normal)
+    });
+    let (away, out) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
+    (away < 0.0).then(|| Hold { pos: pos - out * away, out })
 }
 
 impl World {
@@ -341,7 +352,10 @@ pub(crate) fn step(world: &mut World, person: Entity, input: &PlayerInput) {
         (z, deck) = (climb.z, from.deck);
         hold = self::hold(structure, deck, to, Some(climb.out));
     }
-    let pos = to + (hold.pos - to).clamp_length_max(PULLING * DT);
+    let mut pos = to + (hold.pos - to).clamp_length_max(PULLING * DT);
+    if !world.rope_reaches(person, from.pos.extend(climb.z), pos.extend(z)) {
+        (pos, z, deck) = (from.pos, climb.z, from.deck);
+    }
     let at_top = wanted.y > 0.0 && z >= highest - 1e-3;
 
     let before = world.entities.bodies[person].height;
@@ -368,6 +382,8 @@ const FAR_THROW: f32 = 0.4;
 const SIDEWAYS: f32 = 0.5;
 /// People are thrown off by more than this, in metres per second, and braced ones by more than that.
 const GRIP: [f32; 2] = [1.5, 4.2];
+/// How much of the push those get who hang on a rope.
+const SWUNG: f32 = 0.5;
 /// Seconds of being pulled that people slip down by if they manage to hold on.
 const SLIP: f32 = 0.04;
 
@@ -387,6 +403,13 @@ impl World {
                 Some((person, body.climb?, push, body.crouching))
             })
             .collect();
+        // Those who hang on ropes swing.
+        for (person, (body, place)) in (&mut self.entities.bodies, &self.entities.places).join() {
+            let rope = self.entities.ropes.get(person);
+            if place.on == ship && rope.is_some_and(|rope| rope.caught.is_some()) {
+                body.vel += towards * (THROW * severity).min(WORST_THROW) * SWUNG;
+            }
+        }
         for (person, climb, push, braced) in holding {
             let outwards = climb.out.dot(towards);
             let pull = push * outwards.max(SIDEWAYS * (1.0 - outwards.abs()));
@@ -437,7 +460,7 @@ pub(crate) fn last_chances(world: &mut World, person: Entity, input: &PlayerInpu
     }
     if !input.crouch {
         body.crouching = false;
-    } else if !body.crouching {
+    } else if !body.crouching && (!world.is_dangling(person) || world.has_recovered(person)) {
         let at = world.entities.places[person].pos.extend(world.feet_z(person));
         world.grab(person, at);
     }

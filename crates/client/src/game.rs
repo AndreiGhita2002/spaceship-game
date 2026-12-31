@@ -24,6 +24,7 @@ use crate::{
     input::Input,
     orbit::Orbit,
     picture::{Picture, clock, room_lights},
+    ropes,
     scene::{Camera, EYE_HEIGHT, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
     sounds::{Playing, Sound},
     vision::{self, LightMaps},
@@ -396,6 +397,7 @@ impl Game {
             jump: input.take_jump(),
             crouch: input.take_crouch(),
             reload: input.take_reload(),
+            tie: input.take_tie(),
             slot: input.take_slot(),
             noclip: settings.debug,
             biome: (settings.biome != biome).then_some(settings.biome),
@@ -571,10 +573,9 @@ impl Game {
         self.world().entities.places[self.me()]
     }
 
-    /// The way to the hull that the player holds on to, as an angle.
+    /// The way to the hull that the player holds on to or hangs beside, as an angle.
     fn wall_ahead(&self) -> Option<f32> {
-        let climb = self.world().entities.bodies[self.me()].climb?;
-        Some((-climb.out).to_angle())
+        Some((-self.world().wall_beside(self.me())?).to_angle())
     }
 
     /// Climbing for what the player presses. As the screen shows it, also when they look at the wall from behind.
@@ -616,7 +617,7 @@ impl Game {
         }
         // Those who let go of a wall fall from where they were.
         let body = &self.world().entities.bodies[me];
-        if body.climb.is_some() {
+        if self.world().wall_beside(me).is_some() {
             above = body.height.max(0.0);
         }
         self.fallen = (above, Some((me, floor)));
@@ -626,7 +627,8 @@ impl Game {
     fn lift(&self, view: &World) -> f32 {
         // Jumping doesn't move it. And at some point there is nothing more to see.
         let body = &view.entities.bodies[self.me()];
-        let highest = if body.climb.is_some() { f32::MAX } else { self.fallen.0 };
+        let beside = view.wall_beside(self.me()).is_some();
+        let highest = if beside { f32::MAX } else { self.fallen.0 };
         body.height.min(highest).max(-DARK * 1.2)
     }
 
@@ -819,6 +821,7 @@ impl Game {
             let above = pose.at(plan, plan.root().tip).z.max(pose.pivot.z) + 0.5;
             let yaw = self.orbit.yaw() - frames[frame].heading;
             let mut boxes = bodies::person(view, entity, &pose, look, &mut self.held);
+            boxes.extend(ropes::boxes(view, entity, view.harness(entity), layer));
             // The abyss is dark.
             let depth = -entities.bodies[entity].height / DARK;
             if depth >= 1.0 {
@@ -886,9 +889,8 @@ impl Game {
             shows(view, place, there, at).then_some((there, at + Vec3::Z * 0.7, 11.0, color))
         });
         // It is dark outside, so climbers have lamps.
-        let climbers = (&entities.bodies, &entities.places).join();
-        let lamps = climbers.filter_map(|(who, (body, there))| {
-            let out = body.climb?.out;
+        let lamps = entities.places.iter().filter_map(|(who, there)| {
+            let out = view.wall_beside(who)?;
             let there = Place { pos: there.pos + out * LAMP.x, ..*there };
             let at = there.pos.extend(view.feet_z(who) + LAMP.y);
             shows(view, place, there, at).then_some((there, at, -8.0, Vec3::new(0.8, 0.7, 0.52)))

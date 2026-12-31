@@ -191,8 +191,12 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `PlayerInput::climb` is along the wall and up, because the camera turns towards the wall (`Orbit`), down to `CLIMB_ANGLE`.
 - When a ship hits something, `World::shake_off` throws people off its hull, towards the side that was hit. How hard depends on the crash and how
   close it was. Crouching braces against slow ones, and those on the other side are only pressed against the hull.
+- Safety gear (`rope.rs`) is worn by whoever has a `Rope`, and is on a number key of its own until it is an item (`World::has_gear`). Everything
+  else is automatic: hooks are left behind every few metres and at corners, collected on the way back, and gone on any floor. Those who
+  fall hang on the last one (`Rope::caught`), and winch themselves up. A hook comes out when its segment is destroyed. All of it is in the
+  space of the ship, so flying doesn't swing anyone.
 - There is no roof to stand on yet: `World::climb_over` is where getting onto it belongs.
-- `hanging.rs` has the pose, from `BodyPlan::climbing`. Climbers have a lamp, as it is dark outside (`LAMP` in `game.rs`).
+- `hanging.rs` has the poses, also for hanging on a rope, from `BodyPlan::climbing`. Ropes are drawn by `ropes.rs`. Climbers have a lamp, as it is dark outside (`LAMP` in `game.rs`).
 
 ### Bodies
 - A `BodyPlan` (`body.rs`) describes a kind of body as data: a tree of parts with joints, bones, health and a
