@@ -27,6 +27,8 @@ pub struct Burrow {
     pub platforms: Vec<Slat>,
     /// Where there is nothing beside the floors, so no walls, and people fall.
     pub open: Vec<Slat>,
+    /// Edges of floors that have something solid beside them after all, with the floor to the left.
+    pub shut: Vec<[Vec2; 2]>,
     /// The outside of whatever it is dug into. Floors that reach it make holes in it.
     pub cliffs: Vec<[Vec2; 2]>,
 }
@@ -66,7 +68,7 @@ fn within(slat: &Slat, start: Vec2, dir: Vec2, length: f32) -> Option<[f32; 2]> 
 }
 
 /// The parts of a line that are in none of these.
-fn without<'a>(
+pub(crate) fn without<'a>(
     start: Vec2,
     dir: Vec2,
     length: f32,
@@ -110,6 +112,13 @@ impl Burrow {
                 let left = without(a + out * 0.01, dir, length, others.chain(&self.open));
                 walls.extend(left.into_iter().map(|ends| wall(ends, out)));
             }
+        }
+        for [a, b] in &self.shut {
+            let (dir, length) = (*b - *a).normalize_and_length();
+            let near = grid.near(Rect { min: a.min(*b), max: a.max(*b) }.grow(0.1));
+            let out = -dir.perp();
+            let left = without(*a + out * 0.01, dir, length, near.iter().map(|i| &floors[*i]));
+            walls.extend(left.into_iter().map(|ends| wall(ends, out)));
         }
         let inside = walls.len();
         for [a, b] in &self.cliffs {

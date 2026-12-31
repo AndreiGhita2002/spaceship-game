@@ -4,16 +4,21 @@ use std::collections::BTreeMap;
 
 use glam::Vec2;
 
-use super::Passages;
+use super::{Passages, rooms::overlap};
 use crate::{
-    AGENT_RADIUS, Biome, Burrow, Deck, Frame, Layout, SectorNode, Slat, Street,
+    AGENT_RADIUS, Biome, Burrow, Cell, Deck, Frame, Layout, Rect, SectorNode, Slat, Street,
+    burrow::{around, without},
+    grid::Grid,
     megastructure::LANDING_Z,
+    shapes,
 };
 
 /// Between ceiling lights, in metres.
 const LIGHTS_APART: f32 = 11.0;
 /// How far the space at openings and around platforms reaches, for falling.
 const OPEN: f32 = 1.5;
+/// Networks know the edge of the void this far around them. Further than ceiling lights reach.
+const TO_CLIFF: f32 = 10.0;
 
 /// Everything that people can walk to from each other. Numbers of what is in `Passages`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,13 +37,12 @@ fn find(parts: &mut [usize], mut i: usize) -> usize {
 }
 
 impl SectorNode {
-    /// What people can walk on outside of ships. So far that is only the network closest to the entrance.
+    /// What people can walk on outside of ships. The one closest to the entrance comes first.
     pub(crate) fn floors(self) -> Vec<(Frame, Layout)> {
         if self.biome != Biome::MaintenanceAccess {
             return Vec::new();
         }
-        let map = Passages::new(self);
-        map.networks().iter().take(1).map(|network| map.floor(network)).collect()
+        Passages::new(self).floors()
     }
 }
 
@@ -82,16 +86,51 @@ impl Passages {
         networks
     }
 
-    /// Where it is, and what it is like. Its origin is at the dock closest to the entrance.
-    pub(crate) fn floor(&self, network: &Network) -> (Frame, Layout) {
+    /// One for each network: where it is, and what it is like. Its origin is at its dock closest to the entrance.
+    pub(crate) fn floors(&self) -> Vec<(Frame, Layout)> {
+        let networks = self.networks();
+        let mut burrows: Vec<Burrow> =
+            networks.iter().map(|network| self.burrow(network)).collect();
+        self.share_cliffs(&mut burrows);
+        networks.iter().zip(burrows).map(|(network, burrow)| self.place(network, burrow)).collect()
+    }
+
+    /// Each part of the edge of the void belongs to the networks close to it, with holes for the streets and docks of
+    /// all of them. Otherwise they would close each other.
+    fn share_cliffs(&self, burrows: &mut [Burrow]) {
+        if burrows.is_empty() {
+            return;
+        }
+        let all = burrows.iter().enumerate();
+        let floors: Vec<(usize, Slat)> =
+            all.flat_map(|(i, burrow)| burrow.all_floors().map(move |floor| (i, *floor))).collect();
+        let grid = Grid::new(&Vec::from_iter(floors.iter().map(|(_, floor)| around(floor))));
+        for ([a, b], _) in self.cells.edges() {
+            let (dir, length) = (b - a).normalize_and_length();
+            let near = grid.near(Rect { min: a.min(b), max: a.max(b) }.grow(0.1));
+            for [a, b] in without(a, dir, length, near.iter().map(|i| &floors[*i].1)) {
+                let part = Slat::between(a, b, 0.0);
+                let near = grid.near(Rect { min: a.min(b), max: a.max(b) }.grow(TO_CLIFF));
+                let near = near.into_iter().map(|i| &floors[i]);
+                let near = near.filter(|(_, floor)| overlap(&part.grow(TO_CLIFF), floor));
+                let mut owners: Vec<usize> = near.map(|(i, _)| *i).collect();
+                owners.sort_unstable();
+                owners.dedup();
+                if owners.is_empty() {
+                    // It still has to be somewhere, as people see it from afar.
+                    owners.push(0);
+                }
+                owners.into_iter().for_each(|i| burrows[i].cliffs.push([a, b]));
+            }
+        }
+    }
+
+    /// Its floors in the space of the world, without the cliffs around them.
+    fn burrow(&self, network: &Network) -> Burrow {
         let docks: Vec<_> = network.docks.iter().map(|i| self.streets.docks[*i]).collect();
         let streets: Vec<Street> =
             network.streets.iter().map(|i| self.streets.streets[*i]).collect();
         let rooms: Vec<_> = network.rooms.iter().map(|i| &self.rooms[*i]).collect();
-        let near =
-            |a: &Vec2, b: &Vec2| a.distance(self.entrance).total_cmp(&b.distance(self.entrance));
-        let origin =
-            docks.iter().map(|dock| dock.opening).min_by(near).unwrap_or(streets[0].ends[0]);
 
         // Wide ones first, as those behind get cut into pieces.
         let mut widest = streets.clone();
@@ -99,8 +138,9 @@ impl Passages {
         let mut burrow = Burrow {
             floors: rooms.iter().map(|room| room.shape).collect(),
             platforms: docks.iter().map(|dock| dock.platform).collect(),
-            cliffs: self.cells.edges().into_iter().map(|(ends, _)| ends).collect(),
+            cliffs: Vec::new(),
             open: Vec::new(),
+            shut: Vec::new(),
         };
         burrow.floors.extend(widest.iter().map(Street::floor));
         burrow.floors.extend(rooms.iter().map(|room| {
@@ -129,13 +169,61 @@ impl Passages {
                 burrow.open.push(Slat::between(to, end, street.width + OPEN * 2.0));
             }
         }
-        let mut lights: Vec<Vec2> = rooms.iter().map(|room| room.shape.middle).collect();
-        let along = streets.iter().flat_map(|street| {
+        burrow.shut = self.solid_edges(&burrow);
+        burrow
+    }
+
+    /// The space around openings is wider than they are, so some of it is solid.
+    fn solid_edges(&self, burrow: &Burrow) -> Vec<[Vec2; 2]> {
+        const STEP: f32 = 0.05;
+        let mut found = Vec::new();
+        for floor in burrow.all_floors() {
+            let reach = |open: &Slat| overlap(&open.grow(0.1), floor);
+            let near: Vec<&Slat> = burrow.open.iter().filter(|open| reach(open)).collect();
+            if near.is_empty() {
+                continue;
+            }
+            for (a, b) in shapes::edges(&floor.corners()) {
+                let (dir, length) = (b - a).normalize_and_length();
+                let count = (length / STEP).ceil() as usize;
+                let at = |i: usize| a + dir * (length * i as f32 / count as f32);
+                let is_shut = |i: usize| {
+                    let pos = at(i) - dir.perp() * 0.02;
+                    self.cells.at(pos) == Cell::Solid && near.iter().any(|open| open.contains(pos))
+                };
+                let mut start = None;
+                for i in 0..=count {
+                    if is_shut(i) {
+                        start = start.or(Some(i));
+                    }
+                    if let Some(from) = start.filter(|_| i == count || !is_shut(i)) {
+                        // A step further on both sides, so that no gap is left.
+                        found.push([at(from.saturating_sub(1)), at(i)]);
+                        start = None;
+                    }
+                }
+            }
+        }
+        found.retain(|[a, b]| a != b);
+        found
+    }
+
+    /// Moves it to its place in the world, and adds lights.
+    fn place(&self, network: &Network, mut burrow: Burrow) -> (Frame, Layout) {
+        let docks = || network.docks.iter().map(|i| self.streets.docks[*i]);
+        let streets = || network.streets.iter().map(|i| self.streets.streets[*i]);
+        let away = |pos: &Vec2| pos.distance(self.entrance);
+        let nearest = docks().map(|dock| dock.opening).min_by(|a, b| away(a).total_cmp(&away(b)));
+        let origin = nearest.or(streets().next().map(|street| street.ends[0])).unwrap_or_default();
+
+        let rooms = network.rooms.iter().map(|i| self.rooms[*i].shape.middle);
+        let mut lights: Vec<Vec2> = rooms.collect();
+        let along = streets().flat_map(|street| {
             let count = (street.length() / 2.0).ceil() as usize;
             (0..count)
                 .map(move |i| street.ends[0].lerp(street.ends[1], (i as f32 + 0.5) / count as f32))
         });
-        for pos in docks.iter().map(|dock| dock.platform.middle).chain(along) {
+        for pos in docks().map(|dock| dock.platform.middle).chain(along) {
             if lights.iter().all(|other| other.distance(pos) > LIGHTS_APART) {
                 lights.push(pos);
             }
@@ -143,7 +231,7 @@ impl Passages {
 
         let slats = [&mut burrow.floors, &mut burrow.platforms, &mut burrow.open];
         slats.into_iter().flatten().for_each(|slat| slat.middle -= origin);
-        burrow.cliffs.iter_mut().flatten().for_each(|end| *end -= origin);
+        burrow.cliffs.iter_mut().chain(&mut burrow.shut).flatten().for_each(|end| *end -= origin);
         lights.iter_mut().for_each(|light| *light -= origin);
         let layout = Layout::dug(burrow, Deck { lights, ..Deck::default() });
         (Frame::at(origin.extend(LANDING_Z)), layout)
@@ -175,8 +263,7 @@ mod tests {
             assert_eq!(count(|n| n.streets.len()), map.streets.streets.len(), "{seed}");
             assert_eq!(count(|n| n.rooms.len()), map.rooms.len(), "{seed}");
             assert_eq!(count(|n| n.docks.len()), map.streets.docks.len(), "{seed}");
-            for network in &networks {
-                let (frame, layout) = map.floor(network);
+            for (network, (frame, layout)) in networks.iter().zip(map.floors()) {
                 let nav = Structure::new(layout).nav.clone();
                 let mut reached = vec![false; nav.polygons.len()];
                 let start = nav.floor_at(glam::Vec3::ZERO, 0.1, Gates::CLOSED).expect("a dock");
@@ -206,7 +293,7 @@ mod tests {
     fn rooms_have_walls_all_around_except_at_doors() {
         for (seed, map) in all().take(10) {
             let networks = map.networks();
-            let (frame, layout) = map.floor(&networks[0]);
+            let (frame, layout) = map.floors().swap_remove(0);
             let structure = Structure::new(layout);
             let tunnels = structure.tunnels.as_ref().unwrap();
             for room in networks[0].rooms.iter().map(|i| &map.rooms[*i]) {

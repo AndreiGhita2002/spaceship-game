@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Body, Bullet, Burrow, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind,
-    NavMesh, NavPoint, Parts, Piece, Printer, Radar, Ship, Shooting, StationKind, Tunnels, Turret,
-    Walls,
+    NavMesh, NavPoint, Parts, Piece, Printer, Radar, Ship, Shooting, Slat, StationKind, Tunnels,
+    Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
 };
@@ -112,6 +112,16 @@ impl From<Structure> for Layout {
 }
 
 impl Structure {
+    /// From the closest part of it, seen from above. In its own space.
+    pub fn distance(&self, pos: Vec2) -> f32 {
+        match &self.layout.burrow {
+            Some(burrow) => {
+                burrow.all_floors().map(|floor| floor.distance(pos)).fold(f32::INFINITY, f32::min)
+            }
+            None => Slat::from(self.layout.hull).distance(pos),
+        }
+    }
+
     pub fn new(layout: Layout) -> Self {
         let floors = (0..layout.decks.len()).map(|deck| layout.floor(deck)).collect();
         let (nav, shell) = (layout.nav_mesh(), layout.shell());
