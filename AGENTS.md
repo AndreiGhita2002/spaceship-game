@@ -185,6 +185,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - In debug mode, the settings have a button that adds a ship from a file (`ship_file.rs`), as `ship:FILE` does in scripts. It goes through
   `PlayerInput::new_ship`, and `World::place_for` finds a free place close to the player.
 - The game and the editor share `sim` and `render`, and must not depend on each other. Check with `cargo tree`.
+  "Floorplan editor" in the settings opens it (`open_editor.rs`): the program `editor` in the folder of the game, or `editor/` of the site in a new tab.
 - Files (`floorplan_file.rs`, feature `files`) have a version. **After changing what is saved, raise `VERSION` and add an upgrade.**
 - Decorations (`decor.rs` in `render`) are pipes, vents and so on. The sim doesn't know them: every client makes the same ones from
   `Layout::seed`, and shows as many as the `Detail` setting says (`--detail high`). Less detail is always a part of more. They must stay thin and never

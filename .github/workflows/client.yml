@@ -67,16 +67,20 @@ jobs:
           rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
           rustup default stable
           cargo build --release --locked -p client --target ${{ matrix.target }}
+          # Apart, so that the editor can't change how the game is built.
+          cargo build --release --locked -p editor --target ${{ matrix.target }}
       - name: Pack for Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           Copy-Item target/${{ matrix.target }}/release/spaceship.exe .
-          Compress-Archive spaceship.exe, LICENSE.md spaceship-${{ matrix.name }}.zip
+          Copy-Item target/${{ matrix.target }}/release/editor.exe .
+          Compress-Archive spaceship.exe, editor.exe, LICENSE.md spaceship-${{ matrix.name }}.zip
       - name: Pack for Mac
         if: runner.os == 'macOS'
         run: |
-          deploy/mac-app.sh target/${{ matrix.target }}/release/spaceship out/Spaceship.app
+          programs=target/${{ matrix.target }}/release
+          deploy/mac-app.sh "$programs/spaceship" "$programs/editor" out/Spaceship.app
           cp LICENSE.md out/
           ditto -c -k --norsrc out spaceship-${{ matrix.name }}.zip
       - uses: actions/upload-artifact@v7

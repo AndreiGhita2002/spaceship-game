@@ -17,6 +17,7 @@ use crate::{
     held::Model,
     keybinds::{Action, Keybinds},
     look::{Choice, Look, Style},
+    open_editor,
     orbit::CLIMB_ANGLE,
     outside,
     picture::Unseen,
@@ -62,6 +63,8 @@ pub struct Settings {
     /// The same, but adds this ship.
     pub new_ship: Option<Box<Layout>>,
     pub ship_loader: ShipLoader,
+    /// Why the editor didn't open, if it didn't.
+    pub editor_message: String,
     /// Get a new body in the next tick.
     pub respawn: bool,
     /// The display on a wall that is shown over the game.
@@ -95,6 +98,7 @@ impl Default for Settings {
             blind: None,
             new_ship: None,
             ship_loader: ShipLoader::default(),
+            editor_message: String::new(),
             respawn: false,
             panel: None,
             volume: 60.0,
@@ -317,8 +321,16 @@ fn settings_window(
                 },
             );
             ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
-            if ui.button("Respawn").on_hover_text("Start again with a new body").clicked() {
-                settings.respawn = true;
+            ui.horizontal(|ui| {
+                if ui.button("Respawn").on_hover_text("Start again with a new body").clicked() {
+                    settings.respawn = true;
+                }
+                if ui.button("Floorplan editor").clicked() {
+                    settings.editor_message = open_editor::open().err().unwrap_or_default();
+                }
+            });
+            if !settings.editor_message.is_empty() {
+                ui.label(&settings.editor_message);
             }
             if game.is_alone() && ui.button("Restart").clicked() {
                 settings.restart = true;
@@ -853,5 +865,26 @@ mod tests {
         assert_eq!(settings.look.shown().grain, 0.0);
         click(&mut settings, grain);
         assert_eq!(settings.look, Look::new(Style::Nostromo));
+    }
+
+    #[test]
+    fn a_missing_editor_is_explained_below_its_button() {
+        let (game, mut settings) = (Game::new(), Settings::default());
+        let ctx = egui::Context::default();
+        // Windows take a frame to find their size.
+        frame(&ctx, &game, &mut settings, Vec::new());
+        let texts = frame(&ctx, &game, &mut settings, Vec::new());
+        let button = texts.iter().find(|(text, _)| text == "Floorplan editor").expect("a button");
+        let pos = button.1.center();
+        frame(&ctx, &game, &mut settings, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let (button, modifiers) = (egui::PointerButton::Primary, Default::default());
+            let event = egui::Event::PointerButton { pos, button, pressed, modifiers };
+            frame(&ctx, &game, &mut settings, vec![event]);
+        }
+        // Tests are in another folder than the editor.
+        assert!(settings.editor_message.contains("cargo build -p editor"));
+        let texts = frame(&ctx, &game, &mut settings, Vec::new());
+        assert!(texts.iter().any(|(text, _)| *text == settings.editor_message));
     }
 }
