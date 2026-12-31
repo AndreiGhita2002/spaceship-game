@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, f32::consts::TAU, time::Instant};
 
-use glam::{Vec2, vec2};
+use glam::{Vec2, vec2, vec3};
 use sim::*;
 
 const P1: PlayerId = PlayerId(1);
@@ -194,4 +194,109 @@ fn speed() {
     let sum: f32 =
         rays.map(|dir| level.raycast(place.pos, dir, 1e3, BlockKind::blocks_sight)).sum();
     println!("sight: {:.3} ms ({sum:.0})", start.elapsed().as_secs_f32() * 1e3);
+}
+
+/// For tests of what only the streets block.
+fn without_ship(seed: u64) -> World {
+    let (mut world, _, _) = at_dock(seed);
+    let ship = world.entities.ships.entities().next().unwrap();
+    world.entities.frames[ship].pos = vec3(5000.0, 5000.0, 0.0);
+    world
+}
+
+/// All directions, a bit apart.
+fn ways(count: usize) -> impl Iterator<Item = Vec2> {
+    (0..count).map(move |i| Vec2::from_angle((i as f32 + 0.5) / count as f32 * TAU))
+}
+
+#[test]
+fn networks_do_not_close_each_others_docks_and_streets() {
+    for seed in 1..=12 {
+        let world = without_ship(seed);
+        let surfaces: Vec<Entity> = world.surfaces().collect();
+        assert!(surfaces.len() > 1, "{seed}");
+        for on in surfaces {
+            let frame = world.entities.frames[on];
+            for dock in &burrow(&world, on).platforms {
+                let place = Place { on, deck: 0, pos: dock.middle };
+                let (all, own) = (world.level(place, &frame), world.deck_level(on, 0));
+                let mut into_streets = 0;
+                for dir in ways(720) {
+                    let sight = |level: &Level| {
+                        level.raycast(dock.middle, dir, 100.0, BlockKind::blocks_sight)
+                    };
+                    let (far, alone) = (sight(&all), sight(&own));
+                    let at = |distance: f32| dock.middle + dir * distance;
+                    let inside = |pos: Vec2| {
+                        burrow(&world, on).floors.iter().any(|floor| floor.contains(pos))
+                    };
+                    if inside(at(alone - 0.1)) {
+                        assert!((far - alone).abs() < 0.01, "{seed}: closed at {}", at(far));
+                        into_streets += 1;
+                    }
+                }
+                assert!(into_streets > 0, "{seed}: nobody sees into the street of a dock");
+            }
+        }
+    }
+}
+
+#[test]
+fn nobody_sees_into_solid_matter_from_the_void() {
+    for seed in 1..=12 {
+        let world = without_ship(seed);
+        let map = Passages::new(world.sector());
+        let level = world.level_at(-2.6, &Frame::default());
+        let surfaces: Vec<Entity> = world.surfaces().collect();
+        let on_floor = |pos: Vec2| {
+            surfaces.iter().any(|on| {
+                let pos = world.entities.frames[*on].to_local(pos.extend(0.0)).truncate();
+                burrow(&world, *on).all_floors().any(|floor| floor.grow(0.1).contains(pos))
+            })
+        };
+        let turning = map.streets.docks.iter().map(|dock| dock.ship);
+        for from in turning.chain([map.entrance]) {
+            for dir in ways(180) {
+                let far = level.raycast(from, dir, 300.0, BlockKind::blocks_sight);
+                for step in 0..(far / 1.5) as usize {
+                    let pos = from + dir * step as f32 * 1.5;
+                    // Beyond the edge of the map there is nothing.
+                    if !map.bounds.grow(-1.0).contains(pos) {
+                        break;
+                    }
+                    let solid = map.cells.at(pos) == Cell::Solid;
+                    assert!(!solid || on_floor(pos), "{seed}: from {from} into {pos}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn people_can_walk_in_every_network() {
+    for seed in 1..=3 {
+        let (mut world, me, _) = at_dock(seed);
+        for on in world.surfaces().collect::<Vec<_>>() {
+            let nav = world.entities.structures[on].nav.clone();
+            // From the platform towards the middle of a street.
+            let dock = burrow(&world, on).platforms[0];
+            let point = |pos: Vec2| nav.nearest(NavPoint { deck: 0, pos });
+            let floors = burrow(&world, on).floors.iter().map(|floor| floor.middle);
+            let far = floors.max_by(|a, b| a.length().total_cmp(&b.length())).unwrap();
+            let way = nav.path(point(dock.middle), point(far), Gates::CLOSED).expect("connected");
+            world.entities.places[me] = Place { on, deck: 0, pos: dock.middle };
+            let mut next = way.iter().peekable();
+            for _ in 0..600 {
+                let pos = world.entities.places[me].pos;
+                next.next_if(|to| to.pos.distance(pos) < 0.15);
+                let Some(to) = next.peek() else { break };
+                let to = to.pos - pos;
+                let movement = to.normalize_or_zero() * (to.length() * 2.0).min(1.0);
+                run(&mut world, 1, PlayerInput { movement, ..Default::default() });
+                assert_eq!(world.entities.places[me].on, on, "{seed}");
+            }
+            let walked = world.entities.places[me].pos.distance(dock.middle);
+            assert!(walked > 5.0 || next.peek().is_none(), "{seed}: only {walked} m");
+        }
+    }
 }
