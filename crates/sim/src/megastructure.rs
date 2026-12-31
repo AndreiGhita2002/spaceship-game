@@ -63,7 +63,7 @@ impl Biome {
 }
 
 /// Just under the ship's lower deck, so that its ramp rests on it.
-const LANDING_Z: f32 = -2.6;
+pub const LANDING_Z: f32 = -2.6;
 
 /// To starboard of where the ship starts.
 const WALL_X: f32 = 26.0;

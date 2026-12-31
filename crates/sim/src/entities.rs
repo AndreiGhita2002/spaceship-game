@@ -7,8 +7,9 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind, NavMesh,
-    NavPoint, Parts, Piece, Printer, Radar, Ship, Shooting, StationKind, Turret, Walls,
+    Anatomy, Body, Bullet, Burrow, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind,
+    NavMesh, NavPoint, Parts, Piece, Printer, Radar, Ship, Shooting, StationKind, Tunnels, Turret,
+    Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
 };
@@ -94,6 +95,8 @@ pub struct Plan {
     pub floors: Vec<Vec<Shape>>,
     /// What others bump into, in convex pieces.
     pub(crate) shell: Vec<Shape>,
+    /// Walls of floors that are dug into something.
+    pub tunnels: Option<Tunnels>,
 }
 
 impl From<Layout> for Structure {
@@ -112,7 +115,8 @@ impl Structure {
     pub fn new(layout: Layout) -> Self {
         let floors = (0..layout.decks.len()).map(|deck| layout.floor(deck)).collect();
         let (nav, shell) = (layout.nav_mesh(), layout.shell());
-        Self(Arc::new(Plan { layout, nav, floors, shell }))
+        let tunnels = layout.burrow.as_ref().map(Burrow::tunnels);
+        Self(Arc::new(Plan { layout, nav, floors, shell, tunnels }))
     }
 }
 
