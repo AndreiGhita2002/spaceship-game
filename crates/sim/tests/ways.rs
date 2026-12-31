@@ -105,6 +105,16 @@ fn all_ways() -> Vec<(&'static str, World, [Place; 2])> {
         ("over the rounded side", [at(ship, ROOF, -6.0, 0.0), at(ship, ROOF, 6.0, 0.0)]),
     ];
     all.extend(ends.map(|(name, ends)| (name, world.clone(), ends)));
+    // Everything turned, so that nothing is along the axes of the world.
+    let mut turned = world.clone();
+    turned.entities.columns = Store::default();
+    turned.entities.obstacles = Store::default();
+    let by = Frame { heading: 0.8, ..Frame::default() };
+    for on in [ship, platform] {
+        let frame = &mut turned.entities.frames[on];
+        (frame.pos, frame.heading) = (by.to_world(frame.pos), frame.heading + by.heading);
+    }
+    all.push(("turned", turned, [outside, at(ship, ROOF, 0.0, 4.0)]));
     // Inside, from the middle of every deck to the next, over every stairs or ladder there is.
     let layout = world.entities.structures[ship].layout.clone();
     for stairs in &layout.stairs {
@@ -160,7 +170,7 @@ fn several_turn_around_anywhere_without_getting_stuck() {
     }
 }
 
-/// How often someone turns around by more than a right angle while walking to a place.
+/// Nobody walks back by more than a right angle, or changes to the same deck twice.
 #[test]
 fn nobody_shakes_on_the_way() {
     for (name, mut world, ends) in all_ways() {

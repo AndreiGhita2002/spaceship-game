@@ -931,9 +931,11 @@ impl Game {
             let seen = watcher.point(on, at).is_seen();
             seen.then_some((there, at + Vec3::Z * 0.7, 11.0, color))
         });
-        // It is dark outside, so climbers have lamps.
-        let people = (&entities.bodies, &entities.places).join();
-        let lamps = people.filter_map(|(who, (_, there))| {
+        // It is dark outside, so climbers have lamps. There is only light for some of them, but always for the player.
+        let me = self.me();
+        let others = entities.bodies.entities().filter(|who| *who != me);
+        let lamps = std::iter::once(me).chain(others).filter_map(|who| {
+            let there = entities.places.get(who)?;
             let out = view.wall_beside(who).or(view.is_outside_ship(who).then_some(Vec2::ZERO))?;
             let there = Place { pos: there.pos + out * LAMP.x, ..*there };
             let at = there.pos.extend(view.feet_z(who) + LAMP.y);
