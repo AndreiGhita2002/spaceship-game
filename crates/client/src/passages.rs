@@ -24,7 +24,7 @@ const STREETS: f32 = LANDING_Z;
 /// Where everything solid is cut off, just above the walls of streets.
 pub const TOP: f32 = STREETS + 1.32;
 /// Streets further away than this aren't drawn.
-const NEAR: f32 = 70.0;
+pub const NEAR: f32 = 70.0;
 
 /// The same colours as in `examples/mapgen.rs`.
 const MAIN_STREET: Vec3 = vec3(0.92, 0.92, 0.94);
@@ -107,8 +107,9 @@ impl Scene {
         }
     }
 
-    pub fn add_void_edges(&mut self, look: &PassageLook, base: &Frame) {
-        let near = |shape: &&Slat| shape.distance(base.pos.truncate()) < VIEW_DISTANCE;
+    pub fn add_void_edges(&mut self, look: &PassageLook, base: &Frame, eye: Vec3) {
+        let eye = base.to_world(eye).truncate();
+        let near = |shape: &&Slat| shape.distance(eye) < VIEW_DISTANCE;
         for strip in look.strips.iter().filter(near) {
             let z = TOP - STRIP_DEPTH;
             self.add_flat(base, strip, z, STRIP_HEIGHT, LAMP_COLOR, Layer::OutsideGlow);
@@ -122,7 +123,8 @@ impl Scene {
     }
 
     /// Where things will be, on top of what is solid now. For debugging.
-    pub fn add_passage_plan(&mut self, look: &PassageLook, base: &Frame, on_foot: bool) {
+    pub fn add_passage_plan(&mut self, look: &PassageLook, base: &Frame, eye: Vec3, on_foot: bool) {
+        let eye = base.to_world(eye).truncate();
         let map = &look.map;
         // Thin lines and small squares for those who are in the streets, to see what is below them.
         let slim = |shape: Slat, half: Vec2| match on_foot {
@@ -131,7 +133,7 @@ impl Scene {
         };
         let street_shape = |street: &Street| slim(street.floor(), Vec2::new(f32::MAX, 0.1));
         let mut add = |shape: &Slat, z: f32, color: Vec3| {
-            if shape.distance(base.pos.truncate()) < VIEW_DISTANCE {
+            if shape.distance(eye) < VIEW_DISTANCE {
                 self.add_flat(base, shape, z, 0.05, color, Layer::Overlay);
             }
         };
