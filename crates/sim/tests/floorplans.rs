@@ -1,7 +1,7 @@
 use glam::{Vec2, vec2};
 use sim::{
-    BlockKind, Floorplan, MachineKind, NavPoint, OpeningKind, RoomKind, Simulation, StationKind,
-    World,
+    BlockKind, Floorplan, MachineKind, NavPoint, OpeningKind, RoofEdge, RoomKind, Simulation,
+    StationKind, World,
 };
 
 /// In several threads, as building takes a while.
@@ -121,6 +121,7 @@ fn mistakes_in_floorplans_are_found() {
     assert!(broken(|p| p.decks[0].rooms[0].outline[0].bend = 0.0).contains("follow the hull"));
     assert!(broken(|p| p.needs.extend([RoomKind::Bridge; 2])).contains("enough rooms"));
     assert!(broken(|p| p.decks[0].openings[0].at = vec2(0.0, 7.0)).contains("isn't at a wall"));
+    assert!(broken(|p| p.roof.edge = RoofEdge::Slope { height: 9.0, width: 1.0 }).contains("roof"));
     let no_doors = broken(|p| p.decks[0].openings.retain(|o| o.kind != OpeningKind::Door));
     assert!(no_doors.contains("room") && no_doors.contains("reached"), "{no_doors}");
 }
@@ -140,6 +141,15 @@ fn people_can_walk_through_the_whole_ship() {
 }
 
 #[test]
+fn roofs_do_not_show_what_the_rooms_are() {
+    let mut plan = Floorplan::demo();
+    plan.roof.edge = RoofEdge::Slope { height: 1.0, width: 1.0 };
+    let ships = [1, 2].map(|seed| plan.build(seed).unwrap());
+    assert_eq!(ships[0].roof, Some(plan.roof));
+    assert_eq!(ships[0].roof, ships[1].roof);
+}
+
+#[test]
 fn floorplans_survive_being_saved() {
     let plan = Floorplan::demo();
     let text = plan.to_file();
@@ -148,7 +158,8 @@ fn floorplans_survive_being_saved() {
         assert!(text.contains(from));
         Floorplan::from_file(&text.replacen(from, to, 1)).unwrap_err()
     };
-    assert!(error("\"version\": 2", "\"version\": 999").contains("newer version"));
+    let version = format!("\"version\": {}", Floorplan::FILE_VERSION);
+    assert!(error(&version, "\"version\": 999").contains("newer version"));
     assert!(error("\"version\"", "\"other\"").contains("which version"));
     // Rather than ignoring something that it doesn't know.
     assert!(error("\"hull\"", "\"hulll\"").contains("hulll"));
@@ -249,6 +260,9 @@ fn files_of_older_versions_can_still_be_read() {
     }
     assert_eq!(plan.stairs, now.stairs[..1]);
     plan.stairs.clone_from(&now.stairs);
+    assert_eq!(plan, now);
+    // Everything but the roof, which every ship got.
+    let plan = Floorplan::from_file(include_str!("files/floorplan-2.json")).unwrap();
     assert_eq!(plan, now);
 }
 

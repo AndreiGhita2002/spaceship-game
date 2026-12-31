@@ -170,6 +170,13 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
         }
     }
 
+    if hull.len() > 2 && geometry::is_convex(&plan.outline) {
+        for (place, mut text) in plan.roof_problems() {
+            text[..1].make_ascii_uppercase();
+            add(text, crate::roof::selection(place));
+        }
+    }
+
     for kind in unmet_needs(plan) {
         add(
             format!("There are not enough rooms for everything needed: {kind:?} is left over"),

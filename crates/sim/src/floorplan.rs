@@ -5,7 +5,7 @@
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{MachineKind, Rect, Slat, Stairs, StairsKind};
+use crate::{MachineKind, Rect, Roof, Slat, Stairs, StairsKind};
 
 /// What a room is for. That decides what is put into it, and how it is decorated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -225,6 +225,7 @@ pub struct Floorplan {
     /// From the top down.
     pub decks: Vec<DeckPlan>,
     pub stairs: Vec<Stairs>,
+    pub roof: Roof,
     /// Every ship has at least these. A kind can be in it more than once.
     pub needs: Vec<RoomKind>,
 }
@@ -502,6 +503,7 @@ impl Floorplan {
                 // A shortcut from the bridge into the hold.
                 Stairs::ladder(0, vec2(-4.9, 5.6), Vec2::Y),
             ],
+            roof: Roof::default(),
             needs: vec![Bridge, Engineering, LifeSupport, Medbay, Quarters, Gunnery, Gunnery],
         }
     }

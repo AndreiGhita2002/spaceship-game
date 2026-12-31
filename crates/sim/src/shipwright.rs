@@ -5,8 +5,8 @@ use glam::Vec2;
 
 use crate::{
     Choice, Corner, Deck, DeckPlan, Finish, Floorplan, Gates, Hatch, Layout, MachineKind,
-    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, Roof, Room, RoomKind, Segment, Slat,
-    WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
+    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, RoofPlace, Room, RoomKind, Segment,
+    Slat, WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
     furnish::furnish,
     layout::{Gap, SEGMENT},
     shapes,
@@ -114,6 +114,11 @@ impl Floorplan {
         self.check().err()
     }
 
+    /// All that is wrong with its roof, as long as the hull works.
+    pub fn roof_problems(&self) -> Vec<(RoofPlace, String)> {
+        self.roof.problems(&points(&trace(&self.outline)))
+    }
+
     fn check(&self) -> Result<(), String> {
         let hull = points(&trace(&self.outline));
         if hull.len() < 3 || self.decks.is_empty() {
@@ -187,7 +192,7 @@ impl Floorplan {
                 return Err("there are stairs outside of the hull".into());
             }
         }
-        Ok(())
+        self.roof_problems().into_iter().next().map_or(Ok(()), |(_, problem)| Err(problem))
     }
 
     /// Makes a ship. The same seed always makes the same one, and others have different rooms.
@@ -220,7 +225,7 @@ impl Floorplan {
         let hull = points(&trace(&self.outline));
         let mut layout = Layout { seed, ..Layout::new(hull, decks) };
         layout.stairs = self.stairs.clone();
-        layout.roof = Some(Roof::default());
+        layout.roof = Some(self.roof.clone());
         if layout.segments().count() + 32 > Gates::MAX {
             return Err("there are too many walls".into());
         }

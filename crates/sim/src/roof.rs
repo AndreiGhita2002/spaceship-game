@@ -46,6 +46,17 @@ impl RoofEdge {
         }
     }
 
+    fn problem(&self, highest: f32) -> Option<String> {
+        let Vec2 { x: height, y: width } = self.size();
+        if !(0.0..=highest + 1e-3).contains(&height) {
+            return Some(format!("has to be 0 to {highest} m high"));
+        }
+        let flat = *self == Self::Flat;
+        let widths = 0.05..=Roof::WIDEST;
+        (!flat && !widths.contains(&width))
+            .then(|| format!("has to be 0.05 to {} m wide", Roof::WIDEST))
+    }
+
     /// How far from the rim and how high above it the flat strips start and end.
     fn steps(&self) -> Vec<Vec2> {
         let Vec2 { x: height, y: width } = self.size();
@@ -210,6 +221,123 @@ impl Roof {
             faces = left;
         }
         RoofShape { faces }
+    }
+}
+
+/// The part of a roof that something is wrong with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoofPlace {
+    /// The roof itself, without anything on it.
+    Hull,
+    Part(usize),
+    Item(usize),
+}
+
+impl Roof {
+    /// How high it can be, in metres.
+    pub const HIGHEST: f32 = 4.0;
+    /// And together with what is on it.
+    pub const HIGHEST_ITEM: f32 = 8.0;
+    /// The widest edge, and the largest items.
+    pub const WIDEST: f32 = 20.0;
+    pub const LOWEST_PART: f32 = 0.1;
+    pub const MOST_PARTS: usize = 32;
+    pub const MOST_ITEMS: usize = 64;
+
+    /// Everything that is wrong with it on a hull, and where.
+    pub fn problems(&self, hull: &[Vec2]) -> Vec<(RoofPlace, String)> {
+        let mut found = Vec::new();
+        let mut add = |at, text: String| found.push((at, text));
+        if self.parts.len() > Self::MOST_PARTS || self.items.len() > Self::MOST_ITEMS {
+            let (parts, items) = (Self::MOST_PARTS, Self::MOST_ITEMS);
+            let text = format!("a roof can have {parts} raised parts and {items} items at most");
+            // The shape takes too long with any number of them.
+            return vec![(RoofPlace::Hull, text)];
+        }
+        if let Some(problem) = self.edge.problem(Self::HIGHEST) {
+            add(RoofPlace::Hull, format!("the edge of the roof {problem}"));
+        }
+        let outlines: Vec<Shape> =
+            self.parts.iter().map(|part| points(&trace(&part.outline))).collect();
+        let out = |shape: &Shape, at: &Vec2| shapes::nearest(shape, *at).distance > 0.02;
+        for (i, (part, outline)) in self.parts.iter().zip(&outlines).enumerate() {
+            let mut fail = |problem: &str| {
+                add(RoofPlace::Part(i), format!("raised part {i} of the roof {problem}"));
+            };
+            let corners = straightened(outline);
+            let turns = |i: usize| {
+                let [a, b, c] = [i, i + 1, i + 2].map(|i| corners[i % corners.len()]);
+                (b - a).perp_dot(c - b)
+            };
+            let convex = corners.len() > 2 && (0..corners.len()).all(|i| turns(i) > 0.0);
+            // One that goes around twice also turns to the left everywhere.
+            let around: f32 = if convex {
+                let turn = |i: usize| {
+                    let [a, b, c] = [i, i + 1, i + 2].map(|i| corners[i % corners.len()]);
+                    (b - a).angle_to(c - b)
+                };
+                (0..corners.len()).map(turn).sum()
+            } else {
+                0.0
+            };
+            if !convex || around > 7.0 || shapes::area(&corners) < 0.05 {
+                fail("has to be convex and counter-clockwise");
+                continue;
+            }
+            if outline.iter().any(|at| out(&hull.to_vec(), at)) {
+                fail("sticks out of the hull");
+            }
+            if !(Self::LOWEST_PART..=Self::HIGHEST).contains(&part.height) {
+                let (low, high) = (Self::LOWEST_PART, Self::HIGHEST);
+                fail(&format!("has to be {low} to {high} m high"));
+            } else if let Some(problem) = part.edge.problem(part.height) {
+                fail(&format!("has an edge that {problem}"));
+            }
+            for (j, other) in outlines.iter().enumerate().take(i) {
+                if other.len() < 3 || shapes::area(other) < 0.05 {
+                    continue;
+                }
+                let shared = shapes::cut(outline, other).0.map_or(0.0, |both| shapes::area(&both));
+                let within = |a: &Shape, b: &Shape| !a.iter().any(|at| out(b, at));
+                if shared > 0.02 && !within(outline, other) && !within(other, outline) {
+                    fail(&format!("overlaps with part {j}, but only a part of it is on it"));
+                }
+            }
+        }
+        if !found.is_empty() {
+            return found;
+        }
+
+        let shape = self.shape(hull);
+        let high = |face: &&RoofFace| {
+            face.corners.iter().any(|at| at.z > DECK_HEIGHT + Self::HIGHEST + 1e-3)
+        };
+        if let Some(face) = shape.faces().iter().filter(|face| !face.side).find(high) {
+            let at = face.part.map_or(RoofPlace::Hull, RoofPlace::Part);
+            found.push((at, format!("the roof is higher than {} m there", Self::HIGHEST)));
+        }
+        for (i, item) in self.items.iter().enumerate() {
+            let mut fail = |problem: String| {
+                let kind = item.kind;
+                found.push((
+                    RoofPlace::Item(i),
+                    format!("item {i} of the roof ({kind:?}) {problem}"),
+                ));
+            };
+            let sizes = 0.05..=Self::WIDEST;
+            let Some((height, _)) = shape.at(item.at) else {
+                fail("isn't on it".into());
+                continue;
+            };
+            if !item.size.to_array().iter().all(|size| sizes.contains(size))
+                || !item.turn.is_finite()
+            {
+                fail(format!("has to be 0.05 to {} m large", Self::WIDEST));
+            } else if height + item.size.z > DECK_HEIGHT + Self::HIGHEST_ITEM + 1e-3 {
+                fail(format!("is higher than {} m", Self::HIGHEST_ITEM));
+            }
+        }
+        found
     }
 }
 
@@ -455,6 +583,42 @@ mod tests {
             assert!((roof.top() - DECK_HEIGHT - 0.8).abs() < 1e-3);
             assert!(roof.average() > DECK_HEIGHT + 0.4 && roof.average() < roof.top());
         }
+    }
+
+    #[test]
+    fn mistakes_are_found_and_belong_to_what_is_wrong() {
+        let square = &hulls()[2];
+        let problem = |change: &dyn Fn(&mut Roof)| {
+            let parts = vec![
+                part(&[(-2.0, -2.0), (2.0, -2.0), (2.0, 2.0), (-2.0, 2.0)], 1.0),
+                part(&[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)], 0.7),
+            ];
+            let size = Vec3::new(0.3, 0.3, 3.0);
+            let item = RoofItem { kind: RoofItemKind::Spire, at: Vec2::ZERO, turn: 0.0, size };
+            let mut roof = Roof { parts, items: vec![item], ..Roof::default() };
+            change(&mut roof);
+            roof.problems(square).into_iter().next().map(|(at, _)| at)
+        };
+        use RoofPlace::*;
+        assert_eq!(problem(&|_| {}), None);
+        assert_eq!(problem(&|roof| roof.edge = round(f32::NAN, 1.0)), Some(Hull));
+        assert_eq!(problem(&|roof| roof.edge = round(1.0, 0.0)), Some(Hull));
+        assert_eq!(problem(&|roof| roof.edge = round(4.5, 9.0)), Some(Hull));
+        assert_eq!(problem(&|roof| roof.parts[0].outline.reverse()), Some(Part(0)));
+        assert_eq!(problem(&|roof| roof.parts[0].outline[0].at = vec2(1.5, 1.5)), Some(Part(0)));
+        assert_eq!(problem(&|roof| roof.parts[1].outline.clear()), Some(Part(1)));
+        assert_eq!(problem(&|roof| roof.parts[1].outline[0].at.x = -3.0), Some(Part(1)));
+        assert_eq!(problem(&|roof| roof.parts[0].outline[0].at.x = -5.0), Some(Part(0)));
+        assert_eq!(
+            problem(&|roof| roof.parts[1].height = 0.2),
+            Some(Part(1)),
+            "less than its edge"
+        );
+        assert_eq!(problem(&|roof| roof.parts[1].height = 3.0), Some(Part(1)), "4.8 m in total");
+        assert_eq!(problem(&|roof| roof.items[0].at.x = 5.0), Some(Item(0)));
+        assert_eq!(problem(&|roof| roof.items[0].size.z = 7.0), Some(Item(0)));
+        assert_eq!(problem(&|roof| roof.items[0].size.x = 0.0), Some(Item(0)));
+        assert_eq!(problem(&|roof| roof.items = vec![roof.items[0]; 65]), Some(Hull));
     }
 
     #[test]

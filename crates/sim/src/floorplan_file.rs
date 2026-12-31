@@ -6,16 +6,16 @@
 //! Also add a file of the previous version to the tests. Never change upgrades that already exist.
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::Floorplan;
 
-const VERSION: usize = 2;
+const VERSION: usize = 3;
 
 type Upgrade = fn(&mut Value) -> Result<(), String>;
 
 /// The first one goes from version 1 to 2, and so on. They get the floorplan without the version.
-const UPGRADES: [Upgrade; VERSION - 1] = [add_materials_and_ladders];
+const UPGRADES: [Upgrade; VERSION - 1] = [add_materials_and_ladders, add_roof];
 
 fn add_materials_and_ladders(plan: &mut Value) -> Result<(), String> {
     for deck in list(plan, "decks")? {
@@ -27,6 +27,17 @@ fn add_materials_and_ladders(plan: &mut Value) -> Result<(), String> {
     for stairs in list(plan, "stairs")? {
         stairs["kind"] = "Stairs".into();
     }
+    Ok(())
+}
+
+/// The usual one at that time.
+fn add_roof(plan: &mut Value) -> Result<(), String> {
+    plan["roof"] = json!({
+        "edge": { "Round": { "height": 0.8, "width": 1.8 } },
+        "material": null,
+        "parts": [],
+        "items": [],
+    });
     Ok(())
 }
 

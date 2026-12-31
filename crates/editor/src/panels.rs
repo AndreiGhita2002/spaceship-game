@@ -212,6 +212,8 @@ impl Editor {
                 ui.heading("Hull");
                 ui.label("The same on all decks");
                 one_of(ui, "Wall", &mut self.document.plan.hull, &WallKind::ALL);
+                ui.separator();
+                self.roof_properties(ui);
             }
             OutlineId::Room { deck, room } => {
                 ui.heading(format!("Room {room}"));
@@ -484,7 +486,7 @@ impl Editor {
 }
 
 /// Like `WornMetal`, but as words.
-fn material_name(material: Option<Material>) -> String {
+pub fn material_name(material: Option<Material>) -> String {
     let Some(material) = material else { return "As usual".into() };
     let mut name = String::new();
     for letter in format!("{material:?}").chars() {
@@ -536,7 +538,7 @@ fn finish(ui: &mut Ui, finish: &mut Option<Finish>, can_be: &[Choice]) {
     }
 }
 
-fn one_of<T: Copy + PartialEq + std::fmt::Debug>(
+pub fn one_of<T: Copy + PartialEq + std::fmt::Debug>(
     ui: &mut Ui,
     name: &str,
     value: &mut T,
@@ -574,7 +576,7 @@ fn place(ui: &mut Ui, at: &mut Vec2) -> bool {
     .inner
 }
 
-fn length(ui: &mut Ui, name: &str, value: &mut f32) -> bool {
+pub fn length(ui: &mut Ui, name: &str, value: &mut f32) -> bool {
     ui.horizontal(|ui| {
         ui.label(name);
         ui.add(DragValue::new(value).range(0.1..=30.0).speed(0.05).suffix(" m")).changed()

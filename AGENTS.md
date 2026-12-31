@@ -194,6 +194,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Structure::roof` is its shape on that hull: flat, convex faces, and `RoofShape::at` for the height and direction of any place. The faces of one part
   share their corners. All but upright ones are gentle enough to walk on by default (`RoofFace::is_walkable`), but so far nothing collides with roofs,
   and whoever falls onto a ship still lands inside it.
+- They come from the `Floorplan`. `Roof::problems` finds what is wrong with them and where, also for the editor.
 - Roofs must never depend on what rooms became, or they would show it from outside. They have no damage.
 - `roof.rs` in `render` draws the faces with wedges: about 320 for the usual roof, in every frame where a ship is closed. Its shadow is that of a box as
   high as the roof is on average (`RoofShape::average`), and roofs cast none on themselves.
