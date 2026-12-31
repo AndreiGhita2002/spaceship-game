@@ -140,7 +140,7 @@ actions! {
     Interact, "interact", General, "Interact", &[Key(KeyCode::KeyF)];
     Shoot, "shoot", General, "Shoot or repair", &[LeftClick];
     Look, "look", General, "Look closer", &[RightClick];
-    TurnCamera, "turn-camera", General, "Turn the camera", &[MiddleClick];
+    TurnCamera, "turn-camera", General, "Drag to turn the camera", &[MiddleClick];
     ZoomIn, "zoom-in", General, "Zoom in", &[WheelUp];
     ZoomOut, "zoom-out", General, "Zoom out", &[WheelDown];
     Slot1, "slot-1", General, "Empty hands, or first mode", &[Key(KeyCode::Digit1)];
@@ -152,6 +152,8 @@ actions! {
     WalkLeft, "walk-left", OnFoot, "Walk left", &[Key(KeyCode::KeyA), Key(KeyCode::ArrowLeft)];
     WalkDown, "walk-down", OnFoot, "Walk down", &[Key(KeyCode::KeyS), Key(KeyCode::ArrowDown)];
     WalkRight, "walk-right", OnFoot, "Walk right", &[Key(KeyCode::KeyD), Key(KeyCode::ArrowRight)];
+    CameraLeft, "camera-left", OnFoot, "Turn the camera left", &[Key(KeyCode::KeyQ)];
+    CameraRight, "camera-right", OnFoot, "Turn the camera right", &[Key(KeyCode::KeyE)];
     Jump, "jump", OnFoot, "Jump", &[Key(KeyCode::Space)];
     Crouch, "crouch", OnFoot, "Crouch, or lunge in a jump", CROUCH;
     Reload, "reload", OnFoot, "Reload", &[Key(KeyCode::KeyR)];
@@ -286,7 +288,7 @@ mod tests {
         assert_eq!(keybinds.conflicts(), []);
         // Fine, as nobody walks while piloting.
         assert_eq!(keybinds.actions(Key(KeyCode::KeyD)).count(), 2);
-        keybinds.set(Action::Jump, vec![Key(KeyCode::KeyF), Key(KeyCode::KeyE)]);
+        keybinds.set(Action::Jump, vec![Key(KeyCode::KeyF), Key(KeyCode::KeyG)]);
         let expected = (Key(KeyCode::KeyF), Action::Interact, Action::Jump);
         assert_eq!(keybinds.conflicts(), [expected]);
     }

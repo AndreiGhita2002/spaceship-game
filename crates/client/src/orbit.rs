@@ -8,13 +8,16 @@ use crate::scene::CAMERA_YAW;
 const BACK: f32 = 7.0;
 /// How quickly it turns towards a wall, and follows it around corners.
 const TO_WALL: f32 = 4.0;
+/// How fast keys turn it, in radians per second, and how quickly it gets that fast.
+const KEYS: f32 = 2.2;
+const KEYS_EASE: f32 = 14.0;
 /// Seconds until it looks at the wall from the angle that is meant for climbing, or as usual again.
 const LOWER_TIME: f32 = 0.9;
 /// Above the horizon while climbing, in degrees. Low enough to see far up and down the wall. At 15, half of
 /// the picture is the dark sky behind the ship, and less of what is below.
 pub const CLIMB_ANGLE: f32 = 30.0;
 
-/// What the player did with the mouse to turn the camera, since the last frame.
+/// What the player did to turn the camera, since the last frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Turning {
     /// In radians, clockwise.
@@ -36,6 +39,8 @@ pub struct Orbit {
     low: f32,
     /// How far it still has to turn after the player stepped onto something that faces elsewhere.
     stepped: f32,
+    /// How fast keys turn it now, in radians per second.
+    spin: f32,
 }
 
 fn wrap(angle: f32) -> f32 {
@@ -62,6 +67,12 @@ impl Orbit {
         self.now = wrap(self.now);
         let low = if wall.is_some() && climbing { 1.0 } else { 0.0 };
         self.low += (low - self.low).clamp(-dt / LOWER_TIME, dt / LOWER_TIME);
+    }
+
+    /// How far keys turn it in this frame. `way` is -1, 0 or 1, clockwise.
+    pub fn spin(&mut self, way: f32, dt: f32) -> f32 {
+        self.spin += (way * KEYS - self.spin) * (1.0 - (-dt * KEYS_EASE).exp());
+        self.spin * dt
     }
 
     /// How much the view is the one for climbing, 0..1.

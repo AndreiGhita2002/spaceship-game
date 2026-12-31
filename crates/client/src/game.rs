@@ -349,7 +349,12 @@ impl Game {
         let falling = self.world().entities.bodies[self.me()].is_lost();
         let on_roof = self.world().is_outside_ship(self.me());
         self.wall = self.wall_ahead().or(self.wall.filter(|_| falling || on_roof));
-        self.orbit.update(input.take_turning(screen.y), self.wall, !on_roof || falling, dt);
+        let mut turning = input.take_turning(screen.y);
+        // At the helm the same keys turn the ship.
+        let steers =
+            matches!(self.world().station_used_by(self.me()), Some((_, StationKind::Helm)));
+        turning.by += self.orbit.spin(if steers { 0.0 } else { input.camera() }, dt);
+        self.orbit.update(turning, self.wall, !on_roof || falling, dt);
         self.elevation = {
             let [usual, low] = [settings.camera_angle, settings.climb_angle].map(f32::to_radians);
             self.orbit.elevation(usual, low)
@@ -1290,6 +1295,38 @@ mod tests {
         let heading = game.world().entities.frames[on].heading;
         game.follow_turn();
         assert!((heading + game.orbit.yaw() - CAMERA_YAW - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn keys_turn_the_camera_but_only_the_ship_at_the_helm() {
+        let mut game = Game::new();
+        let (mut input, mut settings) = (Input::default(), Settings::default());
+        let mut frames = |game: &mut Game, input: &mut Input, count| {
+            (0..count).for_each(|_| _ = game.frame(input, vec2(1280.0, 800.0), &mut settings, DT));
+        };
+        let keybinds = Keybinds::default();
+        let e = Trigger::Key(KeyCode::KeyE);
+        input.press(e, &keybinds);
+        frames(&mut game, &mut input, 30);
+        input.release(e);
+        let turned = game.orbit.yaw() - CAMERA_YAW;
+        assert!((-1.2..-0.7).contains(&turned), "clockwise: {turned}");
+        frames(&mut game, &mut input, 60);
+        let before = game.orbit.yaw();
+        frames(&mut game, &mut input, 60);
+        assert!((game.orbit.yaw() - before).abs() < 1e-3, "it stays there");
+
+        input.press(Trigger::Key(KeyCode::KeyF), &keybinds);
+        input.release(Trigger::Key(KeyCode::KeyF));
+        frames(&mut game, &mut input, 20);
+        assert!(matches!(game.world().station_used_by(game.me()), Some((_, StationKind::Helm))));
+        let ship = game.my_place().on;
+        let heading = |game: &Game| game.world().entities.frames[ship].heading;
+        let (view, ship_before) = (game.orbit.yaw(), heading(&game));
+        input.press(e, &keybinds);
+        frames(&mut game, &mut input, 60);
+        assert!((game.orbit.yaw() - view).abs() < 1e-3);
+        assert!(heading(&game) < ship_before - 0.05, "the ship turns instead");
     }
 
     #[test]

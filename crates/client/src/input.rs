@@ -133,6 +133,11 @@ impl Input {
         )
     }
 
+    /// Which way the keys turn the camera. Clockwise, like `Turning`.
+    pub fn camera(&self) -> f32 {
+        self.axis(Action::CameraLeft, Action::CameraRight)
+    }
+
     /// Counter-clockwise, like all angles.
     pub fn turning(&self) -> f32 {
         self.axis(Action::TurnRight, Action::TurnLeft)

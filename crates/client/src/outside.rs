@@ -27,11 +27,34 @@ pub fn gear(ui: &mut Ui, left: Option<f32>) {
     }
 }
 
-/// What the keys do while climbing.
-pub fn help() -> String {
+/// What the keys do on the hull, or on a rope beside it.
+pub fn help(keybinds: &Keybinds, dangling: bool) -> String {
+    let key = |action| keybinds.name(action);
+    let keys = |actions: &[Action]| keybinds.names(actions);
+    let mut lines = if dangling {
+        vec![
+            format!("{}: up and down the rope", keys(&[Action::WalkUp, Action::WalkDown])),
+            format!("{}: swing", keys(&[Action::WalkLeft, Action::WalkRight])),
+        ]
+    } else {
+        vec![
+            format!("{}: climb", keys(&Action::WALK)),
+            format!("{}: hold on tight, but slower", keybinds.all_names(Action::Crouch)),
+            format!("{}: let go", key(Action::Jump)),
+            format!("{}: climb in", key(Action::Interact)),
+            format!("{}: tie in, or untie", key(Action::TieIn)),
+        ]
+    };
+    lines.push(camera_help(keybinds));
+    lines.join("\n")
+}
+
+pub fn camera_help(keybinds: &Keybinds) -> String {
+    let button = keybinds.name(Action::TurnCamera);
+    let keys = keybinds.names(&[Action::CameraLeft, Action::CameraRight]);
     format!(
-        "WASD: climb\n{CROUCH_NAME}: hold on tight, but slower\nSpace: let go\n{INTERACT_NAME}: climb in\n{TIE_IN_NAME}: tie in, or untie\nDrag with the \
-         middle button: turn the camera\nMiddle click: turn it back"
+        "{keys}, or {} and drag: turn the camera\n{button}: turn it back",
+        button.to_lowercase()
     )
 }
 

@@ -141,8 +141,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Space is 3D (`Frame::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 
-- The camera is turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), so the client rotates walking to match the
-  screen before sending it. The sim knows nothing about the camera.
+- The camera is usually turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), but players can turn it: with Q and E (at the helm those
+  turn the ship), or dragging with the middle button. A middle click turns it back. `Orbit` in the client knows where it is (`turn:90` in scripts). So never assume an angle: use
+  `Orbit::yaw`, or `Viewer::yaw` in the renderer, where texts on floors flip over instead of being upside down.
+  The client rotates walking to match the screen before sending it. The sim knows nothing about the camera.
 
 ### Walls, machines and damage
 - A ship is described by its floor plan (`Layout`), and everything drawn is made from that. The hull is `Layout::outline`, any convex
