@@ -8,6 +8,7 @@ pub mod creatures;
 mod damage;
 mod debris;
 mod entities;
+mod floorplan;
 mod frame;
 mod geom;
 mod grid;
@@ -46,6 +47,9 @@ pub use damage::{Condition, Machine, Target, Toughness, Walls, after_armour};
 pub use debris::{Debris, DebrisPart};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
+pub use floorplan::{
+    Corner, DeckPlan, Floorplan, Mount, Opening, OpeningKind, Prop, PropKind, RoomKind, RoomPlan,
+};
 pub use frame::Frame;
 pub use geom::{Rect, Slat};
 pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
