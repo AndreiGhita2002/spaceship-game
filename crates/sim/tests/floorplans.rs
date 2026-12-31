@@ -146,3 +146,31 @@ fn rooms_follow_their_chances() {
     let gunneries = kinds.iter().filter(|kind| **kind == RoomKind::Gunnery).count();
     assert!((65..115).contains(&gunneries), "{gunneries} of 300");
 }
+
+#[test]
+fn screens_show_the_camera_that_they_are_bound_to() {
+    let screen = |camera, facing| sim::OpeningKind::Screen { camera, facing };
+    let mut plan = Floorplan::demo();
+    // Around the port side of the bow, which is round. The wall is one screen.
+    plan.decks[0].openings.retain(|opening| opening.at.x > -5.0 || opening.at.y < 5.0);
+    let at = vec2(-5.7, 8.3);
+    plan.decks[0].openings.push(sim::Opening { kind: screen(3, Vec2::X), at, width: 4.0 });
+    assert!(plan.problem().unwrap().contains("camera 3"));
+    let camera = sim::Mount { kind: MachineKind::Camera(3), at: vec2(-7.0, -7.0) };
+    plan.decks[1].mounts.push(camera);
+    let ship = plan.build(1).unwrap();
+    let deck = &ship.decks[0];
+    assert_eq!(deck.screens.len(), 2, "{:?}", deck.screens);
+    for (camera, facing) in [(0, Vec2::Y), (3, Vec2::X)] {
+        assert!(ship.camera(camera).is_some());
+        let screen = deck.screens.iter().find(|screen| screen.camera == camera).unwrap();
+        assert!(screen.count > 1);
+        for segment in &deck.segments[screen.segments()] {
+            assert_eq!(segment.kind, BlockKind::Screen);
+            let left = segment.shape().along.perp();
+            assert!((left.dot(facing) > 0.0) == screen.left);
+        }
+    }
+    plan.decks[0].mounts.push(camera);
+    assert!(plan.problem().unwrap().contains("more than one"));
+}

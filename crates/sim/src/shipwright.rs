@@ -139,6 +139,21 @@ impl Floorplan {
                 }
             }
         }
+        let mounts = || self.decks.iter().flat_map(|deck| &deck.mounts);
+        for opening in self.decks.iter().flat_map(|deck| &deck.openings) {
+            if let OpeningKind::Screen { camera, .. } = opening.kind
+                && !mounts().any(|mount| mount.kind == MachineKind::Camera(camera))
+            {
+                let at = opening.at;
+                return Err(format!("the screen at {at} shows camera {camera}, which isn't there"));
+            }
+        }
+        for (i, mount) in mounts().enumerate() {
+            let numbered = matches!(mount.kind, MachineKind::Camera(_) | MachineKind::Turret(_));
+            if numbered && mounts().skip(i + 1).any(|other| other.kind == mount.kind) {
+                return Err(format!("there is more than one {:?}", mount.kind));
+            }
+        }
         for stairs in &self.stairs {
             if stairs.upper_deck + 1 >= self.decks.len() {
                 return Err("there are stairs without a deck below".into());
@@ -327,6 +342,11 @@ fn build_walls(
         } else {
             openings[closest].push(*opening);
         }
+        if let OpeningKind::Screen { facing, .. } = opening.kind
+            && wall.along().perp_dot(facing).abs() < 0.1
+        {
+            return fail("has to face one side of its wall");
+        }
         if opening.kind == OpeningKind::Hatch {
             let out = -wall.along().perp();
             let on_hull = hull.iter().any(|h| h.distance(wall.middle()) < SAME);
@@ -352,10 +372,7 @@ fn build_walls(
         };
         if wall.bend != 0.0 {
             // One segment, so it is all or nothing.
-            let gap = openings.first().map(|opening| match opening.kind {
-                OpeningKind::Window => Gap::Window(0.0, wall.length()),
-                _ => Gap::Door(0.0, wall.length()),
-            });
+            let gap = openings.first().map(|opening| gap(opening, wall, 0.0, wall.length()));
             let curve = wall.bend / wall.length();
             let at = |along: f32| wall.ends[0] + wall.along() * along;
             deck.wall([0.0, wall.length()], [false; 2], curve, &Vec::from_iter(gap), at);
@@ -376,10 +393,7 @@ fn build_walls(
                 return Err(format!("something is in the way of the opening at {}", opening.at));
             }
             last = at + half;
-            gaps.push(match opening.kind {
-                OpeningKind::Window => Gap::Window(at - half, last),
-                OpeningKind::Door | OpeningKind::Hatch => Gap::Door(at - half, last),
-            });
+            gaps.push(gap(opening, wall, at - half, last));
             if opening.kind == OpeningKind::Hatch {
                 let outwards = -along.perp().round();
                 let (at, out) = (start + along * at, outwards * WALL_THICKNESS * 0.5);
@@ -405,7 +419,28 @@ fn build_walls(
         deck.wall([0.0, length], [corner(0), corner(1)], 0.0, &gaps, |s| start + along * s);
         finish(deck);
     }
+    // On curves, each segment made its own.
+    deck.screens.dedup_by(|next, screen| {
+        let same = next.camera == screen.camera && next.left == screen.left;
+        let joined = same
+            && next.first == screen.first + screen.count
+            && deck.segments[next.first].bend != 0.0;
+        if joined {
+            screen.count += next.count;
+        }
+        joined
+    });
     Ok(())
+}
+
+fn gap(opening: &Opening, wall: &Edge, from: f32, to: f32) -> Gap {
+    match opening.kind {
+        OpeningKind::Window => Gap::Window(from, to),
+        OpeningKind::Door | OpeningKind::Hatch => Gap::Door(from, to),
+        OpeningKind::Screen { camera, facing } => {
+            Gap::Monitor(from, to, camera, wall.along().perp_dot(facing) > 0.0)
+        }
+    }
 }
 
 /// Can people get to all stations, and into all rooms?

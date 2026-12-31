@@ -213,16 +213,26 @@ pub struct Opening {
     pub width: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum OpeningKind {
     Door,
     Window,
     /// Out through the hull, where that is straight and along X or Y.
     Hatch,
+    /// A wall that shows what a camera on the hull sees, as if it was a window. See `Screen`.
+    Screen {
+        /// The number of a `MachineKind::Camera` among the mounts of any deck. Several screens can show
+        /// the same one.
+        camera: u8,
+        /// Where the people who look at it are: any direction that is on their side of the wall.
+        facing: Vec2,
+    },
 }
 
 impl OpeningKind {
-    pub const ALL: [Self; 3] = [Self::Door, Self::Window, Self::Hatch];
+    /// Screens start with the first camera, and facing the bow.
+    pub const ALL: [Self; 4] =
+        [Self::Door, Self::Window, Self::Hatch, Self::Screen { camera: 0, facing: Vec2::Y }];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -239,7 +249,7 @@ impl Floorplan {
     /// large cargo bay are always the same.
     pub fn demo() -> Self {
         use {
-            MachineKind::{Engine, Turret},
+            MachineKind::{Camera, Engine, Turret},
             OpeningKind::*,
             RoomKind::*,
         };
@@ -319,6 +329,8 @@ impl Floorplan {
                 open(Door, 3.0, 0.5, 1.7),
                 open(Door, 0.2, -6.5, 1.7),
                 open(Door, 3.6, -6.5, 1.7),
+                // Behind the pilot, to see what is behind the ship.
+                open(Screen { camera: 0, facing: Vec2::Y }, -4.1, 4.0, 4.4),
                 open(Window, 0.0, 12.0, 4.5),
                 open(Window, 5.7, 8.3, 4.0),
                 open(Window, -5.7, 8.3, 4.0),
@@ -327,7 +339,11 @@ impl Floorplan {
                 open(Window, 7.0, -3.0, 3.0),
             ],
             walls: vec![],
-            mounts: vec![mount(Turret(0), -7.0, -3.5), mount(Turret(1), 7.0, 3.4)],
+            mounts: vec![
+                mount(Turret(0), -7.0, -3.5),
+                mount(Turret(1), 7.0, 3.4),
+                mount(Camera(0), 0.0, -12.0),
+            ],
             props: vec![],
         };
         let [port, starboard] = sterns(0.7);
