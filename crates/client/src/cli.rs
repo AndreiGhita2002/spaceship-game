@@ -34,6 +34,7 @@ Starting point:
   --deck N            start on this deck (0 is the top one)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --outside           start on the platform outside; --pos is then relative to it
+  --network NUMBER    like --outside, but in another network of streets, counted from 0
   --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
   --heading DEGREES   turn the ship, counter-clockwise
   --camera DEGREES    camera angle, 30 to 90
@@ -112,7 +113,8 @@ enum Step {
 struct Options {
     deck: usize,
     pos: Option<Vec2>,
-    outside: bool,
+    /// Which of the surfaces to start on.
+    outside: Option<usize>,
     ship: Option<Vec2>,
     heading: f32,
     host: Option<String>,
@@ -225,8 +227,10 @@ fn world(options: &Options) -> Result<World, String> {
     let pos = options.ship.unwrap_or_default().extend(0.0);
     world.entities.frames[ship] = Frame { heading: options.heading, ..Frame::at(pos) };
     let mut spawn = world.spawn;
-    if options.outside {
-        let platform = world.surfaces().next().ok_or("there is nothing outside")?;
+    if let Some(number) = options.outside {
+        let count = world.surfaces().count();
+        let found = world.surfaces().nth(number);
+        let platform = found.ok_or(format!("there are only {count} places outside"))?;
         spawn = Place { on: platform, deck: 0, pos: Vec2::ZERO };
     } else {
         spawn.deck = options.deck;
@@ -264,7 +268,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
     let mut options = Options {
         deck: 0,
         pos: None,
-        outside: false,
+        outside: None,
         ship: None,
         heading: 0.0,
         host: None,
@@ -324,7 +328,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             }
             "--nav" => options.nav = true,
             "--senses" => options.senses = true,
-            "--outside" => options.outside = true,
+            "--outside" => options.outside = options.outside.or(Some(0)),
+            "--network" => options.outside = Some(number(&value()?)?),
             "--body" => {
                 let name = value()?;
                 let plan = creatures::ALL.iter().map(|plan| plan()).find(|plan| plan.name == name);

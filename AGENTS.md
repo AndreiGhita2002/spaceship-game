@@ -376,8 +376,12 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `rooms.rs` adds a `Room` beside some streets. `Room::from_dock` is how far people walk to it: far ones are more common and have more in them. A few are
   `special`, for things that aren't found everywhere. `Room::resources` are only places in corners; what is there is decided later.
 - `networks.rs` makes what people walk on from the same map: a `Network` is all streets, rooms and docks that people can walk to from each
-  other, and gets one surface. So far only the one closest to the entrance is in the world (`SectorNode::floors`), and only `--outside`
-  puts anyone there. Try `cargo run -- --biome maintenance_access --outside`.
+  other, and gets one surface (`Passages::floors`). The one closest to the entrance comes first. Start in any of them with
+  `cargo run -- --biome maintenance_access --network 2`; `--outside` is number 0.
+- The edge of the void is shared between networks (`share_cliffs`), with holes for the docks and streets of all of them, because sight and bullets
+  are stopped by the walls of every network. Where a floor ends beside something solid there must be a wall, also close to openings (`Burrow::shut`).
+  The tests in `sim/tests/streets.rs` look for gaps.
+- The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask the `Level`.
   There can be very many, so both walls and large navmeshes are looked up with a `Grid` (`grid.rs`).
