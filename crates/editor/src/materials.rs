@@ -95,11 +95,13 @@ fn away([a, b]: [Vec2; 2], from: Vec2) -> f32 {
 
 /// Which side the game will use for something in the floorplan, if there is one.
 fn side_of(wanted: &WallMaterial, segments: &[Segment]) -> Option<Side> {
-    let all = segments.iter().map(|segment| away(segment.ends, wanted.at)).enumerate();
-    let (segment, away) = all.min_by(|(_, a), (_, b)| a.total_cmp(b))?;
-    let left = facing(&segments[segment], true).dot(wanted.facing);
-    let clear = left.abs() >= 0.1 * wanted.facing.length() && wanted.facing != Vec2::ZERO;
-    (away < NEAR_WALL && clear).then_some(Side { segment, left: left > 0.0 })
+    let left = |segment: &Segment| facing(segment, true).dot(wanted.facing.normalize_or_zero());
+    // Not those that run across it, however close they are.
+    let all = segments.iter().enumerate().filter(|(_, segment)| left(segment).abs() > 0.1);
+    let all = all.map(|(i, segment)| (i, away(segment.ends, wanted.at)));
+    let (segment, _) =
+        all.filter(|(_, away)| *away < NEAR_WALL).min_by(|(_, a), (_, b)| a.total_cmp(b))?;
+    Some(Side { segment, left: left(&segments[segment]) > 0.0 })
 }
 
 /// What all segments look like.
@@ -371,6 +373,36 @@ mod tests {
     fn the_game_gives_materials_to_the_same_segments() {
         check(&Floorplan::demo());
         assert!(is_painted(&painted()));
+        // Around corners too, where the closest wall can run across. Everywhere else it is a mistake for both.
+        let (mut found, mut across) = (0, 0);
+        let empty = small_ship();
+        let segments = built(&empty)[0].clone();
+        for segment in &segments {
+            for (end, facing) in segment.ends.into_iter().flat_map(|end| {
+                [vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.6, 0.8)].map(|facing| (end, facing))
+            }) {
+                let mut plan = empty.clone();
+                let at = end + vec2(0.07, 0.03);
+                let wanted = WallMaterial { at, facing, material: Material::Rust };
+                plan.decks[0].materials.push(wanted);
+                match side_of(&wanted, &segments) {
+                    Some(side) => {
+                        assert_eq!(
+                            plan.walls().unwrap()[0]
+                                .iter()
+                                .map(|s| s.materials)
+                                .collect::<Vec<_>>(),
+                            looks(&plan.decks[0], &segments),
+                        );
+                        let nearest = segments.iter().map(|s| away(s.ends, at)).fold(9.0, f32::min);
+                        across += usize::from(away(segments[side.segment].ends, at) > nearest);
+                        found += 1;
+                    }
+                    None => assert!(plan.walls().is_err()),
+                }
+            }
+        }
+        assert!(found > 20 && across > 0, "{found} found, {across} not the closest");
     }
 
     #[test]

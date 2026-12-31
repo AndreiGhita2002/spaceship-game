@@ -261,16 +261,20 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   and `Speaker` plays it: with `cpal`, or with Web Audio in browsers. Save them with `--sounds FOLDER`; `--video` records them too.
 
 ### The floorplan editor
-- `cargo run -p editor -- FILE` (`crates/editor`, native only) edits `Floorplan` files. `freighter` as the file is the example. Look at
+- `cargo run -p editor -- FILE` (`crates/editor`) edits `Floorplan` files. `freighter` as the file is the example. In browsers:
+  `cd crates/editor && trunk serve`, on http://127.0.0.1:8081. `pages.yml` puts it into `editor/` next to the game. Look at
   it without a window with `--screenshot PNG`, or `PICTURES=folder cargo test -p editor -- --ignored pictures`.
 - `document.rs` has everything that changes a floorplan, `geometry.rs` the bent edges, and `problems.rs` finds all mistakes, where the
   game only finds the first. None of them know about egui. `tests.rs` uses the whole editor with a pretended mouse (`headless.rs`).
 - Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
 - Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
-- `materials.rs` paints segments of walls. They only exist in what the game builds, so `Walls` builds a simpler ship with the same walls. After every
+- The game and the editor only share `sim`. In browsers the editor draws with WebGL2 (`glow`), without wgpu.
+- `files.rs` is the interface for files: `desktop.rs` has folders, and `browser.rs` picking, downloads, and a copy of unsaved work in `localStorage`.
+- `materials.rs` paints segments of walls, which come from `Floorplan::walls`. After every
   change to walls or openings, `refit` gives the new segments what was there before, in the same step to undo (`Editor::fit_materials`).
-- The preview is `Floorplan::build`. The editor has no rules of its own about what ships are like.
+- `evaluation.rs` builds the ship in parts, one attempt in each frame, because browsers have no threads. The preview and the list of problems use the
+  result. It starts after each change, or only on demand. The editor has no rules of its own about what ships are like.
 
 ### Stations, displays and flight
 - A `Station` is used with E, by one person at a time (`Station::user`). While using it, number
