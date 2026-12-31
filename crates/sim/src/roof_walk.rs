@@ -4,8 +4,8 @@ use engine::{Entity, Join};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 
 use crate::{
-    AGENT_RADIUS, Block, BlockKind, Body, Climb, Gates, Layout, NavPoint, NavPolygon, Place,
-    RoofFace, RoofShape, Slat, WALL_THICKNESS, World,
+    AGENT_RADIUS, Block, BlockKind, Body, Climb, Gates, Layout, NavPoint, NavPolygon, OUTER_WIDTH,
+    Place, RoofFace, RoofShape, Slat, WALL_THICKNESS, World,
     entities::Plan,
     limbs::Fall,
     nav::MAX_STEP,
@@ -208,10 +208,13 @@ impl World {
                     return Some(from.at(point));
                 }
                 Some(_) => {}
-                None => {
-                    structure.roof.as_ref()?.at(at)?;
-                    blocked = true;
+                // Those on outer stairs are still beside the roof.
+                None if structure.roof.as_ref()?.at(at).is_none() => {
+                    if blocked || i as f32 * LOOK > OUTER_WIDTH {
+                        return None;
+                    }
                 }
+                None => blocked = true,
             }
         }
         None
@@ -284,13 +287,13 @@ impl World {
         false
     }
 
-    /// Knocks down whoever stands on the roof of a ship that hit something.
+    /// Knocks down whoever stands on the roof or the outer stairs of a ship that hit something.
     pub(crate) fn shake_roof(&mut self, ship: Entity, push: impl Fn(Vec2) -> Vec2) {
         let standing = (&self.entities.bodies, &self.entities.places).join();
-        let standing = standing.filter(|(_, (body, place))| {
-            place.on == ship && place.deck == Layout::ROOF && !body.is_overboard()
-        });
+        let standing =
+            standing.filter(|(_, (body, place))| place.on == ship && !body.is_overboard());
         let standing: Vec<(Entity, Vec2, bool)> = standing
+            .filter(|(person, _)| self.is_outside_ship(*person))
             .map(|(person, (Body { crouching, .. }, place))| (person, push(place.pos), *crouching))
             .collect();
         for (person, push, braced) in standing {

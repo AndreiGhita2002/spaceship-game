@@ -171,6 +171,10 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
     }
 
     if hull.len() > 2 && geometry::is_convex(&plan.outline) {
+        for (index, mut text) in plan.outer_problems() {
+            text[..1].make_ascii_uppercase();
+            add(text, Some(Selection::Object(ObjectId::Outer(index))));
+        }
         for (place, mut text) in plan.roof_problems() {
             text[..1].make_ascii_uppercase();
             add(text, crate::roof::selection(place));

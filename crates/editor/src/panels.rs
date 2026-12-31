@@ -3,8 +3,8 @@
 use eframe::egui::{Color32, ComboBox, DragValue, RichText, ScrollArea, Sense, Slider, Ui, vec2};
 use glam::Vec2;
 use sim::{
-    Choice, Finish, FloorKind, LightKind, MachineKind, Material, OpeningKind, PropKind, RoomKind,
-    StairsKind, WallKind,
+    Choice, Finish, FloorKind, LightKind, MachineKind, Material, OpeningKind, OuterKind, PropKind,
+    RoomKind, StairsKind, WallKind,
 };
 
 use crate::{
@@ -100,6 +100,16 @@ impl Editor {
             for kind in StairsKind::ALL {
                 let hint = "To the deck below. R turns it.";
                 tool(ui, Tool::Stairs(kind), &format!("{kind:?}"), hint);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Outside:");
+            for kind in OuterKind::ALL {
+                let hint = match kind {
+                    OuterKind::Rungs => "On the hull, from this deck to the one above, or to the roof. Faster and safer to climb.",
+                    OuterKind::Stairs => "Along the hull, from this deck up to the one above, or to the roof. R flips them. Ends connect to others close to them, and to the ramps of hatches.",
+                };
+                tool(ui, Tool::Outer(kind), &format!("{kind:?}"), hint);
             }
         });
     }
@@ -460,6 +470,32 @@ impl Editor {
                 if size(ui, &mut half, ["Along X", "Along Y"]) {
                     stairs.rect = sim::Rect { min: middle - half, max: middle + half };
                 }
+            }
+            ObjectId::Outer(index) => {
+                let way = &mut plan.outer_ways[index];
+                ui.heading("On the outside");
+                ui.horizontal(|ui| {
+                    for kind in OuterKind::ALL {
+                        ui.selectable_value(&mut way.kind, kind, format!("{kind:?}"));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Up from deck");
+                    for below in 0..decks {
+                        let above = below.checked_sub(1);
+                        ui.selectable_value(&mut way.upper_deck, above, below.to_string());
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let way = &mut plan.outer_ways[index];
+                    if way.kind == OuterKind::Stairs && ui.button("Flip (R)").clicked() {
+                        way.clockwise ^= true;
+                    }
+                    let hint = "Adds the same on the other side of the ship";
+                    if ui.button("Mirror").on_hover_text(hint).clicked() {
+                        other = Some(ObjectId::Outer(document::mirror_outer(plan, index)));
+                    }
+                });
             }
             ObjectId::Material { .. } | ObjectId::RoofItem(_) => {}
         }

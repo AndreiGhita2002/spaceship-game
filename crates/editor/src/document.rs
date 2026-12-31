@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use glam::{Vec2, vec2};
 use sim::{
-    Corner, DeckPlan, Floorplan, MachineKind, OpeningKind, RoomKind, RoomPlan, Slat, Stairs,
-    StairsKind, WallKind,
+    Corner, DeckPlan, Floorplan, MachineKind, OpeningKind, OuterWay, RoomKind, RoomPlan, Slat,
+    Stairs, StairsKind, WallKind,
 };
 
 use crate::{
@@ -50,6 +50,8 @@ pub enum ObjectId {
         index: usize,
     },
     Stairs(usize),
+    /// Rungs or stairs on the outside.
+    Outer(usize),
     RoofItem(usize),
     /// Of a side of a segment. These are painted, and only selected when they are a problem.
     Material {
@@ -89,7 +91,7 @@ impl Selection {
                 | ObjectId::Prop { deck, .. }
                 | ObjectId::Material { deck, .. },
             ) => Some(deck),
-            Self::Object(ObjectId::Stairs(_) | ObjectId::RoofItem(_)) => None,
+            Self::Object(ObjectId::Stairs(_) | ObjectId::Outer(_) | ObjectId::RoofItem(_)) => None,
         }
     }
 
@@ -313,6 +315,13 @@ fn carry(before: &Floorplan, plan: &mut Floorplan, wall: OutlineId, old: &Edge, 
         was.walls.iter().zip(&mut now.walls).for_each(|(a, b)| place(a.at, &mut b.at));
         if hull {
             was.mounts.iter().zip(&mut now.mounts).for_each(|(a, b)| place(a.at, &mut b.at));
+        }
+    }
+    if hull {
+        for (was, now) in before.outer_ways.iter().zip(&mut plan.outer_ways) {
+            if old.closest(was.at).distance < 0.05 {
+                now.at = follow_edge(old, new, was.at);
+            }
         }
     }
 }
@@ -626,6 +635,8 @@ pub fn add_deck(plan: &mut Floorplan, above: usize) {
     let new = (above + 1).min(plan.decks.len());
     plan.decks.insert(new, DeckPlan::default());
     plan.stairs.iter_mut().filter(|s| s.upper_deck >= new).for_each(|s| s.upper_deck += 1);
+    let above = plan.outer_ways.iter_mut().filter_map(|way| way.upper_deck.as_mut());
+    above.filter(|deck| **deck >= new).for_each(|deck| *deck += 1);
 }
 
 /// Together with the stairs from and to it.
@@ -633,6 +644,9 @@ pub fn remove_deck(plan: &mut Floorplan, deck: usize) {
     plan.decks.remove(deck);
     plan.stairs.retain(|s| s.upper_deck != deck && s.upper_deck + 1 != deck);
     plan.stairs.iter_mut().filter(|s| s.upper_deck > deck).for_each(|s| s.upper_deck -= 1);
+    plan.outer_ways.retain(|way| !way.decks().contains(&deck));
+    let above = plan.outer_ways.iter_mut().filter_map(|way| way.upper_deck.as_mut());
+    above.filter(|above| **above > deck).for_each(|above| *above -= 1);
 }
 
 pub fn set_need(plan: &mut Floorplan, kind: RoomKind, count: usize) {
@@ -708,6 +722,7 @@ pub fn object_place(plan: &Floorplan, id: ObjectId) -> Option<Vec2> {
             plan.decks.get(deck)?.props.get(index).map(|p| p.shape.middle)
         }
         ObjectId::Stairs(index) => plan.stairs.get(index).map(|s| s.rect.center()),
+        ObjectId::Outer(index) => plan.outer_ways.get(index).map(|way| way.at),
         ObjectId::RoofItem(index) => plan.roof.items.get(index).map(|item| item.at),
         ObjectId::Material { deck, index } => {
             plan.decks.get(deck)?.materials.get(index).map(|m| m.at)
@@ -740,6 +755,9 @@ pub fn move_object(plan: &mut Floorplan, id: ObjectId, to: Vec2) {
             let half = rect.size() * 0.5;
             *rect = sim::Rect { min: tidy(to - half), max: tidy(to + half) };
         }
+        ObjectId::Outer(index) => {
+            plan.outer_ways[index].at = tidy(closest_wall(plan, 0, true, to));
+        }
         ObjectId::RoofItem(index) => plan.roof.items[index].at = tidy(to),
         ObjectId::Material { deck, index } => {
             let at = closest_wall(plan, deck, false, to);
@@ -758,6 +776,7 @@ pub fn remove_object(plan: &mut Floorplan, id: ObjectId) {
         ObjectId::Mount { deck, index } => _ = plan.decks[deck].mounts.remove(index),
         ObjectId::Prop { deck, index } => _ = plan.decks[deck].props.remove(index),
         ObjectId::Stairs(index) => _ = plan.stairs.remove(index),
+        ObjectId::Outer(index) => _ = plan.outer_ways.remove(index),
         ObjectId::RoofItem(index) => _ = plan.roof.items.remove(index),
         ObjectId::Material { deck, index } => _ = plan.decks[deck].materials.remove(index),
     }
@@ -798,9 +817,19 @@ pub fn turn_object(plan: &mut Floorplan, id: ObjectId) {
             let facing = &mut plan.decks[deck].materials[index].facing;
             *facing = -*facing;
         }
+        // Outer stairs only go along the hull.
+        ObjectId::Outer(index) => plan.outer_ways[index].clockwise ^= true,
         ObjectId::RoofItem(index) => plan.roof.items[index].turn += std::f32::consts::FRAC_PI_2,
         ObjectId::Wall { .. } | ObjectId::Mount { .. } => {}
     }
+}
+
+/// Adds the mirror image of an outer way on the other side of the ship.
+pub fn mirror_outer(plan: &mut Floorplan, index: usize) -> usize {
+    let way = plan.outer_ways[index];
+    let at = tidy(closest_wall(plan, 0, true, way.at * vec2(-1.0, 1.0)));
+    plan.outer_ways.push(OuterWay { at, clockwise: !way.clockwise, ..way });
+    plan.outer_ways.len() - 1
 }
 
 /// Every camera has its own number, and every turret too. This is the first that is free. Those of

@@ -5,7 +5,7 @@
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{MachineKind, Rect, Roof, Slat, Stairs, StairsKind};
+use crate::{MachineKind, OuterKind, OuterWay, Rect, Roof, Slat, Stairs, StairsKind};
 
 /// What a room is for. That decides what is put into it, and how it is decorated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -225,6 +225,8 @@ pub struct Floorplan {
     /// From the top down.
     pub decks: Vec<DeckPlan>,
     pub stairs: Vec<Stairs>,
+    /// Rungs and stairs on the outside of the hull.
+    pub outer_ways: Vec<OuterWay>,
     pub roof: Roof,
     /// Every ship has at least these. A kind can be in it more than once.
     pub needs: Vec<RoomKind>,
@@ -484,6 +486,8 @@ impl Floorplan {
             props: vec![],
         };
         let rect = Rect::new(vec2(5.4, -5.1), vec2(6.85, -1.0));
+        let outer =
+            |kind, upper_deck, x, y| OuterWay { kind, upper_deck, at: vec2(x, y), clockwise: true };
         Self {
             name: "freighter".into(),
             outline: vec![
@@ -502,6 +506,13 @@ impl Floorplan {
                 Stairs { kind: StairsKind::Stairs, upper_deck: 0, rect, down: Vec2::NEG_Y },
                 // A shortcut from the bridge into the hold.
                 Stairs::ladder(0, vec2(-4.9, 5.6), Vec2::Y),
+            ],
+            outer_ways: vec![
+                // From the hatch up to the roof, with a walkway in between.
+                outer(OuterKind::Stairs, Some(0), 7.0, -0.15),
+                outer(OuterKind::Stairs, None, 7.0, -5.9),
+                outer(OuterKind::Rungs, Some(0), -7.0, -6.2),
+                outer(OuterKind::Rungs, None, -7.0, -6.2),
             ],
             roof: Roof::default(),
             needs: vec![Bridge, Engineering, LifeSupport, Medbay, Quarters, Gunnery, Gunnery],

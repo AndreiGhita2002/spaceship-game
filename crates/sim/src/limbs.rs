@@ -403,11 +403,17 @@ impl World {
         if self.level(edge, frame).raycast(edge.pos, ahead, room, |_| true) < room {
             return None;
         }
+        let on_stairs = structures[edge.on].is_on_outer_stairs(edge);
+        if on_stairs && structures[edge.on].is_beside_wall(goal.pos) {
+            return None;
+        }
         let (outside, goal) = if edge.deck == Layout::ROOF {
             match self.over_roof_edge(edge, goal.pos)? {
                 (rim, Fall::Out(_)) => (true, rim),
                 below => return Some(below),
             }
+        } else if on_stairs {
+            (true, goal)
         } else {
             let height = nav.height(edge.point());
             (nav.ledge_at(goal.point(), height, self.gates(edge.on))?.outside, goal)

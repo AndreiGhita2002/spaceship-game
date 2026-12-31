@@ -5,8 +5,8 @@ use eframe::egui::{
 };
 use glam::Vec2;
 use sim::{
-    Choice, Floorplan, MachineKind, Material, OpeningKind, PropKind, RoomKind, Segment, Stairs,
-    StairsKind, WALL_THICKNESS, WallKind,
+    Choice, Floorplan, MachineKind, Material, OpeningKind, OuterKind, OuterShape, PropKind,
+    RoomKind, Segment, Stairs, StairsKind, WALL_THICKNESS, WallKind,
 };
 
 use crate::{
@@ -24,6 +24,7 @@ pub const SELECTED: Color32 = Color32::from_rgb(255, 210, 60);
 const HULL: Color32 = Color32::from_rgb(205, 210, 220);
 const SCREEN: Color32 = Color32::from_rgb(90, 240, 200);
 const MOUNT: Color32 = Color32::from_rgb(230, 120, 200);
+const OUTER: Color32 = Color32::from_rgb(230, 190, 110);
 /// Where people get onto stairs and ladders.
 const WAY: Color32 = Color32::from_rgb(190, 255, 120);
 const WALL: Color32 = Color32::from_rgb(150, 155, 165);
@@ -317,6 +318,12 @@ impl Brush<'_> {
         for s in plan.stairs.iter().filter(|s| s.upper_deck == deck || s.upper_deck + 1 == deck) {
             self.stairs(s, s.upper_deck == deck);
         }
+        for (index, shape) in plan.outer_shapes().iter().enumerate() {
+            if shape.decks.contains(&deck) {
+                let color = chosen(Selection::Object(ObjectId::Outer(index)), OUTER);
+                self.outer_way(shape, deck, color);
+            }
+        }
         // Walls are as thick as in the game.
         let thick = |least: f32| (WALL_THICKNESS * self.view.scale).max(least);
         for (id, edge) in edges(plan, deck).collect::<Vec<_>>().into_iter().rev() {
@@ -513,6 +520,31 @@ impl Brush<'_> {
     }
 
     /// The arrow in it points down. The other one is where people get on from this deck.
+    /// Rungs or stairs on the hull. The arrow points up.
+    pub fn outer_way(&self, shape: &OuterShape, deck: usize, color: Color32) {
+        // Those from the deck below only arrive here.
+        let color = if shape.decks[0] == deck { color } else { color.gamma_multiply(0.5) };
+        let slat = shape.slat();
+        self.shape(&slat.corners(), Color32::from_black_alpha(90), (1.5, color));
+        let to = if shape.decks[0] == 0 { "roof".into() } else { format!("{}", shape.decks[1]) };
+        let middle = slat.middle;
+        if shape.kind == OuterKind::Stairs {
+            let end = middle + shape.up * slat.half.x * 0.85;
+            self.line([middle - shape.up * slat.half.x * 0.85, end], (2.0, color));
+            let barb = |side: f32| end - shape.up * 0.35 + shape.out * side;
+            self.line([barb(0.3), end, barb(-0.3)], (2.0, color));
+        } else {
+            for along in [-0.6, 0.0, 0.6] {
+                let at = middle + shape.up * slat.half.x * along;
+                self.line([at - shape.out * 0.15, at + shape.out * 0.15], (2.0, color));
+            }
+        }
+        if shape.decks[0] == deck {
+            let at = middle + shape.out * (slat.half.y + 0.6);
+            self.text(at, format!("to {to}"), 11.0, color);
+        }
+    }
+
     pub fn stairs(&self, stairs: &Stairs, down_from_here: bool) {
         let color = Color32::from_gray(if down_from_here { 235 } else { 150 });
         self.shape(&stairs.rect.corners(), Color32::from_black_alpha(90), (1.5, color));

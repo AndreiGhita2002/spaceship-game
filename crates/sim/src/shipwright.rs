@@ -119,6 +119,11 @@ impl Floorplan {
         self.roof.problems(&points(&trace(&self.outline)))
     }
 
+    /// The hull in straight pieces.
+    pub(crate) fn hull_points(&self) -> Vec<Vec2> {
+        points(&trace(&self.outline))
+    }
+
     /// How its roof will be, whatever the rooms become. It has to have no `problem`.
     pub fn roof_shape(&self) -> RoofShape {
         self.roof.shape(&points(&trace(&self.outline)))
@@ -207,6 +212,9 @@ impl Floorplan {
                 return Err("there are stairs outside of the hull".into());
             }
         }
+        if let Some((_, problem)) = self.outer_problems().into_iter().next() {
+            return Err(problem);
+        }
         self.roof_problems().into_iter().next().map_or(Ok(()), |(_, problem)| Err(problem))
     }
 
@@ -240,6 +248,7 @@ impl Floorplan {
         let hull = points(&trace(&self.outline));
         let mut layout = Layout { seed, ..Layout::new(hull, decks) };
         layout.stairs = self.stairs.clone();
+        layout.outer_ways = self.outer_ways.clone();
         layout.roof = Some(self.roof.clone());
         if layout.segments().count() + 32 > Gates::MAX {
             return Err("there are too many walls".into());
@@ -309,6 +318,7 @@ impl Floorplan {
         let is_clear = |at: Vec2| {
             deck.openings.iter().all(|o| o.at.distance(at) > o.width * 0.5 + 0.7)
                 && deck.mounts.iter().all(|mount| mount.at.distance(at) > 1.8)
+                && !self.has_outer_way(number, at)
         };
         for (side, end) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
             // Where it turns the ship most.

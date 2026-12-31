@@ -91,7 +91,7 @@ impl World {
         let entities = &self.entities;
         let on = entities.places.get(person).and_then(|place| entities.ships.get(place.on));
         let Some(ship) =
-            on.filter(|_| !entities.bodies[person].is_overboard() && !self.is_on_roof(person))
+            on.filter(|_| !entities.bodies[person].is_overboard() && !self.is_outside_ship(person))
         else {
             return 1.0;
         };

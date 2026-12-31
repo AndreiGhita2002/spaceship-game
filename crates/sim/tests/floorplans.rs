@@ -251,7 +251,7 @@ fn files_of_older_versions_can_still_be_read() {
     let mut plan = Floorplan::from_file(include_str!("files/floorplan-1.json")).unwrap();
     assert_eq!(plan.decks[0].rooms[0].floor, None);
     // Nothing else has changed since then.
-    let now = Floorplan::demo();
+    let mut now = Floorplan { outer_ways: Vec::new(), ..Floorplan::demo() };
     for (deck, now) in plan.decks.iter_mut().zip(&now.decks) {
         deck.materials.clone_from(&now.materials);
         for (room, now) in deck.rooms.iter_mut().zip(&now.rooms) {
@@ -264,6 +264,10 @@ fn files_of_older_versions_can_still_be_read() {
     // Everything but the roof, which every ship got.
     let plan = Floorplan::from_file(include_str!("files/floorplan-2.json")).unwrap();
     assert_eq!(plan, now);
+    // Everything but outer ways, with a roof that was made up.
+    let plan = Floorplan::from_file(include_str!("files/floorplan-3.json")).unwrap();
+    now.roof.clone_from(&plan.roof);
+    assert!(plan == now && !plan.roof.parts.is_empty());
 }
 
 #[test]

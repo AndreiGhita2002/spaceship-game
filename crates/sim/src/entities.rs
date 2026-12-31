@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind, NavMesh,
-    NavPoint, Parts, Piece, Printer, Radar, Roof, RoofShape, Ship, Shooting, StationKind, Turret,
-    Walls,
+    NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof, RoofShape, Rope, Ship, Shooting,
+    StationKind, Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
 };
@@ -97,6 +97,8 @@ pub struct Plan {
     pub floors: Vec<Vec<(Shape, Option<usize>)>>,
     /// What it is like up there, for walking, shooting and drawing.
     pub roof: Option<RoofShape>,
+    /// Rungs and stairs on the outside.
+    pub outer: Vec<OuterShape>,
     /// What others bump into, in convex pieces.
     pub(crate) shell: Vec<Shape>,
     /// Walls of floors that are dug into something.
@@ -130,18 +132,22 @@ impl Structure {
         let floors = (0..layout.decks.len()).map(|deck| layout.floor(deck)).collect();
         let (mut nav, shell) = (layout.nav_mesh(), layout.shell());
         let roof = layout.roof.as_ref().map(|roof| roof.shape(&layout.outline));
-        nav.add(roof.as_ref().map(RoofShape::floor).unwrap_or_default());
-        Self(Arc::new(Plan { layout, nav, floors, roof, shell }))
+        let (beside, above) = layout.outer_floor();
+        nav.add(beside);
+        nav.add([roof.as_ref().map(RoofShape::floor).unwrap_or_default(), above].concat());
+        let outer = layout.outer_shapes();
+        Self(Arc::new(Plan { layout, nav, floors, roof, outer, shell }))
     }
 
     /// The same with another roof, for the editor. Much faster than making all of it again.
     pub fn with_roof(&self, roof: Option<Roof>) -> Self {
-        let Plan { layout, nav, floors, shell, .. } = &**self;
+        let Plan { layout, nav, floors, outer, shell, .. } = &**self;
         let shape = roof.as_ref().map(|roof| roof.shape(&layout.outline));
         let layout = Layout { roof, ..layout.clone() };
         let (mut nav, floors, shell) = (nav.without_roof(), floors.clone(), shell.clone());
-        nav.add(shape.as_ref().map(RoofShape::floor).unwrap_or_default());
-        Self(Arc::new(Plan { layout, nav, floors, roof: shape, shell }))
+        let (_, above) = layout.outer_floor();
+        nav.add([shape.as_ref().map(RoofShape::floor).unwrap_or_default(), above].concat());
+        Self(Arc::new(Plan { layout, nav, floors, roof: shape, outer: outer.clone(), shell }))
     }
 }
 

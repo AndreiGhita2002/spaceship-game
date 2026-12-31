@@ -8,6 +8,7 @@ use crate::{
     DECK_HEIGHT, DT, Gates, HANDS, Layout, Phase, Place, PlayerInput, Role, Tumble, WALL_THICKNESS,
     World,
     entities::Plan,
+    layout::CLIMBING,
     limbs::Fall,
     shapes::{self, Shape},
     systems::move_to,
@@ -137,7 +138,10 @@ impl World {
         }
         let limbs = WORST + (1.0 - WORST) * left / f32::max(all, 1.0);
         let braced = if self.entities.bodies[person].crouching { BRACED } else { 1.0 };
-        plan.climbing.speed * limbs * braced
+        // As fast as on ladders.
+        let speed = plan.climbing.speed;
+        let speed = if self.is_on_rungs(person) { speed.max(CLIMBING) } else { speed };
+        speed * limbs * braced
     }
 
     /// Height of someone's feet, relative to what they are on.
@@ -387,6 +391,8 @@ const FAR_THROW: f32 = 0.4;
 const SIDEWAYS: f32 = 0.5;
 /// People are thrown off by more than this, in metres per second, and braced ones by more than that.
 const GRIP: [f32; 2] = [1.5, 4.2];
+/// The same for those on rungs.
+const RUNG_GRIP: [f32; 2] = [4.5, 6.5];
 /// How much of the push those get who hang on a rope.
 const SWUNG: f32 = 0.5;
 /// Seconds of being pulled that people slip down by if they manage to hold on.
@@ -404,10 +410,11 @@ impl World {
             (THROW * severity).min(WORST_THROW) * (1.0 - (1.0 - FAR_THROW) * far)
         };
         let holding = (&self.entities.bodies, &self.entities.places).join();
-        let holding: Vec<(Entity, Climb, f32, bool)> = holding
+        let holding: Vec<(Entity, Climb, f32, bool, bool)> = holding
             .filter(|(_, (_, place))| place.on == ship)
             .filter_map(|(person, (body, place))| {
-                Some((person, body.climb?, push_at(place.pos), body.crouching))
+                let rungs = self.is_on_rungs(person);
+                Some((person, body.climb?, push_at(place.pos), body.crouching, rungs))
             })
             .collect();
         // Those who hang on ropes swing.
@@ -418,14 +425,15 @@ impl World {
             }
         }
         self.shake_roof(ship, |at| towards * push_at(at));
-        for (person, climb, push, braced) in holding {
+        for (person, climb, push, braced, rungs) in holding {
             let outwards = climb.out.dot(towards);
             let pull = push * outwards.max(SIDEWAYS * (1.0 - outwards.abs()));
-            if pull > GRIP[usize::from(braced)] {
+            let grip = if rungs { RUNG_GRIP } else { GRIP };
+            if pull > grip[usize::from(braced)] {
                 // Never into the hull.
                 let off = towards * push + climb.out * (0.8 - outwards * push).max(0.0);
                 self.fall_off(person, off, 0.15 * push);
-            } else if !braced && climb.into.is_none() {
+            } else if !braced && !rungs && climb.into.is_none() {
                 let lowest = bottom(&self.entities.structures[ship].layout);
                 let slipped = Climb { z: (climb.z - push * SLIP).max(lowest), ..climb };
                 self.entities.bodies[person].climb = Some(slipped);

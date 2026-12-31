@@ -52,7 +52,7 @@ const ROOF_TIME: f32 = 0.35;
 
 /// Whether someone is on one of the decks of what they are on, and not on its outside.
 fn on_a_deck(world: &World, who: Entity) -> bool {
-    !world.entities.bodies[who].is_overboard() && !world.is_on_roof(who)
+    !world.entities.bodies[who].is_overboard() && !world.is_outside_ship(who)
 }
 
 /// How dangerous it is where someone is, 0 or 1. For now only ships are safe.
@@ -344,10 +344,10 @@ impl Game {
             *time_left > 0.0
         });
         self.shake *= (-dt * 6.0).exp();
-        // Whoever falls off still sees the wall, to get hold of it again. And up on the roof, the view doesn't
+        // Whoever falls off still sees the wall, to get hold of it again. And on the roof and outer stairs, the view doesn't
         // turn, so that the same key leads further away from the rim.
         let falling = self.world().entities.bodies[self.me()].is_lost();
-        let on_roof = self.world().is_on_roof(self.me());
+        let on_roof = self.world().is_outside_ship(self.me());
         self.wall = self.wall_ahead().or(self.wall.filter(|_| falling || on_roof));
         self.orbit.update(input.take_turning(screen.y), self.wall, !on_roof || falling, dt);
         self.elevation = {
@@ -904,10 +904,10 @@ impl Game {
         });
         // It is dark outside, so climbers have lamps.
         let lamps = entities.places.iter().filter_map(|(who, there)| {
-            let out = view.wall_beside(who).or(view.is_on_roof(who).then_some(Vec2::ZERO))?;
+            let out = view.wall_beside(who).or(view.is_outside_ship(who).then_some(Vec2::ZERO))?;
             let there = Place { pos: there.pos + out * LAMP.x, ..*there };
             let at = there.pos.extend(view.feet_z(who) + LAMP.y);
-            let (range, power) = if view.is_on_roof(who) { ROOF_LAMP } else { (-8.0, 0.8) };
+            let (range, power) = if view.is_outside_ship(who) { ROOF_LAMP } else { (-8.0, 0.8) };
             let color = Vec3::new(1.0, 0.88, 0.65) * power;
             shows(view, place, there, at).then_some((there, at, range, color))
         });

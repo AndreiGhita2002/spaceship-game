@@ -11,9 +11,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use sim::{
     Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Finish, FloorKind, Frame, Hatch, Join,
-    Layout, LightKind, Machine, MachineKind, Material, Mood, NavMesh, NavPoint, Rect, Rng, Segment,
-    Ship, Slat, Stairs, StairsKind, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS,
-    WallKind, World, megastructure,
+    Layout, LightKind, Machine, MachineKind, Material, Mood, NavMesh, NavPoint, OUTER_RUN,
+    OUTER_WIDTH, OuterKind, OuterShape, RUNG_WIDTH, Rect, Rng, Segment, Ship, Slat, Stairs,
+    StairsKind, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, WallKind, World,
+    megastructure,
 };
 
 use crate::displays::{self, PanelId};
@@ -357,6 +358,14 @@ impl Scene {
                 self.fading(opacity, |scene| scene.add_stairs(stairs, viewer));
             }
         }
+        for way in &world.entities.structures[ship].outer {
+            let deck = way.decks[0];
+            let opacity = viewer.deck_opacity(deck);
+            if opacity > 0.0 {
+                let layer = if deck == viewer.deck { Layer::Ship } else { Layer::OtherDeck };
+                self.fading(opacity, |scene| scene.add_outer_way(way, layer));
+            }
+        }
     }
 
     /// A ship as it is from outside: closed, so that nobody sees what is where. For those who are on
@@ -389,6 +398,9 @@ impl Scene {
                 let above = on_deck(hatch.rect, z + shown, DECK_HEIGHT - shown, WALL_COLOR, layer);
                 self.solid_cubes.push(worn(WALL_WEAR, above));
             }
+        }
+        for way in &entities.structures[ship].outer {
+            self.add_outer_way(way, layer);
         }
         if let Some((roof, shape)) =
             layout.roof.as_ref().zip(entities.structures[ship].roof.as_ref())
@@ -876,6 +888,67 @@ impl Scene {
         for i in 0..RUNGS {
             let progress = (i as f32 + 0.5) / RUNGS as f32;
             add(at(progress, -half), at(progress, half));
+        }
+    }
+
+    /// Placeholders: bars, and steps with a handrail.
+    fn add_outer_way(&mut self, way: &OuterShape, layer: Layer) {
+        const THICK: f32 = 0.06;
+        let color = vec3(0.5, 0.45, 0.32);
+        let [low, high] = way.heights();
+        let skin = WALL_THICKNESS * 0.5;
+        let mut bar = |a: Vec3, b: Vec3| {
+            let rotation = Quat::from_rotation_arc(Vec3::Z, (b - a).normalize());
+            let size = vec3(THICK, THICK, a.distance(b));
+            let bar = tumbling(a.midpoint(b), size, rotation, color, layer);
+            self.solid_cubes.push(worn(0.45, bar));
+        };
+        if way.kind == OuterKind::Rungs {
+            const RUNGS: usize = 7;
+            let out = skin + 0.12;
+            for along in [-RUNG_WIDTH, RUNG_WIDTH] {
+                let rail = way.at(along, out);
+                bar(rail.extend(low), rail.extend(high));
+            }
+            for i in 0..RUNGS {
+                let z = low + (high - low) * (i as f32 + 0.5) / RUNGS as f32;
+                bar(way.at(-RUNG_WIDTH, out).extend(z), way.at(RUNG_WIDTH, out).extend(z));
+            }
+            return;
+        }
+        // Along the outer edge, as high as low walls.
+        let ([start, end], half) = (way.ends(), OUTER_RUN * 0.5);
+        let rail = [(start, low), (-half, low), (half, high), (end, high)];
+        let rail = rail.map(|(along, z)| way.at(along, OUTER_WIDTH - THICK).extend(z + 0.8));
+        for ends in rail.windows(2).filter(|ends| ends[0].distance(ends[1]) > 0.05) {
+            bar(ends[0], ends[1]);
+        }
+        for post in rail {
+            bar(post - Vec3::Z * 0.8, post);
+        }
+        for (joined, end) in way.joined.into_iter().zip([rail[0], rail[3]]) {
+            if !joined {
+                let wall = way.out * (OUTER_WIDTH - THICK - skin);
+                bar(end, end - wall.extend(0.0));
+            }
+        }
+        const STEPS: usize = 9;
+        let mut slab = |from: f32, to: f32, top: f32| {
+            let size = vec3(to - from, OUTER_WIDTH - skin, 0.1);
+            let pos = way.at((from + to) * 0.5, (OUTER_WIDTH + skin) * 0.5).extend(top - size.z);
+            let slab = instance(pos, size, way.up.to_angle(), color, layer);
+            self.solid_cubes.push(worn(0.45, slab));
+        };
+        for i in 0..STEPS {
+            let step = |i: usize| i as f32 / STEPS as f32;
+            let at = |i: usize| (step(i) - 0.5) * OUTER_RUN;
+            slab(at(i), at(i + 1), low + (high - low) * (step(i) + step(1) * 0.5));
+        }
+        if start < -half - 0.01 {
+            slab(start, -half, low);
+        }
+        if end > half + 0.01 {
+            slab(half, end, high);
         }
     }
 

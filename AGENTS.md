@@ -230,6 +230,17 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `roof.rs` in `render` draws the faces with wedges: about 320 for the usual roof, in every frame where a ship is closed. Its shadow is that of a box as
   high as the roof is on average (`RoofShape::average`), and roofs cast none on themselves.
 
+### Outer ways
+- `OuterWay` (`outer.rs`) is rungs or stairs on the hull, from one deck up to the next one or the roof, in `Floorplan::outer_ways` and in the
+  `Layout`. `OuterShape` is where it is, for walking, drawing and the editor. Looks are placeholders (`Scene::add_outer_way`).
+- Rungs are as fast as ladders and easier to hold on to in a crash (`World::is_on_rungs`). The rest of the hull can still be climbed.
+- Stairs are slopes in the navmesh, only along straight walls. Their ends connect to other stairs and to ramps on the same wall within a few metres.
+  People don't walk over their railing (`World::is_held_by_railing`), but jump, climb or are thrown over it. They are part of the
+  shell of the ship, but don't stop shots or climbers, and have no damage.
+- On them and on the roof people are outside (`World::is_outside_ship`): it is as dangerous, and the ship is closed to them.
+- `Floorplan::outer_problems` finds overlaps with machines and openings. Those can't be built. The editor can flip and mirror them.
+- `freighter` has both kinds, and the usual ship has rungs astern of the hatch.
+
 ### Bodies
 - A `BodyPlan` (`body.rs`) describes a kind of body as data: a tree of parts with joints, bones, health and a
   `Role`, and `Stance`s: how it moves with so many legs left. `creatures.rs` has the plans. A new creature is a new

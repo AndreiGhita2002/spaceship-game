@@ -6,8 +6,9 @@ use eframe::egui::{
 };
 use glam::{Vec2, vec2};
 use sim::{
-    Floorplan, MachineKind, Mount, Opening, OpeningKind, Prop, PropKind, RoofItemKind, Segment,
-    Slat, Stairs, StairsKind, WALL_THICKNESS, WallChoice, WallKind,
+    Floorplan, MachineKind, Mount, Opening, OpeningKind, OuterKind, OuterShape, OuterWay, Prop,
+    PropKind, RoofItemKind, Segment, Slat, Stairs, StairsKind, WALL_THICKNESS, WallChoice,
+    WallKind,
 };
 
 use crate::{
@@ -37,6 +38,8 @@ pub enum Tool {
     Mount(MachineKind),
     Prop(PropKind),
     Stairs(StairsKind),
+    /// On the hull, up from the deck that is open.
+    Outer(OuterKind),
     /// Gives `Editor::material` to walls and floors.
     Paint,
     /// Cuts rooms in two, with two clicks.
@@ -503,6 +506,13 @@ impl Editor {
         let wall = floor.walls.iter().rposition(|w| w.at.distance(at) < reach);
         // They are drawn outside of the hull.
         let mount = floor.mounts.iter().rposition(|m| m.at.distance(at) < reach.max(MOUNT_REACH));
+        // Those that start here come first.
+        let shapes = self.document.plan.outer_shapes();
+        let outer = |end: usize| {
+            let here = |s: &OuterShape| s.decks[end] == deck && s.slat().distance(at) < reach;
+            shapes.iter().rposition(here)
+        };
+        let outer = outer(0).or(outer(1));
         // Those on walls are painted instead.
         let stray = floor.materials.iter().rposition(|m| {
             let wall = document::closest_wall(&self.document.plan, deck, false, m.at);
@@ -514,6 +524,7 @@ impl Editor {
             .or(opening.map(|index| ObjectId::Opening { deck, index }))
             .or(wall.map(|index| ObjectId::Wall { deck, index }))
             .or(mount.map(|index| ObjectId::Mount { deck, index }))
+            .or(outer.map(ObjectId::Outer))
             .or(stray.map(|index| ObjectId::Material { deck, index }))
     }
 
@@ -573,7 +584,9 @@ impl Editor {
                 self.to_grid(at, free),
             ),
             Tool::Wall(_) => document::closest_wall(plan, deck, false, self.to_grid(at, free)),
-            Tool::Mount(_) => document::closest_wall(plan, deck, true, self.to_grid(at, free)),
+            Tool::Mount(_) | Tool::Outer(_) => {
+                document::closest_wall(plan, deck, true, self.to_grid(at, free))
+            }
             Tool::Cut => document::closest_wall(plan, deck, false, self.snap(at, free, &[])),
             Tool::Prop(_) | Tool::Stairs(_) | Tool::Select | Tool::Paint => self.to_grid(at, free),
             Tool::Raise | Tool::RaiseRoom | Tool::RoofItem(_) => self.to_grid(at, free),
@@ -824,6 +837,12 @@ fn place(
                 if deck + 1 < plan.decks.len() { deck } else { deck.saturating_sub(1) };
             plan.stairs.push(document::new_stairs(kind, upper_deck, at, Vec2::NEG_Y));
             ObjectId::Stairs(plan.stairs.len() - 1)
+        }
+        Tool::Outer(kind) => {
+            let upper_deck = deck.checked_sub(1);
+            let at = document::tidy(at);
+            plan.outer_ways.push(OuterWay { kind, upper_deck, at, clockwise: false });
+            ObjectId::Outer(plan.outer_ways.len() - 1)
         }
     };
     Some(id)

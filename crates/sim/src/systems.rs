@@ -301,13 +301,18 @@ pub(crate) fn walk(
 fn go(world: &mut World, person: Entity, step: Vec2) {
     let from = world.entities.places[person];
     let (mut to, mut fall) = world.advance(person, step);
+    if matches!(fall, limbs::Fall::Out(_)) && world.is_held_by_railing(person) {
+        (to, fall) = (world.walk(from, step), limbs::Fall::None);
+    }
     // Whoever starts right at the edge of something has no speed yet to get over it.
     let blocked = to.pos.distance(from.pos + step) > step.length() * 0.3 && step.length() > 1e-4;
     let crouching = world.entities.bodies[person].crouching;
     if blocked && fall == limbs::Fall::None && world.in_control(person) {
         let further = world.advance(person, step.normalize() * 0.1);
         let down = from.deck == Layout::ROOF && matches!(further.1, limbs::Fall::Onto(_));
-        if down || crouching && matches!(further.1, limbs::Fall::Out(_)) {
+        let over_railing = world.entities.bodies[person].in_air()
+            && world.entities.structures[from.on].is_on_outer_stairs(from);
+        if down || (crouching || over_railing) && matches!(further.1, limbs::Fall::Out(_)) {
             (to, fall) = further;
         }
     }

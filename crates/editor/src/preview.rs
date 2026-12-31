@@ -27,6 +27,9 @@ pub fn draw(brush: &Brush, layout: &Layout, deck: usize) {
     for s in layout.stairs.iter().filter(|s| s.upper_deck == deck || s.upper_deck + 1 == deck) {
         brush.stairs(s, s.upper_deck == deck);
     }
+    for shape in layout.outer_shapes().iter().filter(|shape| shape.decks.contains(&deck)) {
+        brush.outer_way(shape, deck, Color32::from_gray(220));
+    }
     for segment in &floor.segments {
         let color = match segment.kind {
             BlockKind::Window => Color32::from_rgb(110, 200, 255),

@@ -341,11 +341,13 @@ impl Editor {
     }
 
     pub fn select(&mut self, selection: Selection) {
-        let stairs = match selection {
-            Selection::Object(ObjectId::Stairs(i)) => self.document.plan.stairs.get(i),
+        let plan = &self.document.plan;
+        let ways = match selection {
+            Selection::Object(ObjectId::Stairs(i)) => plan.stairs.get(i).map(|s| s.upper_deck),
+            Selection::Object(ObjectId::Outer(i)) => plan.outer_ways.get(i).map(|w| w.decks()[0]),
             _ => None,
         };
-        let deck = selection.deck().or(stairs.map(|s| s.upper_deck));
+        let deck = selection.deck().or(ways);
         self.show_deck(deck.unwrap_or(self.deck));
         if selection.is_on_roof() {
             self.show_roof_plan();

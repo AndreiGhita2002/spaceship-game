@@ -167,6 +167,40 @@ fn rooms_are_drawn_by_clicking_their_corners() {
 }
 
 #[test]
+fn outer_ways_snap_to_the_hull_and_can_be_flipped_and_mirrored() {
+    let mut stage = Stage::small();
+    stage.editor.show_deck(1);
+    stage.editor.tool = Tool::Outer(sim::OuterKind::Stairs);
+    stage.click(vec2(7.8, 1.0));
+    let way = |stage: &Stage, index: usize| stage.editor.document.plan.outer_ways[index];
+    let placed = way(&stage, 0);
+    assert_eq!((placed.at, placed.upper_deck), (vec2(7.0, 1.0), Some(0)));
+    assert_eq!(stage.editor.selection, Some(Selection::Object(ObjectId::Outer(0))));
+    stage.key(Key::R, Modifiers::NONE);
+    assert!(way(&stage, 0).clockwise && !placed.clockwise);
+    let plan = &mut stage.editor.document.plan;
+    assert_eq!(document::mirror_outer(plan, 0), 1);
+    assert_eq!((plan.outer_ways[1].at, plan.outer_ways[1].clockwise), (vec2(-7.0, 1.0), false));
+    // Dragged along the hull, in front of an engine.
+    document::move_object(plan, ObjectId::Outer(1), vec2(-3.0, -14.0));
+    assert_eq!(plan.outer_ways[1].at, vec2(-3.0, -12.0));
+    plan.outer_ways[1].upper_deck = None;
+    let problem = crate::problems::problems(plan)
+        .into_iter()
+        .find(|problem| problem.at == Some(Selection::Object(ObjectId::Outer(1))));
+    assert!(problem.unwrap().text.contains("engine"));
+    // From the top deck they go to the roof.
+    stage.editor.select(Selection::Object(ObjectId::Outer(0)));
+    assert_eq!(stage.editor.deck, 1);
+    stage.editor.show_deck(0);
+    stage.editor.tool = Tool::Outer(sim::OuterKind::Rungs);
+    stage.click(vec2(7.8, 8.0));
+    assert_eq!(way(&stage, 2).upper_deck, None);
+    document::remove_deck(&mut stage.editor.document.plan, 1);
+    assert_eq!(stage.editor.document.plan.outer_ways.len(), 2, "only those from and to it");
+}
+
+#[test]
 fn objects_are_placed_turned_and_deleted() {
     let mut stage = Stage::small();
     stage.editor.tool = Tool::Mount(MachineKind::Turret(0));
@@ -667,10 +701,11 @@ fn random_input_breaks_nothing() {
                         Tool::Wall(sim::WallKind::Partition),
                         Tool::Mount(MachineKind::Camera(0)),
                         Tool::Stairs(sim::StairsKind::Ladder),
+                        Tool::Outer(sim::OuterKind::Stairs),
                         Tool::Paint,
                         Tool::Paint,
                         Tool::Cut,
-                    ][rng.below(10) as usize];
+                    ][rng.below(11) as usize];
                     stage.editor.binding = rng.below(3) == 0;
                 }
             }

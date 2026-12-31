@@ -2,8 +2,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AGENT_RADIUS, Condition, Finish, Gates, Ledge, Material, NavMesh, NavPolygon, Prop, PropKind,
-    Rect, Rng, Roof, RoomKind, Slat, Toughness, WallKind,
+    AGENT_RADIUS, Condition, Finish, Gates, Ledge, Material, NavMesh, NavPolygon, OuterWay, Prop,
+    PropKind, Rect, Rng, Roof, RoomKind, Slat, Toughness, WallKind,
     maze::{Maze, Run},
     shapes::{self, Shape},
 };
@@ -414,6 +414,8 @@ pub struct Layout {
     /// From the top down: deck 0 has its floor at z = 0.
     pub decks: Vec<Deck>,
     pub stairs: Vec<Stairs>,
+    /// On the outside of the hull.
+    pub outer_ways: Vec<OuterWay>,
     /// Of ships. Surfaces outside have none.
     pub roof: Option<Roof>,
 }
@@ -421,7 +423,7 @@ pub struct Layout {
 /// Vertical distance between two decks.
 pub const DECK_HEIGHT: f32 = 2.5;
 /// How fast people get up and down ladders, in metres per second.
-const CLIMBING: f32 = 1.6;
+pub(crate) const CLIMBING: f32 = 1.6;
 
 pub const WALL_THICKNESS: f32 = 0.3;
 /// Of walls that don't belong to a room.
@@ -459,7 +461,15 @@ impl Layout {
         let min = outline.iter().copied().reduce(Vec2::min).unwrap_or_default();
         let max = outline.iter().copied().reduce(Vec2::max).unwrap_or_default();
         let hull = Rect { min, max };
-        let mut layout = Self { seed: 0, outline, hull, decks, stairs: Vec::new(), roof: None };
+        let mut layout = Self {
+            seed: 0,
+            outline,
+            hull,
+            decks,
+            stairs: Vec::new(),
+            outer_ways: Vec::new(),
+            roof: None,
+        };
         let outline = &layout.outline;
         for segment in layout.decks.iter_mut().flat_map(|deck| &mut deck.segments) {
             let at_edge = |p: &Vec2| shapes::nearest(outline, *p).distance.abs() < 0.01;
@@ -491,6 +501,11 @@ impl Layout {
             rect,
             down: Vec2::NEG_Y,
         });
+        // Up the starboard side, astern of the hatch.
+        for upper_deck in [Some(0), None] {
+            let at = vec2(6.0, -4.0);
+            ship.outer_ways.push(OuterWay { at, upper_deck, ..OuterWay::default() });
+        }
         ship.roof = Some(Roof::default());
         ship
     }
@@ -561,7 +576,7 @@ impl Layout {
         let large = machines.filter(|spot| !small(spot.kind));
         let outside = large.filter(|spot| !self.covers(spot.shape.middle));
         let shapes = outside.map(|spot| spot.shape.corners().to_vec());
-        [self.outline.clone()].into_iter().chain(shapes).collect()
+        [self.outline.clone()].into_iter().chain(shapes).chain(self.outer_shell()).collect()
     }
 
     /// The floor of a deck, without the holes for stairs, in convex pieces, and which room each is in.

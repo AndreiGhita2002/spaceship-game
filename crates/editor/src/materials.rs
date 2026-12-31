@@ -57,7 +57,12 @@ impl Walls {
 
 /// Only what decides where walls are, so that no other mistakes get in the way.
 fn bare(plan: &Floorplan) -> Floorplan {
-    let mut plan = Floorplan { name: String::new(), needs: Vec::new(), ..plan.clone() };
+    let mut plan = Floorplan {
+        name: String::new(),
+        needs: Vec::new(),
+        outer_ways: Vec::new(),
+        ..plan.clone()
+    };
     for deck in &mut plan.decks {
         for room in &mut deck.rooms {
             room.can_be = vec![Choice { kind: RoomKind::Corridor, weight: 1.0 }];
