@@ -268,7 +268,7 @@ fn ladders_are_climbed_slowly_from_their_ends() {
         let input = sim::PlayerInput { movement: way, ..Default::default() };
         let mut last = floor(&world);
         for tick in 0..400 {
-            world.step(&std::collections::BTreeMap::from([(player, input)]));
+            world.step(&std::collections::BTreeMap::from([(player, input.clone())]));
             let z = floor(&world);
             assert!((z - last).abs() < 0.35, "jumped from {last} to {z}");
             last = z;
@@ -288,7 +288,7 @@ fn ladders_are_climbed_slowly_from_their_ends() {
     world.entities.places[me].deck = 1;
     let input = sim::PlayerInput { movement: -side, ..Default::default() };
     for _ in 0..60 {
-        world.step(&std::collections::BTreeMap::from([(player, input)]));
+        world.step(&std::collections::BTreeMap::from([(player, input.clone())]));
     }
     assert!(!ladder.rect.contains(world.entities.places[me].pos));
     assert_eq!(floor(&world), -sim::DECK_HEIGHT);
@@ -308,4 +308,30 @@ fn walls_can_be_built_alone() {
     plan.decks[0].openings.clear();
     assert!(plan.build(3).is_err());
     assert!(plan.walls().is_ok());
+}
+
+#[test]
+fn ships_can_be_added_wherever_the_player_is() {
+    let new = Floorplan::demo().build(5).unwrap();
+    for biome in sim::Biome::ALL {
+        let mut world = World::demo(1);
+        world.change_biome(biome);
+        world.join(sim::PlayerId(0));
+        let ships = |w: &World| w.entities.ships.entities().count();
+        let before = ships(&world);
+        // Several in a row, all in places of their own.
+        for i in 1..=3 {
+            let new_ship = Some(Box::new(new.clone()));
+            let mut input = sim::PlayerInput { new_ship, ..Default::default() };
+            world.step(&[(sim::PlayerId(0), input.clone())].into());
+            assert_eq!(ships(&world), before + i, "{biome:?}");
+            // It is only for whoever runs the server, and only happens once.
+            assert_eq!(World::held(&input).new_ship, None);
+            World::restrict(&mut input);
+            assert_eq!(input.new_ship, None);
+        }
+        let hits = (0..60).flat_map(|_| world.step(&Default::default()));
+        let hits = hits.filter(|event| matches!(event, sim::Event::Impact { .. })).count();
+        assert_eq!(hits, 0, "something is inside of something else: {biome:?}");
+    }
 }

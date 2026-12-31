@@ -157,6 +157,55 @@ impl World {
         spawn_ship(&mut self.entities, layout, frame)
     }
 
+    /// Somewhere free for a ship, as close as possible to `near`, which is a ship or a surface, and
+    /// turned the same way. Nothing solid is on the way there.
+    pub fn place_for(&self, layout: &Layout, near: Entity) -> Option<Frame> {
+        const STEP: f32 = 4.0;
+        const FURTHEST: f32 = 160.0;
+        const DIRECTIONS: usize = 16;
+        let entities = &self.entities;
+        // Circles are enough, as there is a lot of space.
+        let circle = |layout: &Layout, frame: &Frame| {
+            let middle = frame.to_world(layout.hull.center().extend(0.0)).truncate();
+            (middle, layout.hull.size().length() * 0.5)
+        };
+        let from = entities.frames.get(near)?;
+        // Ships fly at the same height, wherever the player is.
+        let height =
+            entities.ships.entities().next().map_or(0.0, |ship| entities.frames[ship].pos.z);
+        let mut taken: Vec<(Vec2, f32)> = (&entities.structures, &entities.frames)
+            .join()
+            .map(|(_, (structure, frame))| circle(&structure.layout, frame))
+            .collect();
+        taken.extend(entities.columns.values().map(|column| (column.pos, column.radius)));
+        taken.extend(entities.debris.values().map(|debris| (debris.pos, debris.radius)));
+        let obstacles = || entities.obstacles.values().map(|obstacle| obstacle.shape);
+        let is_free = |frame: &Frame| {
+            let (middle, radius) = circle(layout, frame);
+            let radius = radius + SHIP_GAP * 0.5;
+            let beyond = self.biome.wall().is_some_and(|x| middle.x + radius > x);
+            // Otherwise it could be on the other side of the walls around a sector.
+            let start = from.pos.truncate();
+            let way = (0..=20).map(|i| start.lerp(middle, i as f32 / 20.0));
+            let mut on_way =
+                obstacles().flat_map(|shape| way.clone().map(move |p| shape.distance(p)));
+            !beyond
+                && taken.iter().all(|(other, size)| other.distance(middle) > size + radius)
+                && obstacles().all(|shape| shape.distance(middle) > radius)
+                && on_way.all(|distance| distance > 0.0)
+        };
+        let rings = 1..=(FURTHEST / STEP) as usize;
+        let mut places = rings.flat_map(|ring| {
+            (0..DIRECTIONS).map(move |i| {
+                // First to starboard.
+                let angle = from.heading + i as f32 * std::f32::consts::TAU / DIRECTIONS as f32;
+                let pos = from.pos.truncate() + Vec2::from_angle(angle) * ring as f32 * STEP;
+                Frame { heading: from.heading, ..Frame::at(pos.extend(height)) }
+            })
+        });
+        places.find(is_free)
+    }
+
     fn add_debris(&mut self) {
         for piece in debris::field(self.seed) {
             let entity = self.entities.spawn();
@@ -666,7 +715,8 @@ impl Simulation for World {
             knock: None,
             wreck: None,
             blind: None,
-            ..*input
+            new_ship: None,
+            ..input.clone()
         }
     }
 
@@ -685,7 +735,8 @@ impl Simulation for World {
             wreck: newer.wreck.or(older.wreck),
             blind: newer.blind.or(older.blind),
             biome: newer.biome.or(older.biome),
-            ..*newer
+            new_ship: newer.new_ship.clone().or_else(|| older.new_ship.clone()),
+            ..newer.clone()
         }
     }
 
@@ -696,5 +747,6 @@ impl Simulation for World {
         input.knock = None;
         input.wreck = None;
         input.blind = None;
+        input.new_ship = None;
     }
 }

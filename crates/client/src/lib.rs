@@ -21,6 +21,7 @@ mod noise;
 mod passages;
 mod renderer;
 mod scene;
+mod ship_file;
 mod sounds;
 mod vision;
 

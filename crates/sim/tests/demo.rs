@@ -140,7 +140,7 @@ fn shots(events: &[Event]) -> usize {
 
 /// Pulls the trigger once, and waits for the bullets to arrive.
 fn shoot(world: &mut World, input: PlayerInput) -> Vec<Event> {
-    let mut events = run(world, 1, PlayerInput { fire: true, ..input });
+    let mut events = run(world, 1, PlayerInput { fire: true, ..input.clone() });
     events.extend(run(world, 40, PlayerInput { fire: false, ..input }));
     events
 }
@@ -188,17 +188,17 @@ fn gun_kills_npc_and_leaves_corpse() {
     let npc = world.npc_id();
     world.entities.places[me].pos = vec2(2.6, 4.2);
     let fire = PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() };
-    assert!(run(&mut world, 5, fire).is_empty(), "fired without holding the gun");
+    assert!(run(&mut world, 5, fire.clone()).is_empty(), "fired without holding the gun");
 
     let whole = world.health(npc);
     run(&mut world, 1, gun());
-    let events = shoot(&mut world, fire);
+    let events = shoot(&mut world, fire.clone());
     assert_eq!(shots(&events), 1);
     assert!(matches!(hits(&events)[..], [Some((hit, _))] if hit == npc));
     assert_eq!(world.health(npc), whole - Item::Pistol.gun().unwrap().damage);
 
     for _ in 0..11 {
-        shoot(&mut world, fire);
+        shoot(&mut world, fire.clone());
     }
     assert!(!world.alive(npc));
     let corpse = world.entities.places[npc];
@@ -1301,7 +1301,7 @@ fn jumping_comes_back_down_and_needs_a_leg() {
             let part = part(&world, me, name);
             world.sever(me, part, Vec2::ZERO).unwrap();
         }
-        run(&mut world, 1, jump);
+        run(&mut world, 1, jump.clone());
         let mut highest = 0.0_f32;
         for _ in 0..90 {
             run(&mut world, 1, PlayerInput::default());
@@ -1345,7 +1345,7 @@ fn crouching_in_a_jump_lunges_and_then_takes_a_while_to_get_up() {
     let mut ticks = 0;
     let mut lowest = f32::MAX;
     while !world.in_control(me) {
-        let shots = world.step(&BTreeMap::from([(P1, all)]));
+        let shots = world.step(&BTreeMap::from([(P1, all.clone())]));
         let landed = |event: &Event| matches!(event, Event::Landed { .. });
         assert!(shots.iter().all(landed) || world.in_control(me));
         let head = part(&world, me, "head");
@@ -1416,14 +1416,14 @@ fn everyone_gets_up_after_being_knocked_down() {
 #[test]
 fn walking_spoils_aim_at_once_and_standing_brings_it_back_slowly() {
     let still = PlayerInput::default();
-    let crouched = PlayerInput { crouch: true, ..still };
+    let crouched = PlayerInput { crouch: true, ..still.clone() };
     for item in [Item::Pistol, Item::Rifle, Item::Shotgun] {
         let (mut world, me) = world();
         world.entities.places[me].pos = vec2(-3.0, 6.0);
         run(&mut world, 1, pick(item));
-        run(&mut world, 60, still);
+        run(&mut world, 60, still.clone());
         let best = world.spread(me);
-        run(&mut world, 60, crouched);
+        run(&mut world, 60, crouched.clone());
         assert_eq!(world.spread(me), best, "crouching does not make it better than standing");
 
         run(&mut world, 20, walk(1.0, 0.0));
@@ -1432,22 +1432,22 @@ fn walking_spoils_aim_at_once_and_standing_brings_it_back_slowly() {
         let ticks = |input: PlayerInput| {
             let mut world = world.clone();
             let needed = (0..600).find(|_| {
-                run(&mut world, 1, input);
+                run(&mut world, 1, input.clone());
                 world.spread(me) == best
             });
             needed.unwrap()
         };
-        let (standing, crouching) = (ticks(still), ticks(crouched));
+        let (standing, crouching) = (ticks(still.clone()), ticks(crouched.clone()));
         assert!((25..100).contains(&standing), "{item:?}: {standing} ticks");
         assert!(crouching * 3 < standing * 2, "{item:?}: {crouching} and {standing} ticks");
-        assert!(ticks(PlayerInput { crouch: true, ..still }) > 10);
+        assert!(ticks(PlayerInput { crouch: true, ..still.clone() }) > 10);
 
-        run(&mut world, 1, PlayerInput { jump: true, ..still });
-        run(&mut world, 5, still);
+        run(&mut world, 1, PlayerInput { jump: true, ..still.clone() });
+        run(&mut world, 5, still.clone());
         let jumping = world.spread(me);
         assert!(jumping > walking, "{item:?}: {jumping}");
-        run(&mut world, 1, crouched);
-        run(&mut world, 60, still);
+        run(&mut world, 1, crouched.clone());
+        run(&mut world, 60, still.clone());
         assert!(!world.in_control(me), "still lying there after a lunge");
         assert_eq!(world.spread(me), jumping);
     }
@@ -1466,7 +1466,7 @@ fn guns_run_out_and_can_be_reloaded() {
         let loaded =
             |w: &World| w.entities.crews[me].shooting.loaded[w.entities.crews[me].selected];
         run(&mut world, 1, pick(item));
-        let held = run(&mut world, 60, fire);
+        let held = run(&mut world, 60, fire.clone());
         assert_eq!(shots(&held) > 1, gun.automatic, "{item:?}");
         run(&mut world, 60, PlayerInput::default());
         while loaded(&world) > 0 {
@@ -1475,11 +1475,11 @@ fn guns_run_out_and_can_be_reloaded() {
             run(&mut world, 60, PlayerInput::default());
             assert_eq!((shots(&events), loaded(&world)), (1, before - 1), "{item:?}");
         }
-        let empty = run(&mut world, 30, fire);
+        let empty = run(&mut world, 30, fire.clone());
         assert_eq!((shots(&empty), noises(&empty, GunNoise::Empty)), (0, 1), "{item:?}: one click");
 
         run(&mut world, 1, PlayerInput::default());
-        let mut events = run(&mut world, 1, reload);
+        let mut events = run(&mut world, 1, reload.clone());
         let rounds = if gun.shells { gun.magazine as f32 } else { 1.0 };
         let needed = (gun.reload * rounds * 60.0) as u32;
         events.extend(run(&mut world, needed - 10, PlayerInput::default()));
@@ -1488,11 +1488,11 @@ fn guns_run_out_and_can_be_reloaded() {
         assert_eq!(loaded(&world), gun.magazine, "{item:?}");
         assert_eq!(noises(&events, GunNoise::Reload), 1);
         assert_eq!(noises(&events, GunNoise::Loaded), 1);
-        assert!(run(&mut world, 1, reload).is_empty(), "already full");
+        assert!(run(&mut world, 1, reload.clone()).is_empty(), "already full");
         assert_eq!(shots(&shoot(&mut world, PlayerInput::default())), 1);
 
         // Putting it away stops that.
-        run(&mut world, 1, reload);
+        run(&mut world, 1, reload.clone());
         run(&mut world, 1, PlayerInput { slot: Some(HANDS), ..Default::default() });
         run(&mut world, 300, pick(item));
         assert_eq!(loaded(&world), gun.magazine - 1);
@@ -1522,16 +1522,16 @@ fn bullets_take_time_so_people_can_get_out_of_the_way() {
     let aim = PlayerInput { aim: FRAC_PI_2, fire: true, ..Default::default() };
 
     let mut moved = world.clone();
-    run(&mut world, 1, aim);
+    run(&mut world, 1, aim.clone());
     let bullet = *world.entities.bullets.values().next().unwrap();
     let flown = bullet.at(world.tick, 0.0).distance(bullet.from);
     assert!((flown - 110.0 / 60.0).abs() < 0.01, "{flown}");
-    let still = PlayerInput { fire: false, ..aim };
-    let hit = hits(&run(&mut world, 20, still));
+    let still = PlayerInput { fire: false, ..aim.clone() };
+    let hit = hits(&run(&mut world, 20, still.clone()));
     assert!(matches!(hit[..], [Some((who, _))] if who == target), "{hit:?}");
     assert!(world.entities.bullets.is_empty());
 
-    run(&mut moved, 4, aim);
+    run(&mut moved, 4, aim.clone());
     moved.entities.places[target].pos.x += 3.0;
     assert!(hits(&run(&mut moved, 30, still)).iter().all(Option::is_none));
 }
@@ -1547,14 +1547,14 @@ fn shots_stay_in_the_circle_and_fill_it() {
     let sight = Some(Sight { from, dir: goal - from });
     let aim = (goal.truncate() - vec2(0.0, -14.0)).to_angle();
     let input = PlayerInput { sight, aim, ..Default::default() };
-    run(&mut world, 60, input);
+    run(&mut world, 60, input.clone());
     let circle = world.aim(me, sight, 0.0, 0.0);
     assert!(circle.center.distance(goal) < 0.01, "{}", circle.center);
     let sight = circle.sight;
     let mut furthest = 0.0_f32;
     for _ in 0..6 {
-        let events = shoot(&mut world, input);
-        run(&mut world, 60, input);
+        let events = shoot(&mut world, input.clone());
+        run(&mut world, 60, input.clone());
         for event in events {
             let Event::Hit { to, .. } = event else { continue };
             assert!(to.z.abs() < 0.01, "on the floor: {to}");
@@ -1576,11 +1576,11 @@ fn low_clutter_stops_low_bullets_only() {
     let there = Place { on, deck: 0, pos: vec2(-6.2, 7.4) };
     let target = world.add_body(creatures::human(), there, 0.0);
     let ready = PlayerInput { aim: FRAC_PI_2, ..gun() };
-    run(&mut world, 60, ready);
+    run(&mut world, 60, ready.clone());
     let from = world.pose(me, 0.0).hold.z;
     let at = |height: f32| (height - from) / 7.4;
     let straight = PlayerInput { slope: at(1.1), aim: FRAC_PI_2, ..Default::default() };
-    let hit = hits(&shoot(&mut world, straight));
+    let hit = hits(&shoot(&mut world, straight.clone()));
     assert!(matches!(hit[..], [Some((who, _))] if who == target), "{hit:?}");
     run(&mut world, 60, ready);
     assert_eq!(hits(&shoot(&mut world, PlayerInput { slope: at(0.25), ..straight })), [None]);
@@ -1629,10 +1629,10 @@ fn nobody_crawls_with_full_hands() {
     let hands = PlayerInput { slot: Some(HANDS), ..Default::default() };
     let (pistol, rifle, shotgun) = (gun(), pick(Item::Rifle), pick(Item::Shotgun));
     let legs = ["left leg", "right leg"];
-    assert!(moved(&legs, hands) && moved(&legs, pistol));
-    assert!(!moved(&legs, rifle) && !moved(&legs, shotgun));
+    assert!(moved(&legs, hands.clone()) && moved(&legs, pistol.clone()));
+    assert!(!moved(&legs, rifle.clone()) && !moved(&legs, shotgun));
     let one_arm = ["left leg", "right leg", "left arm"];
-    assert!(moved(&one_arm, hands) && !moved(&one_arm, pistol) && !moved(&one_arm, rifle));
+    assert!(moved(&one_arm, hands) && !moved(&one_arm, pistol) && !moved(&one_arm, rifle.clone()));
     // Hopping doesn't take hands.
     assert!(moved(&["left leg"], rifle));
 }
@@ -1838,9 +1838,9 @@ fn a_wrench_repairs_walls_and_machines() {
     let wall = segment_at(&world, 0, vec2(-3.0, 5.0));
     let ship = world.ship_id();
     let wrench = PlayerInput { fire: true, aim: -FRAC_PI_2, ..pick(Item::Wrench) };
-    assert!(run(&mut world, 60, wrench).is_empty(), "nothing to do");
+    assert!(run(&mut world, 60, wrench.clone()).is_empty(), "nothing to do");
     set_health(&mut world, wall, 0);
-    let events = run(&mut world, 8 * TICK_RATE, wrench);
+    let events = run(&mut world, 8 * TICK_RATE, wrench.clone());
     let done = |e: &Event| matches!(e, Event::Repair { done: true, .. });
     assert_eq!(events.iter().filter(|e| done(e)).count(), 1);
     assert_eq!(world.state(Target::Segment(ship, wall)), 1.0);
@@ -1910,7 +1910,7 @@ fn both_helms_steer_the_ship() {
         world.entities.places[person].pos = pos;
     }
     let step = |world: &mut World, inputs: [PlayerInput; 2]| {
-        world.step(&BTreeMap::from([(P1, inputs[0]), (PlayerId(2), inputs[1])]));
+        world.step(&BTreeMap::from([(P1, inputs[0].clone()), (PlayerId(2), inputs[1].clone())]));
     };
     step(&mut world, [interact(), interact()]);
     for person in [me, other] {
@@ -1920,9 +1920,9 @@ fn both_helms_steer_the_ship() {
     // Whoever does nothing doesn't get in the way of the other.
     let forward = walk(0.0, 1.0);
     let mut speed = 0.0;
-    for inputs in [[forward, walk(0.0, 0.0)], [walk(0.0, 0.0), forward]] {
+    for inputs in [[forward.clone(), walk(0.0, 0.0)], [walk(0.0, 0.0), forward]] {
         for _ in 0..60 {
-            step(&mut world, inputs);
+            step(&mut world, inputs.clone());
         }
         let now = world.frame().vel.length();
         assert!(now > speed + 0.1, "{now} after {speed}");
@@ -2109,11 +2109,11 @@ fn turrets_shoot_other_ships_and_need_repairs() {
     let other = world.add_ship(Layout::demo(), Frame::at(vec3(40.0, -9.0, 0.0)));
     let before = world.entities.walls[other].clone();
     let input = PlayerInput { aim: 0.0, fire: true, ..Default::default() };
-    let shot = shots(&run(&mut world, 300, input));
+    let shot = shots(&run(&mut world, 300, input.clone()));
     assert_ne!(world.entities.walls[other], before);
     let turret = world.turret(world.ship_id(), 1).unwrap();
     world.entities.machines[turret].health *= 0.3;
-    assert!((1..shot).contains(&shots(&run(&mut world, 300, input))));
+    assert!((1..shot).contains(&shots(&run(&mut world, 300, input.clone()))));
     world.entities.machines[turret].health = 0.0;
     assert_eq!(shots(&run(&mut world, 300, input)), 0);
 }

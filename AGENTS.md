@@ -167,7 +167,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Any side of any segment of wall, and the floor of any room, can have a `Material` (`DeckPlan::materials`, `RoomPlan::floor`). That is only how it
   looks: how strong a wall is comes from its `WallKind`. Without one it is worn metal.
 - Camera screens are an `OpeningKind::Screen`, bound to a camera among the mounts by its number. Several can show the same one.
-- Files (`floorplan_file.rs`, feature `files`, not in browsers) have a version. **After changing what is saved, raise `VERSION` and add an upgrade.**
+- `Floorplan::walls` makes only the walls, which is quick, and `start_building` builds a ship in small parts, for the editor.
+- In debug mode, the settings have a button that adds a ship from a file (`ship_file.rs`), as `ship:FILE` does in scripts. It goes through
+  `PlayerInput::new_ship`, and `World::place_for` finds a free place close to the player.
+- The game and the editor share `sim`, and must not depend on each other. Check with `cargo tree`.
+- Files (`floorplan_file.rs`, feature `files`) have a version. **After changing what is saved, raise `VERSION` and add an upgrade.**
 - Decorations (`decor.rs` in the client) are pipes, vents and so on. The sim doesn't know them: every client makes the same ones from
   `Layout::seed`, and shows as many as the `Detail` setting says (`--detail high`). Less detail is always a part of more. They must stay thin and never
   look like cover, so that nobody gets an advantage by switching them off. Those on damaged walls disappear.

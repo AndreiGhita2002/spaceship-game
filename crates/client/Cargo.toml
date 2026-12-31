@@ -12,7 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 engine = { path = "../engine" }
-sim = { path = "../sim" }
+sim = { path = "../sim", features = ["files"] }
+# Asks for files, also in browsers.
+rfd = "0.18"
 glam.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
@@ -24,7 +26,6 @@ egui-wgpu = "0.38"
 egui-winit = { version = "0.38", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-sim = { path = "../sim", features = ["files"] }
 wgpu = "30"
 # Sound. Needs the ALSA headers on Linux. Browsers have their own.
 cpal = "0.18"

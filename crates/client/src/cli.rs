@@ -89,6 +89,7 @@ A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
   respawn                 get a new body
   wreck:100               hit the closest wall or machine this hard
   camera:1                damage this camera of the ship; the third time destroys it
+  ship:FILE               add a ship built from this floorplan, or from the freighter
   knock:180               throw the player this way, compared to where they look
   zoom:-3                 turn the mouse wheel; negative zooms out
   wait:1                  do nothing for a second
@@ -109,6 +110,7 @@ enum Step {
     Respawn,
     Wreck(f32),
     Blind(f32),
+    Ship(String),
     Zoom(f32),
     Wait(f32),
 }
@@ -445,6 +447,7 @@ fn parse_script(script: &str) -> Result<Vec<Step>, String> {
 fn parse_step(step: &str) -> Result<Step, String> {
     let (name, value) = match step.split_once(':') {
         Some(("part", part)) => return Ok(Step::Part(part.replace('-', " "))),
+        Some(("ship", file)) => return Ok(Step::Ship(file.into())),
         Some(("mouse", at)) => {
             if !at.contains(',') {
                 return Ok(Step::Follow(at.replace('-', " ")));
@@ -558,6 +561,11 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
             }
             Step::Blind(camera) => {
                 settings.blind = Some((*camera as u8).saturating_sub(1));
+                advance(&mut input, &mut settings, 0.0)?;
+            }
+            Step::Ship(file) => {
+                let ship = floorplan(file)?.build(options.ship_seed)?;
+                settings.new_ship = Some(Box::new(ship));
                 advance(&mut input, &mut settings, 0.0)?;
             }
             Step::Zoom(amount) => input.scroll += amount,

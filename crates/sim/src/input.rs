@@ -4,11 +4,11 @@ use engine::Entity;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Biome, Item, Sight};
+use crate::{Biome, Item, Layout, Sight};
 
 /// Everything a player can ask for in one tick. This is what clients send. Directions are relative
 /// to the frame the player is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlayerInput {
     /// Walking direction, or ship controls while piloting.
     pub movement: Vec2,
@@ -41,6 +41,8 @@ pub struct PlayerInput {
     pub blind: Option<u8>,
     /// Throws the player this way, as an angle from where they look. For debugging.
     pub knock: Option<f32>,
+    /// Puts another ship close to the player, see `World::place_for`. For debugging, like `noclip`.
+    pub new_ship: Option<Box<Layout>>,
 }
 
 impl PlayerInput {

@@ -428,6 +428,7 @@ impl Game {
             knock: settings.knock.take(),
             wreck: settings.wreck.take(),
             blind: settings.blind.take(),
+            new_ship: settings.new_ship.take(),
             respawn: std::mem::take(&mut settings.respawn),
             toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });

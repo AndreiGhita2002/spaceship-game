@@ -82,7 +82,9 @@ fn players(
 ) -> Controls {
     let mut controls = Controls::new();
     for (player, person) in world.players.clone() {
-        let Some(input) = inputs.get(&player).map(|input| input.sanitised()) else { continue };
+        let Some(input) = inputs.get(&player).cloned().map(PlayerInput::sanitised) else {
+            continue;
+        };
         if let Some(part) = input.toggle_part {
             toggle_part(world, person, part.into());
         }
@@ -95,6 +97,11 @@ fn players(
         }
         if let Some(biome) = input.biome {
             world.change_biome(biome);
+        }
+        if let Some(layout) = &input.new_ship
+            && let Some(frame) = world.place_for(layout, world.entities.places[person].on)
+        {
+            world.add_ship((**layout).clone(), frame);
         }
         if let Some(angle) = input.knock.filter(|angle| angle.is_finite()) {
             let push = Vec2::from_angle(world.entities.bodies[person].facing + angle);

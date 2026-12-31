@@ -4,8 +4,8 @@ use std::f32::consts::PI;
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
 use sim::{
-    Biome, BlockKind, Crew, Entity, FlightMode, Item, Locker, MachineKind, StationKind, Target,
-    Usable, World,
+    Biome, BlockKind, Crew, Entity, FlightMode, Item, Layout, Locker, MachineKind, StationKind,
+    Target, Usable, World,
 };
 
 use crate::input::CTRL_CROUCHES;
@@ -17,6 +17,7 @@ use crate::{
     held::Model,
     look::{Choice, Look, Style},
     renderer::UiFrame,
+    ship_file::ShipLoader,
     vision::Vision,
 };
 
@@ -61,6 +62,9 @@ pub struct Settings {
     pub wreck: Option<f32>,
     /// The same, but damages the camera with this number.
     pub blind: Option<u8>,
+    /// The same, but adds this ship.
+    pub new_ship: Option<Box<Layout>>,
+    pub ship_loader: ShipLoader,
     /// Get a new body in the next tick.
     pub respawn: bool,
     /// The display on a wall that is shown over the game.
@@ -90,6 +94,8 @@ impl Default for Settings {
             knock: None,
             wreck: None,
             blind: None,
+            new_ship: None,
+            ship_loader: ShipLoader::default(),
             respawn: false,
             panel: None,
             volume: 60.0,
@@ -121,6 +127,11 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     let (world, me) = (game.world(), game.me());
     let ctx = ui.ctx().clone();
 
+    // Also when the settings were closed in the meantime.
+    let near = world.entities.places[me].on;
+    if let Some(ship) = settings.ship_loader.take(world, near) {
+        settings.new_ship = Some(ship);
+    }
     let window = settings_window(&ctx, game, settings);
     if let Some(window) = window {
         shader_settings(&ctx, window.response.rect, &mut settings.look);
@@ -271,6 +282,14 @@ fn settings_window(
                 });
                 if ui.button("Damage the closest wall or machine").clicked() {
                     settings.wreck = Some(90.0);
+                }
+                let loader = &mut settings.ship_loader;
+                let button = egui::Button::new("Add a ship from a file...");
+                if ui.add_enabled(!loader.is_busy(), button).clicked() {
+                    loader.choose(world.tick);
+                }
+                if !loader.message.is_empty() {
+                    ui.label(&loader.message);
                 }
                 ui.horizontal(|ui| {
                     ui.label("Damage camera");
