@@ -1973,7 +1973,7 @@ fn debris_bounces_off_obstacles() {
 fn biomes_of_sectors_bring_their_own_obstacles_and_take_them_away_again() {
     let mut world = World::demo(7);
     world.add_player(P1);
-    // Someone on the platform, which these biomes don't have.
+    // Someone on the platform, which these biomes don't have. Maintenance Access has streets instead.
     let platform = world.surfaces().next().unwrap();
     let me = world.player(P1).unwrap();
     world.entities.places[me] = Place { on: platform, deck: 0, pos: vec2(0.0, 0.0) };
@@ -1987,14 +1987,14 @@ fn biomes_of_sectors_bring_their_own_obstacles_and_take_them_away_again() {
     };
     assert_eq!(go(Biome::Debug), (0, 0, 0));
     assert_eq!(go(Biome::Outside), (0, rocks, 0));
-    let (obstacles, debris, surfaces) = go(Biome::SurfaceMaintenance);
-    assert!(obstacles > 10 && debris == 0 && surfaces == 0);
+    let (obstacles, debris, surfaces) = go(Biome::MaintenanceAccess);
+    assert!(obstacles > 10 && debris == 0 && surfaces > 1);
     assert_eq!(go(Biome::Towers), (0, rocks, 1));
 }
 
 #[test]
 fn ships_enter_sectors_at_the_entrance_wherever_they_were() {
-    for biome in [Biome::Debug, Biome::Outside, Biome::SurfaceMaintenance] {
+    for biome in [Biome::Debug, Biome::Outside, Biome::MaintenanceAccess] {
         for start in [vec2(0.0, 900.0), vec2(-900.0, 100.0), vec2(500.0, 0.0), vec2(100.0, 100.0)] {
             let mut world = World::demo(7);
             world.add_player(P1);

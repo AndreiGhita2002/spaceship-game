@@ -10,6 +10,7 @@ pub static RULES: BiomeRules = BiomeRules {
     name: "concrete",
     title: "Concrete",
     description: "A flat concrete plain, with the sun shining through a broken ceiling high above.",
+    flavour: "",
     size: vec2(800.0, 800.0),
     edge: Edge::Endless,
     debris: true,

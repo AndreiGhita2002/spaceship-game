@@ -356,16 +356,47 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   get from one to the next. `World::change_biome` shows them, always as if they were the first of a run, and puts all ships at the entrance.
 - A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
   before anything in the sector is made. Whatever makes a sector must find room for all of them first.
-- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title and description, size, edges, debris, whether people can breathe, how many exits and where they can lead, and
+- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title, description and flavour text, size, edges, debris, whether people can breathe, how many exits and where they can lead, and
   `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of the client.
   The tests check that nobody gets stuck.
-- `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. Add new kinds of
+- `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. `fill_solid` doesn't: whoever made the map has to. Add new kinds of
   things there, with the same check, and not in the files of biomes.
 - Use `Rng::of(seed, purpose)` with a new number for each purpose, so that changing one thing doesn't change others, like the route.
 - `SectorNode::plan` plans a sector without changing the world: first the exits, in slots along the edge, and then the rest. Ships start at
   the origin facing +Y, and `ROUTE` metres to each side of the straight line to every exit stay empty. Exits aren't in the world yet.
 - `Edge` says what keeps ships in: thin walls, solid matter further than anyone can see, or `Biome::pull` brings them back.
 - `Obstacle`s are solid boxes that cross the flight plane. Nobody can stand on them.
+- `cargo run -p sim --example mapgen -- --seeds 1-16` draws maps from above into `target/mapgen.png`, without the game, and lists those
+  where ships can't get through. `--stages` shows each step, `--at dock --span 80` looks closer (or `opening`, `room`, `special`), and `--help` has the rest. Look at many seeds when changing how maps are made.
+- `Passages` (`biomes/passages.rs`) makes Maintenance Access. It decides where the void is, on a map of squares (`Cells`).
+  `Sketch::fill_solid` turns everything else into `Obstacle`s that touch each other. Ships fit through
+  everywhere (`Cells::ways_for_ship`), but only have to be able to turn around at junctions, docks, exits and dead ends. `streets.rs` adds
+  streets close to the void, in districts with their own angles, at multiples of how wide people are (`PERSON`). They are lines with a width, as
+  they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: ruins.
+  What is between streets are blocks that nobody can enter, and will be indestructible.
+- `docks.rs` turns some openings into a `Dock`: a platform where a ship fits with its hatch, and can turn around. Every street can be reached from one. None are at the entrance or
+  at exits (`Dock::is_at`).
+  Its numbers for the hatch are those of the ship (`Deck::lower`), so change both together.
+- `rooms.rs` adds a `Room` beside some streets. `Room::from_dock` is how far people walk to it: far ones are more common and have more in them. A few are
+  `special`, for things that aren't found everywhere. `Room::resources` are only places in corners; what is there is decided later.
+- `networks.rs` makes what people walk on from the same map: a `Network` is all streets, rooms and docks that people can walk to from each
+  other, and gets one surface (`Passages::floors`). The one closest to the entrance comes first. Start in any of them with
+  `cargo run -- --biome maintenance_access --network 2`; `--outside` is number 0.
+- The edge of the void is shared between networks (`share_cliffs`), with holes for the docks and streets of all of them, because sight and bullets
+  are stopped by the walls of every network. Where a floor ends beside something solid there must be a wall, also close to openings (`Burrow::shut`).
+  The tests in `sim/tests/streets.rs` look for gaps.
+- The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
+- Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
+  end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask the `Level`.
+  There can be very many, so both walls and large navmeshes are looked up with a `Grid` (`grid.rs`).
+  People walk there as circles that slide along the walls (`Grounds`), so there is nothing invisible in the way. They get closer to walls than
+  on ships (`CLOSEST`), as streets are narrow. The polygons of the navmesh are only for finding the way.
+  Ships bump into its platforms and the `Obstacle`s around it, but not into the area around all of it.
+- `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of the client), to look into streets from above. They cover all
+  streets, and are only left out where someone at that height has one in sight (`is_opened` in `scene.wgsl`), so nobody sees around corners. Walls that hide what someone sees are left out too (`Layer::StreetWall`).
+- `passages.rs` in the client lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
+  the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
+  `cargo run -- --debug --biome maintenance_access --seed 2`.
 
 ### Git
 - This repo uses SHA-256 object hashes, because the GitHub repo was created that way.

@@ -229,8 +229,14 @@ fn settings_window(
                     .show_ui(ui, |ui| {
                         for biome in Biome::ALL {
                             let rules = biome.rules();
-                            ui.selectable_value(&mut settings.biome, biome, rules.title)
-                                .on_hover_text(rules.description);
+                            let option =
+                                ui.selectable_value(&mut settings.biome, biome, rules.title);
+                            option.on_hover_ui(|ui| {
+                                ui.label(rules.description);
+                                if !rules.flavour.is_empty() {
+                                    ui.label(egui::RichText::new(rules.flavour).italics().weak());
+                                }
+                            });
                         }
                     });
                 ui.checkbox(&mut settings.debug, "Debug: see all, no walls");

@@ -14,6 +14,7 @@ use sim::{
 
 use crate::displays::{self, PanelId};
 use crate::feeds::Feed;
+use crate::passages;
 
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
 #[derive(Clone, Copy, PartialEq)]
@@ -49,6 +50,10 @@ pub enum Layer {
     Screen = 13,
     /// Always fully drawn, and not lit. For debugging.
     Overlay = 14,
+    /// Like `Outside`, for what streets are dug into. It is left out where the player sees a street behind it.
+    Solid = 15,
+    /// Like `Platform`, but left out where the player only sees what is behind it.
+    StreetWall = 16,
 }
 
 /// What a surface is made of. The shader draws them: values match `materials.wgsl`.
@@ -365,12 +370,15 @@ impl Scene {
     pub fn add_platform(&mut self, world: &World, platform: Entity, viewer: Viewer) {
         let opacity = viewer.deck_opacity(0);
         if opacity > 0.0 {
-            self.fading(opacity, |scene| scene.add_surface(world, platform));
+            self.fading(opacity, |scene| scene.add_surface(world, platform, viewer));
         }
     }
 
-    fn add_surface(&mut self, world: &World, platform: Entity) {
+    fn add_surface(&mut self, world: &World, platform: Entity, viewer: Viewer) {
         let layout = &world.entities.structures[platform].layout;
+        if layout.burrow.is_some() {
+            return self.add_streets(&world.entities.structures[platform], viewer);
+        }
         const DEPTH: f32 = 1.0;
         let layer = Layer::Platform;
         let color = vec3(0.34, 0.33, 0.32);
@@ -831,20 +839,27 @@ impl Scene {
         }
     }
 
-    /// Placeholder boxes, some with a strip of light around them.
+    /// Placeholder boxes, some with a strip of light around them. Those of Maintenance Access are only
+    /// parts of something larger, and get their light from `passages.rs`.
     pub fn add_obstacles(&mut self, world: &World, base: &Frame) {
         let bounds = world.biome.bounds();
+        let whole = world.biome != Biome::MaintenanceAccess;
         for (id, obstacle) in &world.entities.obstacles {
             let mut rng = Rng::of(world.seed, id.0.into());
             let shape = obstacle.shape;
             let yaw = shape.along.to_angle() - base.heading;
             let at = |z: f32| base.to_local(shape.middle.extend(z));
-            let size = (shape.half * 2.0).extend(obstacle.top - obstacle.bottom);
+            // Low enough to look into its streets. Ships bump into all of it.
+            let (top, layer) = match whole {
+                true => (obstacle.top, Layer::Outside),
+                false => (passages::TOP, Layer::Solid),
+            };
+            let size = (shape.half * 2.0).extend(top - obstacle.bottom);
             let is_edge = !bounds.contains(shape.middle);
-            let rust = if is_edge { 0.0 } else { rng.unit() };
+            let rust = if is_edge || !whole { 0.0 } else { rng.unit() };
             let color = vec3(0.36, 0.38, 0.40).lerp(vec3(0.46, 0.36, 0.28), rust);
-            self.solid_cubes.push(instance(at(obstacle.bottom), size, yaw, color, Layer::Outside));
-            if !is_edge && rng.unit() < 0.3 {
+            self.solid_cubes.push(instance(at(obstacle.bottom), size, yaw, color, layer));
+            if !whole || !is_edge && rng.unit() < 0.3 {
                 continue;
             }
             let (z, strip) = (obstacle.top - 2.0, size.with_z(0.0) + vec3(0.5, 0.5, 0.8));

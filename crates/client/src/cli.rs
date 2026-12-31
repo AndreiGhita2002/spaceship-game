@@ -34,11 +34,14 @@ Starting point:
   --deck N            start on this deck (0 is the top one)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --outside           start on the platform outside; --pos is then relative to it
+  --network NUMBER    like --outside, but in another network of streets, counted from 0
   --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
   --heading DEGREES   turn the ship, counter-clockwise
   --camera DEGREES    camera angle, 30 to 90
   --look X,Y          point the camera here instead of at the player
-  --biome NAME        towers, concrete, space, debug, outside or surface_maintenance
+  --biome NAME        towers, concrete, space, debug, outside or maintenance_access
+  --seed NUMBER       another sector: 2002 unless told otherwise. The same number gives the same map
+                      as in `mapgen`
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
   --scale PERCENT     render the scene with fewer pixels, 25 to 100
@@ -110,7 +113,8 @@ enum Step {
 struct Options {
     deck: usize,
     pos: Option<Vec2>,
-    outside: bool,
+    /// Which of the surfaces to start on.
+    outside: Option<usize>,
     ship: Option<Vec2>,
     heading: f32,
     host: Option<String>,
@@ -120,6 +124,7 @@ struct Options {
     light: Option<f32>,
     scale: Option<f32>,
     biome: Biome,
+    seed: u64,
     unseen: Unseen,
     vision: Vision,
     style: Look,
@@ -208,7 +213,7 @@ fn start(options: &Options) -> Result<Game, String> {
 }
 
 fn world(options: &Options) -> Result<World, String> {
-    let mut world = World::demo(SEED);
+    let mut world = World::demo(options.seed);
     if let Some(plan) = &options.body {
         world.crew = plan.clone().into();
     }
@@ -222,8 +227,10 @@ fn world(options: &Options) -> Result<World, String> {
     let pos = options.ship.unwrap_or_default().extend(0.0);
     world.entities.frames[ship] = Frame { heading: options.heading, ..Frame::at(pos) };
     let mut spawn = world.spawn;
-    if options.outside {
-        let platform = world.surfaces().next().ok_or("there is nothing outside")?;
+    if let Some(number) = options.outside {
+        let count = world.surfaces().count();
+        let found = world.surfaces().nth(number);
+        let platform = found.ok_or(format!("there are only {count} places outside"))?;
         spawn = Place { on: platform, deck: 0, pos: Vec2::ZERO };
     } else {
         spawn.deck = options.deck;
@@ -261,7 +268,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
     let mut options = Options {
         deck: 0,
         pos: None,
-        outside: false,
+        outside: None,
         ship: None,
         heading: 0.0,
         host: None,
@@ -271,6 +278,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         light: None,
         scale: None,
         biome: Biome::default(),
+        seed: SEED,
         unseen: Unseen::default(),
         vision: Vision::default(),
         style: Look::default(),
@@ -320,7 +328,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             }
             "--nav" => options.nav = true,
             "--senses" => options.senses = true,
-            "--outside" => options.outside = true,
+            "--outside" => options.outside = options.outside.or(Some(0)),
+            "--network" => options.outside = Some(number(&value()?)?),
             "--body" => {
                 let name = value()?;
                 let plan = creatures::ALL.iter().map(|plan| plan()).find(|plan| plan.name == name);
@@ -350,6 +359,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 }
                 options.camera = Some(angle);
             }
+            "--seed" => options.seed = number(&value()?)?,
             "--biome" => {
                 let name = value()?.to_ascii_lowercase();
                 let found = Biome::ALL.into_iter().find(|biome| biome.rules().name == name);

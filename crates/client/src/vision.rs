@@ -82,8 +82,8 @@ struct DeckMaps {
     closed: Vec<bool>,
     /// Of all walls of what it belongs to.
     walls: Vec<Condition>,
-    /// One for each light.
-    maps: Vec<Vec<f32>>,
+    /// For the lights that were needed so far, as there can be hundreds.
+    maps: BTreeMap<usize, Vec<f32>>,
 }
 
 impl LightMaps {
@@ -92,7 +92,7 @@ impl LightMaps {
     pub fn get(&mut self, world: &World, lights: Vec<DeckLight>) -> Arc<[f32]> {
         let mut changed = lights != self.packed_for;
         self.decks.retain(|(on, _), _| world.entities.structures.has(*on));
-        for DeckLight { on, deck, .. } in &lights {
+        for DeckLight { on, deck, index } in &lights {
             let doors = (&world.entities.doors, &world.entities.places).join();
             let closed: Vec<bool> = doors
                 .filter(|(_, (_, place))| (place.on, place.deck) == (*on, *deck))
@@ -102,15 +102,18 @@ impl LightMaps {
             let walls: Vec<_> = world.entities.walls[*on].conditions(layout).collect();
             let known = self.decks.get(&(*on, *deck));
             if known.is_none_or(|known| known.closed != closed || known.walls != walls) {
-                let level = world.deck_level(*on, *deck);
-                let lights = &layout.decks[*deck].lights;
-                let maps = lights.iter().map(|light| visibility_map(&level, *light)).collect();
+                let maps = BTreeMap::new();
                 self.decks.insert((*on, *deck), DeckMaps { closed, walls, maps });
                 changed = true;
             }
+            let known = self.decks.get_mut(&(*on, *deck)).expect("it was just added");
+            known.maps.entry(*index).or_insert_with(|| {
+                let level = world.deck_level(*on, *deck);
+                visibility_map(&level, layout.decks[*deck].lights[*index])
+            });
         }
         if changed {
-            let map = |light: &DeckLight| &self.decks[&(light.on, light.deck)].maps[light.index];
+            let map = |light: &DeckLight| &self.decks[&(light.on, light.deck)].maps[&light.index];
             self.packed = lights.iter().flat_map(map).copied().collect();
             self.packed_for = lights;
         }

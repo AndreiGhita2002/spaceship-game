@@ -1,0 +1,49 @@
+--- List of proposed biomes --- 
+### Phase I
+#### Debug
+Empty void with configurable exit to any biome
+
+
+#### Outside 
+Open space with occasional drifting rocks. One side of the sector is blocked by a giant structure, with an airlock to the next sector.
+Starry backdrop.
+
+#### Maintenance Access
+A cramped area with dense rooms and shafts. Barely enough space to maneuver the ship, but with occasional large open voids.
+Industrial and structural vibe.
+
+### Phase II
+#### Pumping Station
+
+
+#### Utilities A
+
+
+#### Inter-Zone
+
+### Phase III
+#### Bus
+A long shaft with hundreds of cables and pipes running along and branching out from it. Small room clusters scattered around connected by catwalks.
+
+#### Substation
+
+
+#### Rail Hub
+
+
+
+### Future Phases
+Greenhouse
+Rail Hub
+Historian
+Life Support
+Harvest
+Greenhouse
+Housing Block
+Administration
+Light Manufacturing
+Reactor Core
+Reactor Containment
+Quarantined
+Condemned
+Unknown

@@ -54,6 +54,6 @@ pub fn look(biome: Biome) -> BiomeLook {
         Biome::Concrete => CONCRETE,
         Biome::Space => SPACE,
         Biome::Debug | Biome::Outside => SPACE,
-        Biome::SurfaceMaintenance => BiomeLook { tint: Palette::Rust, ..TOWERS },
+        Biome::MaintenanceAccess => BiomeLook { tint: Palette::Rust, ..TOWERS },
     }
 }

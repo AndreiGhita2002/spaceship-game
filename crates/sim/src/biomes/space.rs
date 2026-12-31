@@ -10,6 +10,7 @@ pub static RULES: BiomeRules = BiomeRules {
     name: "space",
     title: "Space",
     description: "Beside a wall of the megastructure, with nothing but stars beyond.",
+    flavour: "Out in the infinite void of space.",
     size: vec2(800.0, 800.0),
     edge: Edge::Endless,
     debris: true,
