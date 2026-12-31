@@ -76,7 +76,80 @@ We love shaders!
 - Per run or per biome depending on result
     
 
-  
+Replicator on Ship acts as like pseudo-shop
+Actual shops within the world give you templates the replicator can print off
+Loot you find cannot be replicated, and losing it means either going back to get it or loosing it forever.
+
+Three key resources for economy
+* replicator juice or fluid
+* templates for replicator (each semi-unique)
+* artifacts (found items)
+
+Big mouth to pick up stuff
+
+Upgrades
+* Ship Upgrades (Non-Templates)
+	* Guns
+		* Types of Guns Primarily
+			* Rocket Laucher
+			* Machine Gun
+			* Rifle Gun
+			* Laser Gun
+	* Armor
+		* Sectional Armor Upgrades
+			* Front
+			* Rear
+			* Left Side
+			* Right Side
+	* Juice Capacity
+		* Capacity
+		* Juice Over Time Improvement
+	* Scrap Bay
+		* Scrap Conversion
+		* Scrap Storage
+		* Scrap Speed
+	* Med Bay
+		* Body Upgrades (Tow the line between personal and communal, need to develop more)
+			* Extra Limbs
+			* Improved Senses
+		* Faster Cloning
+		* More to Think of
+	* Radar
+		* Range Upgrades
+		* Cone Upgrades (WIP Idea)
+	* Engine Upgrades
+		* Maneuverability Upgrades
+		* Speed Upgrades
+		* Turbo Upgrades
+	* Misc Upgrades
+		* Stealth System
+		* AI System (Cappy style of goober)
+		* Upgraded Brig
+		* Wacky Horns or smth (clown horns and that)
+		* Friendly Bug Colony (Visual effects for ship, help you stop boarders)
+		* Friendly Swamp People (Visual effects for ship)
+* Personal Upgrades (Templates and Non-Templates)
+	* Guns
+	* Armor
+	* Repair Tools
+	* Space Suits
+
+
+Foot missions
+Templates and Artificats/Upgrades whatever you wanna call it
+
+Ship Missions
+Juice and Scrap
+
+
+Templates cost juice to implement for the ship and cost juice to print for the player
+Scrap > Converts to Juice (Formula to figure out) > Juice
+Ship has a mouth (scrap bay) and a belly (juice hold) (lol)
+
+No survival upkeep (no fuel, electric, food, etc etc).
+
+All areas have like a "boss"
+- First area has like a pirate vessel and that Captain Orangebeard (He keeps drinking Juice and it's driving him crazy)
 
 - Exploration
     
