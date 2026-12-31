@@ -782,6 +782,12 @@ fn in_game_pictures() {
     crate::roof_plan::raise(plan, &side.map(|at| at * 0.5 + vec2(-1.5, -1.0)), true).unwrap();
     let middle = [vec2(-1.0, 4.0), vec2(1.0, 4.0), vec2(0.6, 8.0), vec2(-0.6, 8.0)];
     crate::roof_plan::raise(plan, &middle, true).unwrap();
+    use sim::RoofItemKind::*;
+    let places = [(Antenna, -0.5, 6.0), (Vent, 4.0, -9.0), (Spire, 2.7, -5.0)];
+    for (kind, x, y) in places.into_iter().chain([(Dome, 0.0, -8.0), (Pipe, 4.5, 6.0)]) {
+        stage.editor.add_item(kind, vec2(x, y));
+    }
+    let plan = &mut stage.editor.document.plan;
     assert_eq!(plan.roof_problems(), []);
     stage.editor.select(Selection::Outline(OutlineId::RoofPart(part)));
     (0..40).for_each(|_| _ = stage.frame(Vec::new()));

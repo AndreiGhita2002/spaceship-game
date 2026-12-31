@@ -54,6 +54,8 @@ struct Decoration {
     on_top: bool,
     /// On the hull, so people outside see it too.
     outside: bool,
+    /// On the roof, which is only there when the ship is closed.
+    closed: bool,
     /// In the space of the ship, but at the height of its deck.
     shape: Instance,
 }
@@ -110,7 +112,22 @@ struct Side<'a> {
 /// All decorations of a ship, by deck.
 fn make(layout: &Layout) -> Vec<Vec<Decoration>> {
     let decks = 0..layout.decks.len();
-    decks.map(|deck| Maker { layout, deck, made: Vec::new() }.run()).collect()
+    let mut made: Vec<_> =
+        decks.map(|deck| Maker { layout, deck, made: Vec::new() }.run()).collect();
+    let details = [Detail::Low, Detail::Medium, Detail::High].into_iter().cycle();
+    let plates = crate::roof::plates(layout).into_iter().zip(details);
+    let plates = plates.map(|(shape, detail)| Decoration {
+        detail,
+        segment: None,
+        on_top: false,
+        outside: true,
+        closed: true,
+        shape,
+    });
+    if let Some(deck) = made.first_mut() {
+        deck.extend(plates);
+    }
+    made
 }
 
 impl<'a> Maker<'a> {
@@ -149,7 +166,14 @@ impl<'a> Maker<'a> {
     fn on_wall(&mut self, detail: Detail, side: Side, at: Vec2, size: Vec3, look: (Vec3, Layer)) {
         let shape = side.place(at, size, look);
         let segment = Some(side.number);
-        self.made.push(Decoration { detail, segment, on_top: false, outside: false, shape });
+        self.made.push(Decoration {
+            detail,
+            segment,
+            on_top: false,
+            outside: false,
+            closed: false,
+            shape,
+        });
     }
 
     fn inside(&mut self, side: Side, room: &Room, mut rng: Rng) {
@@ -227,7 +251,14 @@ impl<'a> Maker<'a> {
             let back = WALL_THICKNESS * 0.5 + size.y * 0.5 - across;
             shape.pos -= (side.out() * back).extend(0.0);
             shape.size.x += side.turning() * back;
-            self.made.push(Decoration { detail, segment, on_top: true, outside: false, shape });
+            self.made.push(Decoration {
+                detail,
+                segment,
+                on_top: true,
+                outside: false,
+                closed: false,
+                shape,
+            });
         }
     }
 
@@ -268,6 +299,7 @@ impl<'a> Maker<'a> {
                     segment: None,
                     on_top: false,
                     outside: false,
+                    closed: false,
                     shape,
                 });
             };
@@ -402,6 +434,7 @@ fn add(out: &mut Vec<Instance>, decks: &[Vec<Decoration>], layout: &Layout, key:
                 && opacity > 0.0
                 && (here || !decoration.on_top)
                 && (key.hull.is_none() || decoration.outside)
+                && (key.hull.is_some() || !decoration.closed)
                 && decoration.segment.is_none_or(whole)
         });
         out.extend(shown.map(|Decoration { shape, .. }| {
@@ -449,8 +482,10 @@ mod tests {
         for seed in 0..5 {
             let layout = Floorplan::demo().build(seed).unwrap();
             for (deck, decorations) in make(&layout).iter().enumerate() {
-                for Decoration { segment, shape, .. } in decorations {
-                    if segment.is_some() {
+                for Decoration { segment, closed, shape, .. } in decorations {
+                    if *closed {
+                        assert!(shape.size.z <= THICKEST);
+                    } else if segment.is_some() {
                         assert!(shape.size.y <= THICKEST + 0.01, "{:?}", shape.size);
                         assert!(shape.pos.z + shape.size.z < WALL_TOP + 0.05);
                     } else {
