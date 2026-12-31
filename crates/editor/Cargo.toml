@@ -9,9 +9,20 @@ publish.workspace = true
 [dependencies]
 sim = { path = "../sim", features = ["files"] }
 glam.workspace = true
+# Asks for files, also in browsers.
+rfd = "0.18"
+
 # The same version as egui in the client, so that both share everything they depend on.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wayland", "wgpu", "x11"] }
 winit = "0.30"
 # For pictures without a window.
 png = "0.18"
 pollster = "0.4"
+
+# In browsers it draws with WebGL2, which all of them have, and which makes the download smaller than wgpu.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "Blob", "BlobPropertyBag", "Document", "Element", "Event", "EventTarget", "HtmlAnchorElement", "HtmlCanvasElement", "Storage", "Url", "Window"] }

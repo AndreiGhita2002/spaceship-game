@@ -1,22 +1,36 @@
 //! Uses the whole editor with a pretended mouse and keyboard.
 
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
 use eframe::egui::{
-    Event, Key, Modifiers, PointerButton, Pos2, Shape, ViewportCommand, ViewportId,
+    Context, DroppedFileHandle, Event, Key, Modifiers, PointerButton, Pos2, Shape, ViewportCommand,
+    ViewportId,
 };
 use glam::{Vec2, vec2};
-use sim::{MachineKind, Material, OpeningKind, RoomKind, StairsKind};
+use sim::{Floorplan, MachineKind, Material, OpeningKind, RoomKind, StairsKind};
 
 use crate::{
     app::Editor,
     canvas::Tool,
     document::{self, Document, ObjectId, OutlineId, Selection, tests::small_ship},
+    evaluation::State,
+    files::{Answer, Copy, Files, NoFiles},
     geometry::same,
     headless::Stage,
 };
 
+fn editor(plan: Floorplan) -> Editor {
+    Editor::new(Document::new(plan), Box::new(NoFiles))
+}
+
 impl Stage {
     fn small() -> Self {
-        Self::new(Editor::new(Document::new(small_ship())), [1400, 900])
+        Self::new(editor(small_ship()), [1400, 900])
     }
 
     fn at(&self, p: Vec2) -> Pos2 {
@@ -51,10 +65,10 @@ impl Stage {
         self.frame(Vec::new());
     }
 
-    /// Clicks the button with this text, wherever it is.
+    /// Clicks the button with this text, wherever it is. The one on top, if there are several.
     fn press(&mut self, text: &str) {
         let output = self.frame(Vec::new());
-        let at = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+        let at = output.shapes.iter().rev().find_map(|clipped| match &clipped.shape {
             Shape::Text(shape) if shape.galley.text() == text => {
                 Some(shape.visual_bounding_rect().center())
             }
@@ -138,8 +152,7 @@ fn edges_bend_by_dragging_their_middle() {
 
 #[test]
 fn rooms_are_drawn_by_clicking_their_corners() {
-    let mut stage =
-        Stage::new(Editor::new(Document::new(crate::document::new_plan())), [1400, 900]);
+    let mut stage = Stage::new(editor(document::new_plan()), [1400, 900]);
     stage.editor.tool = Tool::Room;
     // Along the round part of the bow, in the wrong direction, and closed with a click on the start.
     for at in [(3.0, 12.0), (7.0, 6.0), (0.0, 6.0), (0.0, 9.0), (3.0, 12.0)] {
@@ -214,37 +227,195 @@ fn the_window_only_closes_when_nothing_gets_lost() {
     assert!(!found.contains(&ViewportCommand::Close));
 }
 
-#[test]
-fn files_are_saved_by_typing_where() {
-    let folder = std::env::temp_dir().join(format!("editor-saving-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.join("ship.json");
-    let save_as = |stage: &mut Stage| {
-        stage.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
-        stage.key(Key::A, Modifiers::COMMAND);
-        // The ending is added.
-        stage.frame(vec![Event::Text(folder.join("ship").display().to_string())]);
-        stage.key(Key::Enter, Modifiers::NONE);
-    };
-    let mut stage = Stage::small();
-    save_as(&mut stage);
-    assert_eq!(stage.editor.document.path.as_ref(), Some(&path));
-    assert_eq!(Document::open(&path).unwrap().plan, small_ship());
+/// Files in memory, with someone who always answers the same.
+#[derive(Clone, Default)]
+struct Memory(Rc<RefCell<Contents>>);
 
-    // Another ship doesn't replace it without a question.
-    let mut other = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
-    save_as(&mut other);
-    assert_eq!(Document::open(&path).unwrap().plan, small_ship());
+#[derive(Default)]
+struct Contents {
+    files: BTreeMap<PathBuf, String>,
+    answer: Option<PathBuf>,
+    asked: Option<bool>,
+    kept: Option<Copy>,
+    full: bool,
+}
+
+impl Files for Memory {
+    fn choose(&mut self, _: &Context, _: Option<&Path>) {
+        self.0.borrow_mut().asked = Some(false);
+    }
+
+    fn choose_place(&mut self, _: &Context, suggested: &Path) {
+        let mut contents = self.0.borrow_mut();
+        contents.asked = Some(true);
+        contents.answer.get_or_insert(suggested.into());
+    }
+
+    fn read_dropped(&mut self, _: &Context, file: DroppedFileHandle) {
+        let mut contents = self.0.borrow_mut();
+        contents.asked = Some(false);
+        contents.answer = Some(file.path().into());
+    }
+
+    fn answer(&mut self) -> Option<Result<Answer, String>> {
+        let mut contents = self.0.borrow_mut();
+        let saving = contents.asked?;
+        let path = contents.answer.take()?;
+        contents.asked = None;
+        if saving {
+            return Some(Ok(Answer::SaveTo(path)));
+        }
+        let text = contents.files.get(&path).cloned().ok_or("it isn't there".into());
+        Some(text.map(|text| Answer::Open(path, text)))
+    }
+
+    fn forget(&mut self) {}
+
+    fn read(&self, path: &Path) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.0.borrow().files.get(path).map(|text| text.clone().into_bytes()))
+    }
+
+    fn write(&mut self, path: &Path, text: &str) -> Result<(), String> {
+        self.0.borrow_mut().files.insert(path.into(), text.into());
+        Ok(())
+    }
+
+    fn keep(&mut self, copy: Option<&Copy>) -> Result<(), String> {
+        let mut contents = self.0.borrow_mut();
+        if contents.full {
+            return Err("it is full".into());
+        }
+        contents.kept = copy.cloned();
+        Ok(())
+    }
+
+    fn kept(&self) -> Result<Option<Copy>, String> {
+        Ok(self.0.borrow().kept.clone())
+    }
+}
+
+impl Memory {
+    fn stage(&self, plan: Floorplan) -> Stage {
+        Stage::new(Editor::new(Document::new(plan), Box::new(self.clone())), [1400, 900])
+    }
+
+    fn answer(&self, path: &str) {
+        self.0.borrow_mut().answer = Some(path.into());
+    }
+
+    fn plan(&self, path: &str) -> Floorplan {
+        Floorplan::from_file(&self.0.borrow().files[Path::new(path)]).unwrap()
+    }
+}
+
+#[test]
+fn files_are_saved_and_opened() {
+    let files = Memory::default();
+    let mut stage = files.stage(small_ship());
+    // Without the ending, which is added.
+    files.answer("one");
+    stage.key(Key::S, Modifiers::COMMAND);
+    stage.frame(Vec::new());
+    assert_eq!(files.plan("one.json"), small_ship());
+    stage.editor.document.plan.name = "Changed".into();
+    stage.key(Key::S, Modifiers::COMMAND);
+    assert_eq!(files.plan("one.json").name, "Changed", "it doesn't ask again");
+    assert!(stage.editor.document.is_saved());
+
+    // Another ship doesn't replace it, because the dialog didn't ask about this name.
+    let mut other = files.stage(Floorplan::demo());
+    files.answer("one");
+    other.key(Key::S, Modifiers::COMMAND);
+    other.frame(Vec::new());
     assert!(other.editor.is_asking());
+    assert_eq!(files.plan("one.json").name, "Changed");
     other.key(Key::Escape, Modifiers::NONE);
     assert!(!other.editor.is_asking());
-    std::fs::remove_dir_all(&folder).unwrap();
+
+    // Opening asks about unsaved changes first, and then goes on after saving them.
+    other.editor.document.plan.name = "Mine".into();
+    other.key(Key::O, Modifiers::COMMAND);
+    other.frame(Vec::new());
+    files.answer("mine.json");
+    other.press("Save");
+    assert_eq!(files.plan("mine.json").name, "Mine");
+    // It asks for the next one now.
+    files.answer("one.json");
+    other.frame(Vec::new());
+    assert_eq!(other.editor.document.plan.name, "Changed");
+    // What can't be read changes nothing.
+    files.answer("nothing.json");
+    other.key(Key::O, Modifiers::COMMAND);
+    other.frame(Vec::new());
+    assert!(other.editor.message.contains("isn't there"));
+    assert_eq!(other.editor.document.plan.name, "Changed");
+}
+
+#[test]
+fn unsaved_work_is_offered_the_next_time() {
+    let files = Memory::default();
+    let mut stage = files.stage(small_ship());
+    assert_eq!(files.0.borrow().kept, None);
+    stage.editor.document.plan.name = "Not saved".into();
+    stage.frame(Vec::new());
+    drop(stage);
+
+    let mut stage = files.stage(document::new_plan());
+    // Neither waiting nor Escape lose it.
+    stage.key(Key::Escape, Modifiers::NONE);
+    assert!(stage.editor.is_asking() && files.0.borrow().kept.is_some());
+    stage.press("Go on with it");
+    assert_eq!(stage.editor.document.plan.name, "Not saved");
+    assert!(!stage.editor.document.is_saved());
+    assert!(files.0.borrow().kept.is_some(), "it still isn't saved");
+    files.answer("ship.json");
+    stage.key(Key::S, Modifiers::COMMAND);
+    stage.frame(Vec::new());
+    assert_eq!(files.0.borrow().kept, None);
+
+    stage.editor.document.plan.name = "Again".into();
+    stage.frame(Vec::new());
+    let mut stage = files.stage(document::new_plan());
+    stage.press("Throw it away");
+    assert!(!stage.editor.is_asking());
+    assert_eq!(files.0.borrow().kept, None);
+    assert_eq!(stage.editor.document.plan, document::new_plan());
+
+    files.0.borrow_mut().full = true;
+    stage.editor.document.plan.name = "Too much".into();
+    stage.frame(Vec::new());
+    assert!(stage.editor.message.contains("it is full"));
+}
+
+#[test]
+fn rooms_that_can_not_be_reached_are_a_problem() {
+    let mut stage = Stage::small();
+    let wait = |stage: &mut Stage| (0..60).for_each(|_| _ = stage.frame(Vec::new()));
+    wait(&mut stage);
+    assert_eq!(stage.editor.problems(), []);
+    stage.editor.document.plan.decks[0].openings.remove(1);
+    wait(&mut stage);
+    let problems = stage.editor.problems();
+    assert!(problems[0].text.contains("can't be reached"), "{problems:?}");
+    let Some(Selection::Outline(OutlineId::Room { deck: 0, .. })) = problems[0].at else {
+        panic!("{problems:?}");
+    };
+
+    // Only when asked.
+    stage.press("Evaluate automatically");
+    stage.key(Key::Z, Modifiers::COMMAND);
+    wait(&mut stage);
+    assert_eq!(stage.editor.evaluation.state(false), State::Outdated);
+    stage.press("Evaluate");
+    wait(&mut stage);
+    assert_eq!(stage.editor.evaluation.state(false), State::Current);
+    assert_eq!(stage.editor.problems(), []);
 }
 
 /// Draws a small ship with nothing but the mouse, and only chooses what the rooms are without it.
 #[test]
 fn a_whole_ship_can_be_made_from_nothing() {
-    let new = Editor::new(Document::new(crate::document::new_plan()));
+    let new = editor(document::new_plan());
     let mut stage = Stage::new(new, [1400, 900]);
     let rooms: [(&[(f32, f32)], RoomKind); 3] = [
         (&[(-7.0, 6.0), (7.0, 6.0), (3.0, 12.0), (-3.0, 12.0)], RoomKind::Bridge),
@@ -289,7 +460,7 @@ fn a_whole_ship_can_be_made_from_nothing() {
 
 #[test]
 fn screens_are_bound_by_clicking_cameras_of_any_deck() {
-    let mut stage = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
+    let mut stage = Stage::new(editor(Floorplan::demo()), [1400, 900]);
     // One camera on each deck, and the screen between the bridge and the room behind it.
     stage.editor.show_deck(1);
     stage.editor.tool = Tool::Mount(MachineKind::Camera(0));
@@ -376,39 +547,35 @@ fn walls_and_floors_are_painted() {
 }
 
 #[test]
-fn paint_survives_walls_that_can_not_be_built_for_a_while() {
+fn paint_survives_walls_that_do_not_work_for_a_while() {
     let mut stage = Stage::small();
     stage.editor.tool = Tool::Paint;
     stage.click_with(vec2(4.0, 0.0), Modifiers::SHIFT);
-    let count = stage.materials().len();
-    // Without its door, nobody can get into the room.
-    stage.key(Key::Escape, Modifiers::NONE);
-    stage.click(vec2(1.0, 0.0));
-    stage.key(Key::Delete, Modifiers::NONE);
-    assert_eq!(stage.editor.document.plan.decks[0].openings.len(), 3);
-    let without = stage.editor.document.plan.clone();
-    stage.editor.tool = Tool::Paint;
-    stage.click(vec2(1.2, -5.0));
-    assert_eq!(stage.editor.document.plan, without, "there is nothing to paint");
-    stage.editor.tool = Tool::Opening(OpeningKind::Door);
-    stage.click(vec2(1.0, -6.0));
-    assert_eq!(stage.editor.problems(), []);
     let painted = |stage: &Stage| {
-        let ship = stage.editor.document.plan.build(1).unwrap();
-        let segments = ship.decks[0].segments.clone();
-        let sides = crate::materials::sides_of_room(&stage.editor.document.plan, 0, 2, &segments);
-        let look = |s: &crate::materials::Side| {
-            segments[s.segment].materials[usize::from(!s.left)] == Some(Material::WornMetal)
-        };
-        sides.iter().all(look)
+        let plan = &stage.editor.document.plan;
+        let segments = plan.walls().unwrap()[0].clone();
+        let looks = crate::materials::looks(&plan.decks[0], &segments);
+        let sides = crate::materials::sides_of_room(plan, 0, 2, &segments);
+        sides.iter().all(|s| looks[s.segment][usize::from(!s.left)] == Some(Material::WornMetal))
     };
     assert!(painted(&stage));
-    // Both are single steps.
-    stage.key(Key::Z, Modifiers::COMMAND);
-    assert_eq!(stage.editor.document.plan, without);
-    stage.key(Key::Z, Modifiers::COMMAND);
-    assert_eq!(stage.materials().len(), count);
+    // The hull has a dent, so there are no walls.
+    let whole = stage.editor.document.plan.clone();
+    let dent = sim::Corner { at: vec2(-3.0, -11.0), bend: 0.0 };
+    stage.editor.document.plan.outline.insert(1, dent);
+    stage.frame(Vec::new());
+    let dented = stage.editor.document.plan.clone();
+    stage.click(vec2(1.2, -5.0));
+    assert_eq!(stage.editor.document.plan, dented, "there is nothing to paint");
+    // Meanwhile a door moves.
+    stage.editor.document.plan.decks[0].openings[1].at.y = -6.0;
+    stage.frame(Vec::new());
+    stage.editor.document.plan.outline.remove(1);
+    stage.frame(Vec::new());
     assert!(painted(&stage));
+    // All of these are single steps.
+    (0..3).for_each(|_| stage.key(Key::Z, Modifiers::COMMAND));
+    assert_eq!(stage.editor.document.plan, whole);
 }
 
 #[test]
@@ -465,7 +632,9 @@ fn random_input_breaks_nothing() {
         [Key::Delete, Key::R, Key::Enter, Key::Escape, Key::Backspace, Key::Delete];
     for seed in 0..8 {
         let mut rng = sim::Rng::of(seed, 0);
-        let mut stage = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
+        let mut stage = Stage::new(editor(Floorplan::demo()), [1400, 900]);
+        // Building all of these ships would take minutes.
+        stage.editor.options.automatic = false;
         for _ in 0..150 {
             // In the middle, where there are only the canvas and questions.
             let mut at = || vec2(rng.range(-8.0, 8.0), rng.range(-13.0, 13.0));
@@ -498,7 +667,7 @@ fn random_input_breaks_nothing() {
         while stage.editor.document.can_undo() {
             stage.editor.document.undo();
         }
-        assert_eq!(stage.editor.document.plan, sim::Floorplan::demo());
+        assert_eq!(stage.editor.document.plan, Floorplan::demo());
     }
 }
 
@@ -530,10 +699,7 @@ fn pictures() {
     stage.key(Key::N, Modifiers::COMMAND);
     take(&mut stage, "unsaved.png");
     stage.key(Key::Escape, Modifiers::NONE);
-    stage.key(Key::S, Modifiers::COMMAND);
-    take(&mut stage, "save.png");
-    stage.key(Key::Escape, Modifiers::NONE);
-    let mut stage = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
+    let mut stage = Stage::new(editor(Floorplan::demo()), [1400, 900]);
     stage.editor.select(Selection::Object(ObjectId::Opening { deck: 0, index: 6 }));
     take(&mut stage, "screen.png");
     stage.editor.show_deck(1);
@@ -544,11 +710,12 @@ fn pictures() {
     take(&mut stage, "binding.png");
     stage.editor.select(Selection::Object(ObjectId::Mount { deck: 0, index: 2 }));
     take(&mut stage, "camera.png");
-    stage.editor.preview = Some(Default::default());
+    stage.editor.preview = true;
+    (0..40).for_each(|_| _ = stage.frame(Vec::new()));
     take(&mut stage, "preview.png");
     stage.editor.show_deck(1);
     take(&mut stage, "preview-below.png");
-    stage.editor.preview = None;
+    stage.editor.preview = false;
     stage.editor.show_deck(0);
     stage.editor.tool = Tool::Paint;
     stage.editor.material = Some(Material::Moss);
@@ -566,24 +733,32 @@ fn pictures() {
     take(&mut stage, "ladder.png");
     stage.editor.show_deck(1);
     take(&mut stage, "ladder-below.png");
-    stage.editor.preview = Some(Default::default());
+    stage.editor.preview = true;
     stage.editor.show_deck(0);
     stage.editor.fit();
     stage.frame(Vec::new());
+    (0..40).for_each(|_| _ = stage.frame(Vec::new()));
     take(&mut stage, "preview-paint.png");
+    stage.editor.document.plan.decks[0].openings.clear();
+    (0..80).for_each(|_| _ = stage.frame(Vec::new()));
+    take(&mut stage, "preview-broken.png");
+    stage.editor.options.automatic = false;
+    stage.key(Key::Z, Modifiers::COMMAND);
+    take(&mut stage, "preview-outdated.png");
 }
 
 #[test]
 fn the_preview_shows_what_the_game_builds() {
-    let mut stage = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
+    let mut stage = Stage::new(editor(Floorplan::demo()), [1400, 900]);
+    let wait = |stage: &mut Stage| (0..60).for_each(|_| _ = stage.frame(Vec::new()));
+    stage.editor.preview = true;
+    wait(&mut stage);
     assert_eq!(stage.editor.problems(), []);
-    stage.editor.preview = Some(Default::default());
-    stage.frame(Vec::new());
     let plan = stage.editor.document.plan.clone();
-    let preview = stage.editor.preview.as_mut().unwrap();
-    assert_eq!(*preview.layout(&plan), plan.build(1));
-    preview.seed = 5;
-    assert_eq!(*preview.layout(&plan), plan.build(5));
+    assert_eq!(stage.editor.evaluation.ship(), plan.build(1).ok().as_ref());
+    stage.editor.evaluation.seed = 5;
+    wait(&mut stage);
+    assert_eq!(stage.editor.evaluation.ship(), plan.build(5).ok().as_ref());
     // Clicks don't change anything there.
     stage.drag(vec2(7.0, 4.0), vec2(8.0, 4.0));
     assert_eq!(stage.editor.document.plan, plan);

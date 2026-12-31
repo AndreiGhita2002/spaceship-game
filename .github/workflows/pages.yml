@@ -45,6 +45,12 @@ jobs:
       - name: Build
         working-directory: crates/client
         run: trunk build --release --locked
+      # In a folder of the same site. Trunk empties its folder first, so this comes after the game.
+      - name: Build the floorplan editor
+        working-directory: crates/editor
+        run: |
+          trunk build --release --locked
+          cp -r dist ../client/dist/editor
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

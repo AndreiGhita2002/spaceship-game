@@ -1,12 +1,11 @@
 //! What single segments of walls look like. Floorplans only say where, and which segment that is depends
-//! on how the game cuts the walls. So the segments come from what it builds.
+//! on how the game cuts the walls.
 
 use std::collections::BTreeSet;
 
 use glam::Vec2;
 use sim::{
-    BlockKind, Choice, DeckPlan, Floorplan, Layout, MachineKind, Material, RoomKind, Segment,
-    WallMaterial,
+    BlockKind, Choice, DeckPlan, Floorplan, MachineKind, Material, RoomKind, Segment, WallMaterial,
 };
 
 use crate::{
@@ -30,30 +29,33 @@ pub struct Side {
 /// What the left and the right side of a segment look like.
 type Looks = [Option<Material>; 2];
 
+/// The segments of each deck.
+type Decks = Vec<Vec<Segment>>;
+
 /// The walls of the last floorplans that were asked for.
 #[derive(Default)]
 pub struct Walls {
-    built: Vec<(Floorplan, Result<Layout, String>)>,
+    built: Vec<(Floorplan, Result<Decks, String>)>,
 }
 
 impl Walls {
-    /// Only builds again after something about the walls changed, because that takes a moment.
-    pub fn of(&mut self, plan: &Floorplan) -> Result<&Layout, &str> {
+    /// Only makes them again after something about them changed.
+    pub fn of(&mut self, plan: &Floorplan) -> Result<&Decks, &str> {
         let bare = bare(plan);
         let index = self.built.iter().position(|(plan, _)| *plan == bare);
         let index = index.unwrap_or_else(|| {
             if self.built.len() > 1 {
                 _ = self.built.remove(0);
             }
-            let layout = bare.build(1);
-            self.built.push((bare, layout));
+            let decks = bare.walls();
+            self.built.push((bare, decks));
             self.built.len() - 1
         });
         self.built[index].1.as_ref().map_err(String::as_str)
     }
 }
 
-/// Only what decides where walls are, so that no other mistakes get in the way of building them.
+/// Only what decides where walls are, so that no other mistakes get in the way.
 fn bare(plan: &Floorplan) -> Floorplan {
     let mut plan = Floorplan { name: String::new(), needs: Vec::new(), ..plan.clone() };
     for deck in &mut plan.decks {
@@ -192,12 +194,12 @@ struct Piece {
 
 /// When openings or walls change, walls are cut into other segments. This makes everything look as before
 /// again, as far as possible: each new segment gets what was in its place.
-pub fn refit(before: &Floorplan, old: &Layout, plan: &mut Floorplan, new: &Layout) {
+pub fn refit(before: &Floorplan, old: &Decks, plan: &mut Floorplan, new: &Decks) {
     if before.decks.len() != plan.decks.len() || bare(before) == bare(plan) {
         return;
     }
     for deck in 0..plan.decks.len() {
-        let (old, new) = (&old.decks[deck].segments, &new.decks[deck].segments);
+        let (old, new) = (&old[deck], &new[deck]);
         let was = looks(&before.decks[deck], old);
         if was.iter().flatten().all(Option::is_none) {
             continue;
@@ -318,7 +320,7 @@ mod tests {
     use super::*;
     use crate::document::{move_walls, shared_corners, tests::small_ship};
 
-    fn built(plan: &Floorplan) -> Layout {
+    fn built(plan: &Floorplan) -> Decks {
         Walls::default().of(plan).unwrap().clone()
     }
 
@@ -327,7 +329,7 @@ mod tests {
         let (ship, walls) = (plan.build(1).unwrap(), built(plan));
         let mut all = Vec::new();
         for (deck, floor) in ship.decks.iter().enumerate() {
-            let segments = &walls.decks[deck].segments;
+            let segments = &walls[deck];
             let looks = looks(&plan.decks[deck], segments);
             let ends = |segments: &[Segment]| segments.iter().map(|s| s.ends).collect::<Vec<_>>();
             assert_eq!(ends(segments), ends(&floor.segments));
@@ -340,7 +342,7 @@ mod tests {
     /// The bridge of the small ship, with a material on all of its walls.
     fn painted() -> Floorplan {
         let mut plan = small_ship();
-        let segments = built(&plan).decks[0].segments.clone();
+        let segments = built(&plan)[0].clone();
         let sides = sides_of_room(&plan, 0, 0, &segments);
         assert!(sides.len() > 8, "{sides:?}");
         paint(&mut plan.decks[0], &segments, &sides, Some(Material::Moss));
@@ -359,7 +361,7 @@ mod tests {
     /// Are all walls of the bridge painted, and nothing else?
     fn is_painted(plan: &Floorplan) -> bool {
         let looks = &check(plan)[0];
-        let sides = sides_of_room(plan, 0, 0, &built(plan).decks[0].segments);
+        let sides = sides_of_room(plan, 0, 0, &built(plan)[0]);
         let on = |side: &Side| looks[side.segment][usize::from(!side.left)];
         let count = looks.iter().flatten().flatten().count();
         sides.iter().all(|side| on(side) == Some(Material::Moss)) && count == sides.len()
@@ -374,7 +376,7 @@ mod tests {
     #[test]
     fn painting_again_replaces_what_was_there() {
         let mut plan = painted();
-        let segments = built(&plan).decks[0].segments.clone();
+        let segments = built(&plan)[0].clone();
         let side = side_at(&segments, vec2(-5.0, 6.2), 0.5).unwrap();
         let count = plan.decks[0].materials.len();
         paint(&mut plan.decks[0], &segments, &[side], Some(Material::Rust));

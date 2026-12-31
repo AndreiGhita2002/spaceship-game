@@ -11,6 +11,7 @@ use crate::{
     app::Editor,
     canvas::{Tool, shared_corners, with_free_number},
     document::{self, CornerId, ObjectId, OutlineId, Selection},
+    evaluation::State,
     geometry,
     view::material_color,
 };
@@ -127,6 +128,9 @@ impl Editor {
         ui.checkbox(&mut self.options.snap_to_walls, "Snap to walls and corners");
         ui.checkbox(&mut self.options.together, "Shared walls move together")
             .on_hover_text("Of the hull and all rooms that touch there. Switch it off to change only the selected one.");
+
+        ui.checkbox(&mut self.options.automatic, "Evaluate automatically")
+            .on_hover_text("Builds the ship after each change, to find problems and for the preview. Switch it off if that is too slow.");
 
         ui.separator();
         ui.heading("Ship");
@@ -450,10 +454,16 @@ impl Editor {
         }
         let mut clicked = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if self.problems().is_empty() {
-                ui.label("No problems");
+            let problems = self.problems();
+            match self.evaluation.state(self.options.automatic) {
+                State::Running => _ = ui.label("Evaluating the ship..."),
+                State::Outdated => {
+                    ui.label("The ship was not evaluated since the last change. That would find more problems.");
+                }
+                State::Current if problems.is_empty() => _ = ui.label("No problems"),
+                State::Current => {}
             }
-            for problem in self.problems() {
+            for problem in problems {
                 let text = RichText::new(&problem.text).color(Color32::from_rgb(255, 170, 110));
                 if ui.selectable_label(false, text).clicked() {
                     clicked = problem.at;

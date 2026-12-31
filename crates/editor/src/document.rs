@@ -9,6 +9,7 @@ use sim::{
 };
 
 use crate::{
+    files::Copy,
     geometry::{self, Edge, SAME, Spot, same},
     materials,
 };
@@ -908,27 +909,19 @@ pub struct Document {
     pub path: Option<PathBuf>,
     /// As it was after the last finished change.
     settled: Floorplan,
-    /// As it is in the file.
-    saved: Floorplan,
+    /// As it is in the file, if it was ever saved.
+    saved: Option<Floorplan>,
     /// What the file contained when it was read or written last.
     on_disk: Option<String>,
     undo: Vec<Floorplan>,
     redo: Vec<Floorplan>,
 }
 
-/// Why something was not saved.
-#[derive(Debug, PartialEq)]
-pub enum SaveError {
-    /// There is something else in the file, which would be lost.
-    WouldReplace,
-    Failed(String),
-}
-
 impl Document {
     pub fn new(plan: Floorplan) -> Self {
         Self {
             settled: plan.clone(),
-            saved: plan.clone(),
+            saved: Some(plan.clone()),
             plan,
             path: None,
             on_disk: None,
@@ -937,44 +930,38 @@ impl Document {
         }
     }
 
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let failed = |e: &dyn std::fmt::Display| format!("Could not open {}: {e}", path.display());
-        let text = std::fs::read_to_string(path).map_err(|e| failed(&e))?;
-        let plan = Floorplan::from_file(&text).map_err(|e| failed(&e))?;
+    /// From what is in a file.
+    pub fn opened(path: &Path, text: String) -> Result<Self, String> {
+        let plan = Floorplan::from_file(&text);
+        let plan = plan.map_err(|e| format!("Could not open {}: {e}", path.display()))?;
         let mut document = Self::new(plan);
         document.path = Some(path.into());
         document.on_disk = Some(text);
         Ok(document)
     }
 
-    /// `replace` allows it to overwrite a file that has something else in it than what was read from or
-    /// written to it here.
-    pub fn save(&mut self, path: &Path, replace: bool) -> Result<(), SaveError> {
-        self.settle();
-        let failed = |e: std::io::Error| {
-            SaveError::Failed(format!("Could not save {}: {e}", path.display()))
-        };
-        match std::fs::read(path) {
-            Ok(found) => {
-                let ours = self.path.as_deref() == Some(path)
-                    && self.on_disk.as_ref().is_some_and(|text| text.as_bytes() == found);
-                if !ours && !replace {
-                    return Err(SaveError::WouldReplace);
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(failed(e)),
-        }
-        let text = self.plan.to_file();
-        std::fs::write(path, &text).map_err(failed)?;
+    /// From a copy of something that was never saved.
+    pub fn restored(copy: &Copy) -> Result<Self, String> {
+        let plan = Floorplan::from_file(&copy.text)?;
+        let path = copy.name.as_ref().map(PathBuf::from);
+        // It is not the same as anything that is saved.
+        Ok(Self { path, saved: None, ..Self::new(plan) })
+    }
+
+    /// Is this what was read from there, or written to it?
+    pub fn is_from(&self, path: &Path, found: &[u8]) -> bool {
+        self.path.as_deref() == Some(path)
+            && self.on_disk.as_ref().is_some_and(|text| text.as_bytes() == found)
+    }
+
+    pub fn saved_to(&mut self, path: &Path, text: String) {
         self.path = Some(path.into());
         self.on_disk = Some(text);
-        self.saved = self.plan.clone();
-        Ok(())
+        self.saved = Some(self.plan.clone());
     }
 
     pub fn is_saved(&self) -> bool {
-        self.plan == self.saved
+        self.saved.as_ref() == Some(&self.plan)
     }
 
     /// Makes everything that changed since the last time one step that can be undone.
@@ -1297,7 +1284,7 @@ pub mod tests {
     #[test]
     fn files_of_the_first_version_can_be_opened() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim/tests/files");
-        let document = Document::open(&folder.join("floorplan-1.json")).unwrap();
+        let document = crate::desktop::open(&folder.join("floorplan-1.json")).unwrap();
         assert!(document.is_saved() && !document.plan.stairs.is_empty());
         assert!(document.plan.stairs.iter().all(|s| s.kind == StairsKind::Stairs));
         assert!(document.plan.decks.iter().all(|d| d.materials.is_empty()));
@@ -1403,31 +1390,5 @@ pub mod tests {
         document.plan.name = "D".into();
         document.settle();
         assert!(!document.can_redo());
-    }
-
-    #[test]
-    fn files_stay_the_same_and_are_not_replaced_silently() {
-        let folder = std::env::temp_dir().join(format!("editor-test-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let (path, other) = (folder.join("ship.json"), folder.join("other.json"));
-        let mut document = Document::new(small_ship());
-        document.save(&path, false).unwrap();
-        assert_eq!(Document::open(&path).unwrap().plan, small_ship());
-
-        document.plan.name = "Changed".into();
-        assert!(!document.is_saved());
-        document.save(&path, false).unwrap();
-        assert!(document.is_saved());
-
-        // Someone else wrote to it, or it is another file.
-        std::fs::write(&path, "theirs").unwrap();
-        std::fs::write(&other, "theirs").unwrap();
-        assert_eq!(document.save(&path, false), Err(SaveError::WouldReplace));
-        assert_eq!(document.save(&other, false), Err(SaveError::WouldReplace));
-        assert_eq!(std::fs::read_to_string(&other).unwrap(), "theirs");
-        assert!(Document::open(&path).is_err());
-        document.save(&other, true).unwrap();
-        assert_eq!(document.path.as_deref(), Some(&*other));
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -4,22 +4,26 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    CentralPanel, Context, Id, Key, KeyboardShortcut, Modal, Modifiers, Panel, ScrollArea, Ui,
-    ViewportCommand,
+    Align2, CentralPanel, Color32, Context, DroppedFileHandle, FontId, Id, Key, KeyboardShortcut,
+    LayerId, Modal, Modifiers, Order, Panel, ScrollArea, Ui, ViewportCommand,
 };
 use sim::{Floorplan, Material};
 
 use crate::{
     canvas::{Drag, Tool},
-    document::{self, Document, ObjectId, SaveError, Selection},
+    document::{self, Document, ObjectId, OutlineId, Selection},
+    evaluation::{Evaluation, State},
+    files::{self, Answer, Copy, Files, NoFiles, SaveError},
     materials::{self, Walls},
-    preview::Preview,
     problems::{Problem, problems},
     view::View,
 };
 
 pub struct Editor {
     pub document: Document,
+    files: Box<dyn Files>,
+    /// What there is a copy of, for the next time.
+    kept: Option<Floorplan>,
     pub deck: usize,
     pub selection: Option<Selection>,
     pub tool: Tool,
@@ -33,7 +37,8 @@ pub struct Editor {
     pub view: View,
     pub options: Options,
     /// The canvas shows what the game would build, and not the floorplan.
-    pub preview: Option<Preview>,
+    pub preview: bool,
+    pub evaluation: Evaluation,
     /// What the paint tool paints with. `None` takes the paint away.
     pub material: Option<Material>,
     pub walls: Walls,
@@ -59,26 +64,27 @@ pub struct Options {
     pub together: bool,
     pub show_above: bool,
     pub show_below: bool,
+    /// Builds the ship after every change, and not only when asked.
+    pub automatic: bool,
 }
 
 /// What to do once nothing unsaved gets lost by it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 enum Next {
     New,
     /// The ship that comes with the game.
     Example,
     Open,
+    Dropped(DroppedFileHandle),
     Close,
 }
 
 enum Question {
     Unsaved(Next),
-    /// Which file to open, or to save to. Then there may be something to do after that.
-    File {
-        save: bool,
-        path: String,
-        next: Option<Next>,
-    },
+    /// While there is another window, that asks which file. After saving there may be more to do.
+    Dialog(Option<Next>),
+    /// Unsaved work from the last time.
+    Restore(Copy),
     Replace {
         path: PathBuf,
         next: Option<Next>,
@@ -100,10 +106,24 @@ const QUIT: KeyboardShortcut = command(Key::Q);
 const WINDOW: KeyboardShortcut = command(Key::W);
 
 impl Editor {
-    pub fn new(document: Document) -> Self {
+    pub fn new(document: Document, files: Box<dyn Files>) -> Self {
+        let mut editor = Self::empty(document, files);
+        match editor.files.kept() {
+            Ok(copy) => editor.question = copy.map(Question::Restore),
+            Err(e) => {
+                editor.message =
+                    format!("The browser can't keep a copy of unsaved work, so save often: {e}")
+            }
+        }
+        editor
+    }
+
+    fn empty(document: Document, files: Box<dyn Files>) -> Self {
         let mut editor = Self {
             problems: (Floorplan::default(), Vec::new()),
             document,
+            files,
+            kept: None,
             deck: 0,
             selection: None,
             tool: Tool::Select,
@@ -119,8 +139,10 @@ impl Editor {
                 together: true,
                 show_above: false,
                 show_below: true,
+                automatic: true,
             },
-            preview: None,
+            preview: false,
+            evaluation: Evaluation::default(),
             material: Some(Material::WornMetal),
             walls: Walls::default(),
             last_whole: None,
@@ -134,8 +156,18 @@ impl Editor {
         editor
     }
 
-    pub fn problems(&self) -> &[Problem] {
-        &self.problems.1
+    /// With those that were only found by building the ship.
+    pub fn problems(&self) -> Vec<Problem> {
+        let mut all = self.problems.1.clone();
+        // Otherwise it has the same reason.
+        if let (true, Some(problem)) = (all.is_empty(), self.evaluation.problem()) {
+            let seed = self.evaluation.seed;
+            all.push(Problem {
+                text: format!("The game can't build it with seed {seed}: {problem}"),
+                at: room_in(problem).filter(|room| room.exists(self.document.settled())),
+            });
+        }
+        all
     }
 
     #[cfg(test)]
@@ -176,6 +208,7 @@ impl Editor {
             }
             self.canvas(ui);
         });
+        self.drop_files(&ctx);
         self.ask(&ctx);
 
         // Dragging or typing something is a single step to undo.
@@ -189,11 +222,37 @@ impl Editor {
         }
         self.keep_valid();
         self.check();
+        self.keep_copy(false);
+        self.evaluate(&ctx);
         let star = if self.document.is_saved() { "" } else { " *" };
         let title = format!("{}{star} - Floorplan editor", self.file_name());
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
+        }
+    }
+
+    fn evaluate(&mut self, ctx: &Context) {
+        let (now, busy) = ctx.input(|i| (i.time, i.pointer.any_down()));
+        let automatic = self.options.automatic;
+        self.evaluation.update(self.document.settled(), automatic, busy, now);
+        if self.evaluation.state(automatic) == State::Running {
+            ctx.request_repaint();
+        }
+    }
+
+    fn drop_files(&mut self, ctx: &Context) {
+        let (hovered, file) =
+            ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.last().cloned()));
+        if hovered {
+            let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("drop")));
+            painter.rect_filled(ctx.content_rect(), 0.0, Color32::from_black_alpha(180));
+            let (at, font) = (ctx.content_rect().center(), FontId::proportional(24.0));
+            painter.text(at, Align2::CENTER_CENTER, "Opens this file", font, Color32::WHITE);
+        }
+        match file {
+            Some(file) if self.question.is_none() => self.start(ctx, Next::Dropped(file)),
+            _ => {}
         }
     }
 
@@ -236,7 +295,7 @@ impl Editor {
             Some(Selection::Object(id)) => document::camera_of(plan, id).is_some(),
             _ => false,
         };
-        self.binding &= screen && self.tool == Tool::Select && self.preview.is_none();
+        self.binding &= screen && self.tool == Tool::Select && !self.preview;
     }
 
     pub fn show_deck(&mut self, deck: usize) {
@@ -279,14 +338,14 @@ impl Editor {
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(&shortcut));
         // Those with shift first, because those without don't mind it.
         if pressed(SAVE_AS) {
-            self.save_as(None);
+            self.save_as(ctx, None);
         } else if pressed(SAVE) {
-            self.save(None);
+            self.save(ctx, None);
         } else if pressed(NEW) {
             self.start(ctx, Next::New);
         } else if pressed(OPEN) {
             self.start(ctx, Next::Open);
-        } else if pressed(QUIT) || pressed(WINDOW) {
+        } else if !self.files.downloads() && (pressed(QUIT) || pressed(WINDOW)) {
             self.start(ctx, Next::Close);
         }
         if ctx.egui_wants_keyboard_input() {
@@ -315,11 +374,12 @@ impl Editor {
             if button(ui, "Open", OPEN) {
                 self.start(&ctx, Next::Open);
             }
-            if button(ui, "Save", SAVE) {
-                self.save(None);
+            let downloads = self.files.downloads();
+            if button(ui, if downloads { "Download" } else { "Save" }, SAVE) {
+                self.save(&ctx, None);
             }
-            if button(ui, "Save as", SAVE_AS) {
-                self.save_as(None);
+            if !downloads && button(ui, "Save as", SAVE_AS) {
+                self.save_as(&ctx, None);
             }
             ui.separator();
             if ui.add_enabled_ui(self.document.can_undo(), |ui| button(ui, "Undo", UNDO)).inner {
@@ -332,20 +392,29 @@ impl Editor {
             if ui.button("Fit").on_hover_text("Shows the whole ship").clicked() {
                 self.fit();
             }
-            let mut on = self.preview.is_some();
+            let mut on = self.preview;
             if ui
                 .toggle_value(&mut on, "Preview")
                 .on_hover_text("What the game makes of it")
                 .changed()
             {
                 self.drawing.clear();
-                self.preview = on.then(Preview::default);
+                self.preview = on;
             }
-            if let Some(preview) = &mut self.preview {
+            if self.preview {
+                let seed = &mut self.evaluation.seed;
                 ui.label("Seed");
-                ui.add(eframe::egui::DragValue::new(&mut preview.seed).speed(0.1));
+                ui.add(eframe::egui::DragValue::new(seed).speed(0.1));
                 if ui.button("Another").clicked() {
-                    preview.seed = preview.seed.wrapping_add(1);
+                    *seed = seed.wrapping_add(1);
+                }
+            }
+            if !self.options.automatic {
+                let outdated = self.evaluation.state(false) == State::Outdated;
+                let button = ui.add_enabled(outdated, eframe::egui::Button::new("Evaluate"));
+                let hint = "Builds the ship, to see whether that works. The preview shows it.";
+                if button.on_hover_text(hint).clicked() {
+                    self.evaluation.start();
                 }
             }
             ui.separator();
@@ -368,8 +437,13 @@ impl Editor {
             Next::New => self.replace_document(Document::new(document::new_plan())),
             Next::Example => self.replace_document(Document::new(Floorplan::demo())),
             Next::Open => {
-                let path = self.suggested_path();
-                self.question = Some(Question::File { save: false, path, next: None });
+                let folder = self.document.path.as_ref().and_then(|path| path.parent());
+                self.files.choose(ctx, folder.filter(|folder| !folder.as_os_str().is_empty()));
+                self.question = Some(Question::Dialog(None));
+            }
+            Next::Dropped(file) => {
+                self.files.read_dropped(ctx, file);
+                self.question = Some(Question::Dialog(None));
             }
             Next::Close => {
                 self.closing = true;
@@ -379,49 +453,96 @@ impl Editor {
     }
 
     fn replace_document(&mut self, document: Document) {
-        let options = std::mem::replace(self, Self::new(document)).options;
-        self.options = options;
+        let mut new = Self::empty(document, std::mem::replace(&mut self.files, Box::new(NoFiles)));
+        std::mem::swap(&mut new.options, &mut self.options);
+        new.kept = self.kept.take();
+        *self = new;
     }
 
-    fn suggested_path(&self) -> String {
-        let path = self
-            .document
-            .path
-            .clone()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("ship.json"));
-        path.display().to_string()
-    }
-
-    fn save(&mut self, next: Option<Next>) -> Option<Next> {
+    fn save(&mut self, ctx: &Context, next: Option<Next>) {
         match self.document.path.clone() {
-            Some(path) => self.save_to(&path, false, next),
-            None => {
-                self.save_as(next);
-                None
-            }
+            Some(path) => self.save_to(ctx, &path, false, next),
+            None => self.save_as(ctx, next),
         }
     }
 
-    fn save_as(&mut self, next: Option<Next>) {
-        self.question = Some(Question::File { save: true, path: self.suggested_path(), next });
+    fn save_as(&mut self, ctx: &Context, next: Option<Next>) {
+        let name = files::name_for(&self.document.plan);
+        let suggested = self.document.path.clone().unwrap_or(name.into());
+        self.files.choose_place(ctx, &suggested);
+        self.question = Some(Question::Dialog(next));
     }
 
-    /// Returns what to do next if it worked.
-    fn save_to(&mut self, path: &Path, replace: bool, next: Option<Next>) -> Option<Next> {
-        match self.document.save(path, replace) {
+    /// And then goes on, if it worked.
+    fn save_to(&mut self, ctx: &Context, path: &Path, replace: bool, next: Option<Next>) {
+        match files::save(&mut *self.files, &mut self.document, path, replace) {
             Ok(()) => {
-                self.message = format!("Saved {}", path.display());
-                return next;
+                let done = if self.files.downloads() { "Downloaded" } else { "Saved" };
+                self.message = format!("{done} {}", path.display());
+                if let Some(next) = next {
+                    self.go_on(ctx, next);
+                }
             }
             Err(SaveError::WouldReplace) => {
                 self.question = Some(Question::Replace { path: path.into(), next });
             }
             Err(SaveError::Failed(message)) => self.message = message,
         }
-        None
+    }
+
+    /// What was chosen in a dialog, or read from a file.
+    fn take_answer(&mut self, ctx: &Context) {
+        if !matches!(self.question, Some(Question::Dialog(_))) {
+            return;
+        }
+        let Some(answer) = self.files.answer() else { return };
+        let Some(Question::Dialog(next)) = self.question.take() else { return };
+        self.message.clear();
+        match answer {
+            Ok(Answer::Open(path, text)) => match Document::opened(&path, text) {
+                Ok(document) => self.replace_document(document),
+                Err(message) => self.message = message,
+            },
+            Ok(Answer::SaveTo(chosen)) => {
+                let mut path = chosen.clone();
+                if path.extension().is_none() {
+                    path.set_extension("json");
+                }
+                // The dialog has asked about replacing it, but not if it has another name now.
+                self.save_to(ctx, &path, path == chosen, next);
+            }
+            Ok(Answer::Nothing) => {}
+            Err(message) => self.message = message,
+        }
+    }
+
+    /// For the next time, as long as it isn't saved.
+    fn keep_copy(&mut self, throw_away: bool) {
+        let unsaved = !self.document.is_saved() && !throw_away;
+        self.files.set_unsaved(unsaved);
+        // Until someone decided about the copy that is there, it stays.
+        if matches!(self.question, Some(Question::Restore(_))) && !throw_away {
+            return;
+        }
+        let current = unsaved.then(|| self.document.settled());
+        if current == self.kept.as_ref() && !throw_away {
+            return;
+        }
+        let copy = current.map(|plan| Copy {
+            name: self.document.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            text: plan.to_file(),
+        });
+        self.kept = current.cloned();
+        if let Err(e) = self.files.keep(copy.as_ref())
+            && copy.is_some()
+        {
+            self.message =
+                format!("The browser can't keep a copy of unsaved work, so save often: {e}");
+        }
     }
 
     fn ask(&mut self, ctx: &Context) {
+        self.take_answer(ctx);
         let Some(mut question) = self.question.take() else { return };
         let mut next = None;
         let mut keep = true;
@@ -431,7 +552,7 @@ impl Editor {
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
                         keep = false;
-                        next = self.save(Some(then.clone()));
+                        self.save(ctx, Some(then.clone()));
                     }
                     if ui.button("Throw them away").clicked() {
                         keep = false;
@@ -440,56 +561,51 @@ impl Editor {
                     keep &= !ui.button("Cancel").clicked();
                 });
             }
-            Question::File { save, path, next: then } => {
-                ui.set_width(480.0);
-                let name = if *save { "Save" } else { "Open" };
-                ui.heading(name);
-                let field = eframe::egui::TextEdit::singleline(path).desired_width(f32::INFINITY);
-                let field = ui.add(field);
-                let mut done = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if !field.has_focus() && !done && ui.memory(|m| m.focused().is_none()) {
-                    field.request_focus();
+            Question::Dialog(_) => {
+                ui.label("Waiting for a file.");
+                keep &= !ui.button("Cancel").clicked();
+                if !keep {
+                    self.files.forget();
                 }
-                done |= files(ui, path, !*save);
+            }
+            Question::Restore(copy) => {
+                ui.label("There is work from last time that was not saved.");
                 ui.horizontal(|ui| {
-                    done |= ui.button(name).clicked();
-                    keep &= !ui.button("Cancel").clicked();
-                });
-                ui.label(&self.message);
-                if !done {
-                    return;
-                }
-                let mut path = PathBuf::from(path.trim());
-                if *save {
-                    if path.extension().is_none() {
-                        path.set_extension("json");
-                    }
-                    self.message.clear();
-                    next = self.save_to(&path, false, then.take());
-                    // Otherwise it stays, to try another path.
-                    keep = !self.document.is_saved() && self.question.is_none();
-                } else {
-                    match Document::open(&path) {
-                        Ok(document) => {
-                            self.replace_document(document);
-                            keep = false;
+                    if ui.button("Go on with it").clicked() {
+                        keep = false;
+                        match Document::restored(copy) {
+                            Ok(document) => self.replace_document(document),
+                            Err(e) => self.message = format!("Could not open the old work: {e}"),
                         }
-                        Err(message) => self.message = message,
                     }
-                }
+                    // For example because this is an old page, which doesn't know its format.
+                    if ui.button("Save it to a file").clicked() {
+                        let name = copy.name.clone().unwrap_or("unsaved.json".into());
+                        if let Err(e) = self.files.write(Path::new(&name), &copy.text) {
+                            self.message = format!("Could not save {name}: {e}");
+                        }
+                    }
+                    if ui.button("Throw it away").clicked() {
+                        keep = false;
+                        // Until the first change there is nothing else to keep.
+                        self.keep_copy(true);
+                    }
+                });
             }
             Question::Replace { path, next: then } => {
                 ui.label(format!("{} already has something else in it.", path.display()));
                 ui.horizontal(|ui| {
                     if ui.button("Replace it").clicked() {
                         keep = false;
-                        next = self.save_to(path, true, then.take());
+                        self.save_to(ctx, path, true, then.take());
                     }
                     keep &= !ui.button("Cancel").clicked();
                 });
             }
         });
-        keep &= !response.should_close();
+        // Dialogs are closed with their own buttons, and old work must not get lost by accident.
+        let stays = matches!(question, Question::Restore(_) | Question::Dialog(_));
+        keep &= stays || !response.should_close();
         // Answers can lead to another question.
         if keep && self.question.is_none() {
             self.question = Some(question);
@@ -500,35 +616,12 @@ impl Editor {
     }
 }
 
-/// Lists the folder that a path is in. Clicking changes the path, and a double click also decides.
-fn files(ui: &mut Ui, path: &mut String, decide: bool) -> bool {
-    let typed = PathBuf::from(&*path);
-    let folder = if typed.is_dir() { typed } else { typed.parent().unwrap_or(&typed).into() };
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(&folder)
-        .map(|entries| entries.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
-    let hidden = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
-    entries.retain(|p| !hidden(p) && (p.is_dir() || p.extension().is_some_and(|e| e == "json")));
-    entries.sort_by_key(|p| (!p.is_dir(), p.clone()));
-    let mut decided = false;
-    ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-        if let Some(above) = folder.parent()
-            && ui.selectable_label(false, "..").clicked()
-        {
-            *path = format!("{}{}", above.display(), std::path::MAIN_SEPARATOR);
-        }
-        for entry in entries {
-            let name = entry.file_name().unwrap_or_default().to_string_lossy();
-            let end = if entry.is_dir() { "/" } else { "" };
-            let shown = entry.display().to_string();
-            let response = ui.selectable_label(*path == shown, format!("{name}{end}"));
-            if response.clicked() {
-                *path = shown + end;
-            }
-            decided |= decide && end.is_empty() && response.double_clicked();
-        }
-    });
-    decided
+/// The game mentions rooms as "room 1 on deck 0".
+fn room_in(problem: &str) -> Option<Selection> {
+    let mut words = problem.split_once("room ")?.1.split_whitespace();
+    let room = words.next()?.parse().ok()?;
+    let deck = words.nth(2)?.parse().ok()?;
+    Some(Selection::Outline(OutlineId::Room { deck, room }))
 }
 
 impl eframe::App for Editor {

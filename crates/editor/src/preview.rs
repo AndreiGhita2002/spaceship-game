@@ -1,37 +1,13 @@
-//! Shows the ship that the game would build from the floorplan with one seed.
+//! Draws the ship that the game would build from the floorplan.
 
 use eframe::egui::Color32;
-use sim::{BlockKind, Floorplan, Layout, LightKind, WALL_THICKNESS};
+use sim::{BlockKind, Layout, LightKind, WALL_THICKNESS};
 
 use crate::{
     geometry,
     materials::edge_of,
     view::{Brush, material_color, room_color, wall_color},
 };
-
-pub struct Preview {
-    pub seed: u64,
-    /// The last one that was built, and what it was built from.
-    built: Option<(Floorplan, u64, Result<Layout, String>)>,
-}
-
-impl Default for Preview {
-    fn default() -> Self {
-        // Like the game without `--ship-seed`.
-        Self { seed: 1, built: None }
-    }
-}
-
-impl Preview {
-    /// Only builds again after something changed, because that takes a moment.
-    pub fn layout(&mut self, plan: &Floorplan) -> &Result<Layout, String> {
-        let current = |(p, seed, _): &(Floorplan, u64, _)| p == plan && *seed == self.seed;
-        if !self.built.as_ref().is_some_and(current) {
-            self.built = Some((plan.clone(), self.seed, plan.build(self.seed)));
-        }
-        &self.built.as_ref().expect("it was just made").2
-    }
-}
 
 pub fn draw(brush: &Brush, layout: &Layout, deck: usize) {
     let outline = layout.outline.iter().copied();

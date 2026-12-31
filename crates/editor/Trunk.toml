@@ -1,0 +1,7 @@
+[build]
+# Relative, so the build works from any folder (GitHub Pages serves it from /spaceship-game/editor/).
+public_url = "./"
+
+[serve]
+# The game has 8080.
+port = 8081

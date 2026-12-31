@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Floorplan editor</title>
+    <link data-trunk rel="rust" data-bin="editor" data-wasm-opt="s" data-cargo-profile-release="web" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #1b1b1b; overflow: hidden; }
+      #editor { display: block; width: 100%; height: 100%; outline: none; }
+      #notice {
+        position: fixed; top: 100px; left: 50%; transform: translateX(-50%); padding: 8px 12px;
+        box-sizing: border-box; width: max-content; max-width: 90vw;
+        background: #222; color: #ddd; font: 14px sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="editor"></canvas>
+    <div id="notice" role="status">Loading the floorplan editor…</div>
+    <script>
+      // These belong to the editor, and not to the browser: save, open, undo and redo. The editor still
+      // gets them. Browsers keep some others for themselves, like opening and closing tabs.
+      window.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && "sozy".includes(event.key.toLowerCase())) {
+          event.preventDefault();
+        }
+      }, true);
+    </script>
+  </body>
+</html>

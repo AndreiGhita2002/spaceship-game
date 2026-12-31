@@ -13,6 +13,7 @@ use sim::{
 use crate::{
     app::Editor,
     document::{self, CornerId, ObjectId, OutlineId, Selection},
+    evaluation::State,
     geometry::{self, Edge, same},
     materials::{self, Side},
     preview,
@@ -84,7 +85,7 @@ impl Editor {
             }
             self.drawing.clear();
         }
-        if self.preview.is_some() {
+        if self.preview {
             return;
         }
         if pressed(Key::Enter) {
@@ -129,14 +130,8 @@ impl Editor {
         brush.grid(self.options.grid);
         brush.ruler();
 
-        if let Some(preview) = &mut self.preview {
-            match preview.layout(self.document.settled()) {
-                Ok(layout) => preview::draw(&brush, layout, self.deck),
-                Err(problem) => {
-                    brush.text(view.center, problem, 16.0, Color32::from_rgb(255, 150, 120))
-                }
-            }
-            return;
+        if self.preview {
+            return self.show_ship(&brush);
         }
         if self.document.plan.decks.is_empty() {
             return;
@@ -159,12 +154,12 @@ impl Editor {
         if self.options.show_above && self.deck > 0 {
             brush.faint(plan, self.deck - 1, Color32::from_rgb(60, 85, 130));
         }
-        // While something is dragged, walls change all the time, and building them takes a moment.
+        // While something is dragged, walls change all the time.
         let painting = self.tool == Tool::Paint;
         let still = painting || self.drag.is_none();
         let any = painting || !plan.decks[self.deck].materials.is_empty();
         let walls = if still && any { self.walls.of(plan).ok() } else { None };
-        let segments = walls.map(|ship| &ship.decks[self.deck].segments[..]);
+        let segments = walls.map(|decks| &decks[self.deck][..]);
         brush.deck(plan, self.deck, self.selection, segments, painting);
         brush.bindings(plan, self.deck, self.selection, self.binding);
         if self.binding {
@@ -197,6 +192,33 @@ impl Editor {
             let font = eframe::egui::FontId::monospace(12.0);
             painter.text(corner, eframe::egui::Align2::RIGHT_BOTTOM, text, font, Color32::GRAY);
         }
+    }
+
+    /// The last one that worked, with what is wrong with it.
+    fn show_ship(&self, brush: &Brush) {
+        let ship = self.evaluation.ship();
+        if let Some(ship) = ship {
+            preview::draw(brush, ship, self.deck);
+        }
+        let orange = Color32::from_rgb(255, 170, 110);
+        let state = self.evaluation.state(self.options.automatic);
+        let (text, color, old) = match (state, self.evaluation.problem()) {
+            (State::Current, None) => return,
+            (State::Current, Some(problem)) => {
+                (format!("The game can't build it: {problem}"), orange, true)
+            }
+            (State::Outdated, _) => {
+                ("Something changed since. Evaluate shows the new ship.".into(), orange, true)
+            }
+            (State::Running, _) => {
+                ("Evaluating...".into(), Color32::WHITE, self.evaluation.is_slow())
+            }
+        };
+        if old && ship.is_some() {
+            brush.painter.rect_filled(self.view.rect, 0.0, Color32::from_black_alpha(150));
+        }
+        let top = self.view.to_plan(self.view.rect.center_top() + eframe::egui::vec2(0.0, 24.0));
+        brush.text(top, text, 14.0, color);
     }
 
     /// Two fingers move it and pinching zooms, or else the wheel zooms, and the right or middle
@@ -566,13 +588,9 @@ impl Editor {
     fn segments(&mut self) -> Result<Vec<Segment>, String> {
         let plan = &self.document.plan;
         match self.walls.of(plan) {
-            Ok(ship) => Ok(ship.decks[self.deck].segments.clone()),
+            Ok(decks) => Ok(decks[self.deck].clone()),
             // The reason is about a simpler ship, so rather say what is wrong with this one.
-            Err(reason) => Err(plan.problem().unwrap_or_else(|| {
-                let reached = reason.contains("reached");
-                let doors = "some rooms can't be reached. Do all of them have doors?";
-                if reached { doors } else { reason }.into()
-            })),
+            Err(reason) => Err(plan.problem().unwrap_or(reason.into())),
         }
     }
 
@@ -666,9 +684,8 @@ impl Editor {
         if let Err(problem) = &segments {
             let top =
                 self.view.to_plan(self.view.rect.center_top() + eframe::egui::vec2(0.0, 24.0));
-            let text = format!(
-                "Only floors can be painted, because the game can't build the walls yet:\n{problem}"
-            );
+            let text =
+                format!("Only floors can be painted, because the walls don't work yet:\n{problem}");
             brush.text(top, text, 14.0, Color32::from_rgb(255, 170, 110));
         }
         let segments = segments.unwrap_or_default();
