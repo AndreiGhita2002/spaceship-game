@@ -669,7 +669,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     }
     if in.layer == STREET_WALL && is_hidden_side(in.world, outer) {
         // Without any light they would look like holes.
-        color = max(color, surface.color * 0.3);
+        color = max(color, surface.color * 1.5);
     }
     var alpha = 1.0;
     var visible = 1.0;
