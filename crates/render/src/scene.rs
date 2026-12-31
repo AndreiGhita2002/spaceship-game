@@ -291,7 +291,9 @@ pub fn room_light(world: &World, ship: Entity) -> f32 {
 /// How hard the engines of a ship seem to work, 0..1. In fine mode only its speed shows that.
 fn thrust(world: &World, ship: Entity) -> f32 {
     let Some(Ship { mode, throttle, .. }) = world.entities.ships.get(ship) else { return 0.0 };
-    let speed = world.entities.frames[ship].vel.length() / mode.top_speed();
+    let frame = &world.entities.frames[ship];
+    // Sideways is up to the thrusters.
+    let speed = frame.turn_to_local(frame.vel.truncate()).y.abs() / mode.top_speed();
     throttle.max(speed * 0.5).clamp(0.0, 1.0)
 }
 
@@ -777,6 +779,30 @@ impl Scene {
                 };
                 part(0.0, vec3(0.6, 0.5, 0.4));
                 part(TURRET_BARREL * 0.5, vec3(TURRET_BARREL, 0.14, 0.14));
+            }
+            MachineKind::Thruster => {
+                const HEIGHT: f32 = 0.75;
+                let color = vec3(0.4, 0.38, 0.33) * shade;
+                let inner = vec3(size.x, size.y * 0.6, 0.6);
+                add(vec3(0.0, -size.y * 0.2, HEIGHT), inner, color, layer);
+                let nozzle = vec3(size.x * 0.6, size.y * 0.4, 0.4);
+                add(vec3(0.0, size.y * 0.3, HEIGHT + 0.1), nozzle, color * 0.5, layer);
+                let ships = &world.entities.ships;
+                let fires = ships.get(on).map_or(0.0, |ship| ship.steering.fires(&shape));
+                if works * fires > 0.05 {
+                    // Those that help only a little should be seen too.
+                    let power = works * (0.4 + 0.6 * fires);
+                    // Two puffs, wider and dimmer further out.
+                    let puff = 0.85 + 0.15 * (time * 40.0).sin();
+                    let color = vec3(0.55, 0.85, 1.0) * (0.4 + power);
+                    let mut from = size.y * 0.5;
+                    for (length, width, bright) in [(0.5, 0.26, 1.0), (0.8, 0.4, 0.45)] {
+                        let size = vec3(width, length * power * puff, width);
+                        let at = vec3(0.0, from + size.y * 0.5, HEIGHT + 0.3 - width * 0.5);
+                        add(at, size, color * bright, Layer::Glow);
+                        from += size.y;
+                    }
+                }
             }
             MachineKind::Battery => {
                 let color = vec3(0.3, 0.34, 0.27) * shade;

@@ -49,6 +49,36 @@ fn every_seed_makes_a_ship_with_everything_it_needs() {
 }
 
 #[test]
+fn ships_get_thrusters_where_nothing_is_in_the_way_or_where_they_were_placed() {
+    let mut plan = Floorplan::demo();
+    let thrusters = |plan: &Floorplan| {
+        let ship = plan.build(1).unwrap();
+        let machines = ship.decks.into_iter().map(|deck| deck.machines.into_iter());
+        let thrusters = machines.map(|all| all.filter(|m| m.kind == MachineKind::Thruster));
+        thrusters.map(|all| all.map(|m| m.shape).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let found = thrusters(&plan);
+    assert_eq!(found.iter().map(Vec::len).collect::<Vec<_>>(), [0, 4]);
+    for shape in &found[1] {
+        // Out of the hull, which is slanted there.
+        let out = shape.along.perp();
+        assert!(out.x * shape.middle.x > 0.0 && out.x.abs() > 0.8 && out.y.abs() > 0.1, "{out}");
+        assert!(shape.middle.y.abs() > 5.0);
+        for opening in &plan.decks[1].openings {
+            assert!(shape.distance(opening.at) > opening.width * 0.5, "{opening:?}");
+        }
+    }
+    let kind = MachineKind::Thruster;
+    plan.decks[0].mounts.push(sim::Mount { kind, at: vec2(-7.0, 1.0) });
+    assert_eq!(plan.problem(), None);
+    #[cfg(feature = "files")]
+    assert_eq!(Floorplan::from_file(&plan.to_file()).as_ref(), Ok(&plan));
+    let placed = thrusters(&plan);
+    assert_eq!(placed.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0], "only that one");
+    assert!((placed[0][0].along.perp() - Vec2::NEG_X).length() < 1e-5);
+}
+
+#[test]
 fn the_hull_is_closed_except_for_the_hatch() {
     let ship = Floorplan::demo().build(1).unwrap();
     for (number, deck) in ship.decks.iter().enumerate() {

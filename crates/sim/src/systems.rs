@@ -6,13 +6,14 @@ use engine::{Entity, Join, PlayerId};
 use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, MachineKind, Mood, Place, RadarMode, StationKind,
-    Usable, World, climb, guns,
+    DT, Debris, FlightMode, INVENTORY_SLOTS, Mood, Place, RadarMode, StationKind, Usable, World,
+    guns,
     input::{Event, PlayerInput},
     limbs, minds, rope,
     ship::Hull,
     stations,
     surroundings::Surroundings,
+    thrusters::{Power, Steering},
 };
 
 const NOCLIP_SPEEDUP: f32 = 2.5;
@@ -26,7 +27,7 @@ const KNOCK_SPEED: f32 = 4.0;
 const HATCH_TIME: f32 = 1.2;
 
 /// What the pilots want, for each ship with one.
-type Controls = BTreeMap<Entity, Vec2>;
+type Controls = BTreeMap<Entity, Steering>;
 
 pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
     let mut events = Vec::new();
@@ -217,9 +218,7 @@ fn operate(
     let ship = place.on;
     match kind {
         StationKind::Helm => {
-            // With several helms, everyone steers.
-            let sum: &mut Vec2 = controls.entry(ship).or_default();
-            *sum = (*sum + input.movement).clamp(Vec2::NEG_ONE, Vec2::ONE);
+            controls.entry(ship).or_default().add(input);
             let ship = world.entities.ships.get_mut(ship)?;
             match mode {
                 Some(0) => ship.mode = FlightMode::Fine,
@@ -408,16 +407,16 @@ fn ships(
     surroundings: &Surroundings,
     events: &mut Vec<Event>,
 ) {
-    let ids: Vec<Entity> = world.entities.ships.entities().collect();
-    let engines: Vec<f32> =
-        ids.iter().map(|ship| world.working(*ship, MachineKind::Engine)).collect();
+    let steering = |ship| controls.get(&ship).copied().unwrap_or_default();
+    let ids = world.entities.ships.entities();
+    let powers: Vec<Power> = ids.map(|ship| world.power(ship, &steering(ship))).collect();
     let mut hits = Vec::new();
     let biome = world.biome;
     let entities = &mut world.entities;
     let all = (&mut entities.ships, &mut entities.frames, &entities.structures).join();
-    for ((id, (ship, frame, structure)), engines) in all.zip(engines) {
+    for ((id, (ship, frame, structure)), power) in all.zip(powers) {
         let mut hull = Hull { ship, frame, shell: &structure.shell };
-        hull.step(controls.get(&id).copied().unwrap_or_default(), engines);
+        hull.step(steering(id), power);
         let pull = biome.pull(hull.frame.pos.truncate());
         hull.frame.vel += pull.extend(0.0) * DT;
         hull.frame.step();

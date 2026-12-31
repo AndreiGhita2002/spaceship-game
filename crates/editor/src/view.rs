@@ -424,6 +424,15 @@ impl Brush<'_> {
                 );
                 "E".into()
             }
+            MachineKind::Thruster => {
+                let (side, tip) = (side * 0.7, at + out * 0.6);
+                self.shape(
+                    &[at - side, tip - side * 1.4, tip + side * 1.4, at + side],
+                    fill,
+                    (1.5, color),
+                );
+                "H".into()
+            }
             MachineKind::Camera(number) => {
                 self.shape(&[at - side, tip, at + side], fill, (1.5, color));
                 format!("C{number}")

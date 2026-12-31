@@ -267,7 +267,9 @@ fn helm_moves_ship_not_player() {
     assert_eq!(world.entities.places[me].pos, seat);
     assert!(world.frame().pos.y > 1.0);
     run(&mut world, 60, walk(1.0, 0.0));
-    assert!(world.frame().heading < 0.0, "D should turn right (clockwise)");
+    assert!(world.frame().pos.x > 0.5 && world.frame().heading == 0.0, "D strafes right");
+    run(&mut world, 60, turn(-1.0));
+    assert!(world.frame().heading < 0.0, "E turns right, which is clockwise");
     assert_eq!(world.frame().pos.z, 0.0);
 
     run(&mut world, 1, interact());
@@ -1692,9 +1694,9 @@ fn only_the_pistol_is_safe_to_use_indoors() {
         assert!(rifle > 0.0 && shotgun > rifle * 2.5, "rifle {rifle}, shotgun {shotgun}");
     }
     let weakest = Item::Pistol.gun().unwrap().damage;
-    for (target, armour) in [MachineKind::Engine, MachineKind::Battery, MachineKind::Camera(0)]
-        .map(|kind| (format!("{kind:?}"), kind.toughness().armour))
-    {
+    let machines =
+        [MachineKind::Engine, MachineKind::Battery, MachineKind::Camera(0), MachineKind::Thruster];
+    for (target, armour) in machines.map(|kind| (format!("{kind:?}"), kind.toughness().armour)) {
         assert!(weakest < armour, "{target}");
     }
     for plan in creatures::ALL {
@@ -1874,6 +1876,168 @@ fn broken_engines_push_less_but_never_nothing() {
     let speeds = [0, 1, 2].map(speed);
     assert!(speeds[0] > speeds[1] * 1.5 && speeds[1] > speeds[2] * 1.5, "{speeds:?}");
     assert!(speeds[2] > 0.3);
+}
+
+fn turn(turn: f32) -> PlayerInput {
+    PlayerInput { turn, ..Default::default() }
+}
+
+/// The demo ship and the freighter, with the player at the helm and nothing in the way.
+fn piloted_ships() -> [World; 2] {
+    let freighter = sim::Floorplan::demo().build(1).unwrap();
+    [World::demo(7), World::with_ship(7, freighter)].map(|mut world| {
+        world.join(P1);
+        world.entities.columns = Store::default();
+        world.entities.debris = Default::default();
+        let surfaces: Vec<Entity> = world.surfaces().collect();
+        surfaces.into_iter().for_each(|surface| world.remove(surface));
+        let mut stations = world.entities.stations.iter();
+        let helm = stations.find(|(_, s)| s.kind == StationKind::Helm).unwrap().0;
+        let me = world.player(P1).unwrap();
+        world.entities.places[me] = world.entities.places[helm];
+        run(&mut world, 1, interact());
+        assert_eq!(world.user(StationKind::Helm), Some(me));
+        world
+    })
+}
+
+/// Where the thrusters are.
+fn thrusters(world: &World) -> Vec<(Entity, Vec2)> {
+    let machines = world.entities.machines.iter();
+    let thrusters = machines.filter(|(_, machine)| machine.kind == MachineKind::Thruster);
+    thrusters.map(|(entity, machine)| (entity, machine.shape.middle)).collect()
+}
+
+#[test]
+fn ships_strafe_and_turn_independently() {
+    for mut world in piloted_ships() {
+        for flight_mode in [1, 2] {
+            run(&mut world, 1, mode(flight_mode));
+            for side in [-1.0, 1.0] {
+                *world.frame_mut() = Frame { heading: 0.7, ..Frame::default() };
+                run(&mut world, 120, walk(side, 0.0));
+                let frame = world.frame();
+                let vel = frame.turn_to_local(frame.vel.truncate());
+                assert!(vel.x * side > 1.0 && vel.y.abs() < 1e-3, "{vel}");
+                assert_eq!((frame.turn_rate, frame.heading), (0.0, 0.7));
+
+                *world.frame_mut() = Frame::default();
+                run(&mut world, 120, turn(side));
+                let frame = world.frame();
+                assert!(frame.turn_rate * side > 0.2 && frame.heading * side > 0.2);
+                assert_eq!(frame.vel, glam::Vec3::ZERO);
+            }
+        }
+    }
+}
+
+#[test]
+fn strafing_is_weaker_than_the_engines() {
+    let [mut world, _] = piloted_ships();
+    let mut speed = |input: PlayerInput| {
+        *world.frame_mut() = Frame::default();
+        run(&mut world, 600, input);
+        world.frame().vel.length()
+    };
+    let (ahead, sideways) = (speed(walk(0.0, 1.0)), speed(walk(1.0, 0.0)));
+    assert!(sideways > 2.0 && sideways < ahead * 0.5, "{sideways} and {ahead}");
+}
+
+#[test]
+fn the_thrusters_that_fire_are_on_the_right_sides() {
+    for mut world in piloted_ships() {
+        assert_eq!(thrusters(&world).len(), 4);
+        let mut firing = |input: PlayerInput| {
+            run(&mut world, 1, input);
+            let machines = &world.entities.machines;
+            let steering = world.entities.ships[world.ship_id()].steering;
+            let all = thrusters(&world).into_iter();
+            let all = all.filter(|(e, _)| steering.fires(&machines[*e].shape) > 0.3);
+            all.map(|(_, at)| at).collect::<Vec<Vec2>>()
+        };
+        for side in [-1.0, 1.0] {
+            // Those on the left push to the right.
+            let strafing = firing(walk(side, 0.0));
+            assert!(strafing.len() == 2 && strafing.iter().all(|at| at.x * side < 0.0));
+            // One at the bow and one at the stern, on opposite sides.
+            let turning = firing(turn(side));
+            let opposite = turning.iter().all(|at| at.x * at.y * side > 0.0);
+            assert!(turning.len() == 2 && opposite, "{turning:?}");
+        }
+        assert_eq!(firing(walk(0.0, 1.0)), []);
+        assert_eq!(firing(PlayerInput::default()), []);
+    }
+}
+
+#[test]
+fn broken_thrusters_push_less_but_never_nothing() {
+    for whole in piloted_ships() {
+        let after = |broken: &dyn Fn(Vec2) -> bool, input: PlayerInput| {
+            let mut world = whole.clone();
+            for (thruster, _) in thrusters(&whole).into_iter().filter(|(_, at)| broken(*at)) {
+                world.damage(Target::Machine(thruster), 1000.0, None);
+            }
+            run(&mut world, 60, input);
+            let frame = world.frame();
+            (frame.vel.x, frame.turn_rate)
+        };
+        let (right, left) = (|| walk(1.0, 0.0), || walk(-1.0, 0.0));
+        let best = after(&|_| false, right()).0;
+        let port_bow = after(&|at| at.x < 0.0 && at.y > 0.0, right()).0;
+        let port = after(&|at| at.x < 0.0, right());
+        assert!(best > port_bow * 1.5 && port_bow > port.0 * 1.5, "{best} {port_bow} {port:?}");
+        assert!(port.0 > 0.2 && port.1 == 0.0, "weaker, but it still goes where it should");
+        assert_eq!(after(&|at| at.x < 0.0, left()).0, after(&|_| false, left()).0);
+
+        let turning = |broken: &dyn Fn(Vec2) -> bool| after(broken, turn(1.0)).1;
+        let (all, some, none) =
+            (turning(&|_| false), turning(&|at| at.x < 0.0), turning(&|_| true));
+        assert!(all > some && some > none && none > 0.02, "{all} {some} {none}");
+    }
+}
+
+#[test]
+fn several_pilots_add_up_and_nobody_can_cheat() {
+    let [mut world, _] = piloted_ships();
+    let helms = world.entities.stations.iter().filter(|(_, s)| s.kind == StationKind::Helm);
+    let second = helms.map(|(helm, _)| helm).nth(1).unwrap();
+    let p2 = PlayerId(2);
+    let other = world.add_player(p2);
+    world.entities.places[other] = world.entities.places[second];
+    world.step(&BTreeMap::from([(p2, interact())]));
+    let mut steering = |mine: PlayerInput, theirs: PlayerInput| {
+        world.step(&BTreeMap::from([(P1, mine), (p2, theirs)]));
+        world.entities.ships[world.ship_id()].steering
+    };
+    let both = steering(walk(1.0, 0.0), turn(-1.0));
+    assert_eq!((both.push, both.turn), (Vec2::X, -1.0));
+    let against = steering(turn(1.0), turn(-1.0));
+    assert_eq!(against.turn, 0.0);
+    let cheats = steering(PlayerInput { turn: f32::NAN, ..walk(50.0, 0.0) }, turn(90.0));
+    assert_eq!((cheats.push, cheats.turn), (Vec2::X, 1.0));
+}
+
+#[test]
+fn thrusters_can_be_repaired_from_inside() {
+    for mut world in piloted_ships() {
+        run(&mut world, 1, interact());
+        let (me, ship) = (world.player(P1).unwrap(), world.ship_id());
+        for (thruster, _) in thrusters(&world) {
+            let Machine { shape, .. } = world.entities.machines[thruster];
+            let deck = world.entities.places[thruster].deck;
+            world.damage(Target::Machine(thruster), 1000.0, None);
+            // As close as people get, with what is in the room.
+            let pos = shape.middle - shape.along.perp() * 0.95;
+            let nav = &world.entities.structures[ship].nav;
+            let NavPoint { deck, pos } = nav.nearest(NavPoint { deck, pos });
+            world.entities.places[me] = Place { on: ship, deck, pos };
+            let aim = shape.along.perp().to_angle();
+            run(&mut world, 1, pick(Item::Wrench));
+            let wrench = PlayerInput { fire: true, aim, ..Default::default() };
+            run(&mut world, 12 * TICK_RATE, wrench);
+            assert_eq!(world.state(Target::Machine(thruster)), 1.0, "{shape:?}");
+        }
+    }
 }
 
 #[test]

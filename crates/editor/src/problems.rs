@@ -115,7 +115,7 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
         for (index, mount) in floor.mounts.iter().enumerate() {
             let at = Some(Selection::Object(ObjectId::Mount { deck, index }));
             match mount.kind {
-                MachineKind::Engine => {}
+                MachineKind::Engine | MachineKind::Thruster => {}
                 MachineKind::Camera(_) | MachineKind::Turret(_) => {
                     let before = plan.decks[..deck].iter().flat_map(|d| &d.mounts);
                     let mut before = before.chain(&floor.mounts[..index]);

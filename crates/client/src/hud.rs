@@ -402,6 +402,7 @@ fn repair_prompt(keybinds: &Keybinds, game: &Game) -> Option<String> {
             MachineKind::Camera(_) => "camera",
             MachineKind::LifeSupport => "life support",
             MachineKind::Turret(_) => "turret",
+            MachineKind::Thruster => "thruster",
         },
     };
     let button = keybinds.name(Action::Shoot);

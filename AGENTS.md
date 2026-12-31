@@ -35,7 +35,7 @@ The native build can run scripted input and save screenshots with no window (`cr
 cargo run -- --debug --run 'zoom:-25 wait:1' --screenshot /tmp/outside.png
 cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
 cargo run -- --pos 2.6,4.2 --run 'mouse:head 3 wait:0.5 click:1' --video /tmp/rifle.mp4
-cargo run -- --pos -0.75,-1.6 --run 'aim:90 F 2 W:3 camera:1' --screenshot /tmp/helm.png
+cargo run -- --pos -0.75,-1.6 --run 'aim:90 F 2 W:3 D:1 E:1 camera:1' --screenshot /tmp/helm.png
 cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 F wait:1.5 W+D:1' --screenshot /tmp/hatch.png
 cargo run -- --outside --pos -4.75,-20 --senses --run 'aim:-90 3 C+S+D:1' --screenshot /tmp/maze.png
 cargo run -- --pos 5.4,-5.1 --run 'wreck:200 wait:0.3 W+D:1.2 wait:1.4' --video /tmp/fall.mp4
@@ -310,6 +310,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   keys pick its mode instead of an item, and the user can't walk, jump or shoot.
 - Helm: a ship can have several, and what their pilots do is added up. Fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
   never changes the camera or what the pilot can see; they rely on the telemetry display.
+- W/S thrust, A/D strafe and Q/E turn (`Steering`, from `PlayerInput::movement` and `turn`). Engines only push ahead and astern. Strafing and
+  turning are done by small thrusters on the hull (`MachineKind::Thruster`, `thrusters.rs`), which push away from where they point. How much of
+  them still works, of those that push the right way, says how strong each direction is, never 0. Damage makes a ship weaker, but never makes
+  it drift another way. `Ship::steering` is what the pilots want now, and shows which thrusters fire (`Steering::fires`).
+- Floorplans have thrusters among their mounts. Those without any get four by themselves (`Floorplan::automatic_thrusters`), away from openings.
 - `stations.rs` has the other stations. All of its numbers are placeholders:
   - Turrets: a seat (`StationKind::Turret(number)`) controls the machine on the hull with the same number. They shoot `Item::Turret`,
     which nobody carries, over everything on their own hull and never towards it. Each has a `Radar` of its own (`RadarMode::Directed`), narrower than that of the bridge, which

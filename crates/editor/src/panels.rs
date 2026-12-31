@@ -16,12 +16,13 @@ use crate::{
     view::material_color,
 };
 
-const MOUNTS: [MachineKind; 3] =
-    [MachineKind::Engine, MachineKind::Camera(0), MachineKind::Turret(0)];
+const MOUNTS: [MachineKind; 4] =
+    [MachineKind::Engine, MachineKind::Thruster, MachineKind::Camera(0), MachineKind::Turret(0)];
 
 fn mount_name(kind: MachineKind) -> &'static str {
     match kind {
         MachineKind::Engine => "Engine",
+        MachineKind::Thruster => "Thruster",
         MachineKind::Camera(_) => "Camera",
         MachineKind::Turret(_) => "Turret",
         _ => "Not for the hull",
@@ -74,7 +75,13 @@ impl Editor {
         });
         ui.horizontal_wrapped(|ui| {
             for kind in MOUNTS {
-                tool(ui, Tool::Mount(kind), mount_name(kind), "Goes onto the hull");
+                let hint = match kind {
+                    MachineKind::Thruster => {
+                        "Goes onto the hull, and pushes the ship the other way. Both sides need some, towards the bow and the stern. Ships without any get four by themselves."
+                    }
+                    _ => "Goes onto the hull",
+                };
+                tool(ui, Tool::Mount(kind), mount_name(kind), hint);
             }
         });
         ui.horizontal_wrapped(|ui| {

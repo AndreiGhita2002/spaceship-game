@@ -323,7 +323,7 @@ impl OpeningKind {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
-    /// An engine, camera or turret.
+    /// An engine, camera, turret or thruster. Ships without any thrusters get some by themselves.
     pub kind: MachineKind,
     /// It goes to the closest point of the hull, facing outwards.
     pub at: Vec2,

@@ -382,13 +382,13 @@ impl Game {
         // Walking follows the screen, and piloting the ship.
         let using = self.world().station_used_by(self.me());
         let movement = match using {
-            Some((_, StationKind::Helm)) => vec2(-input.turning(), input.piloting().y),
+            Some((_, StationKind::Helm)) => input.piloting(),
             _ => Vec2::from_angle(CAMERA_YAW + self.turning).rotate(input.walking()),
         };
         let biome = self.world().biome;
         let events = self.client.send(PlayerInput {
             movement,
-            climb: self.along_wall(input.movement()),
+            turn: input.turning(),
             aim: aiming.facing,
             slope: aiming.slope,
             sight: aiming.sight,
@@ -1485,6 +1485,37 @@ mod tests {
         let heard: Vec<Sound> = heard.iter().map(|noise| noise.sound).collect();
         assert_eq!(heard, [Sound::Pistol, Sound::Metal]);
         assert!(game.crosshair().unwrap().radius > 1.0);
+    }
+
+    #[test]
+    fn the_helm_is_used_with_f_and_e_only_turns() {
+        let mut world = World::demo(1);
+        world.spawn.pos = vec2(-0.75, -1.6);
+        world.entities.debris = Default::default();
+        let outside: Vec<Entity> = world.surfaces().collect();
+        outside.into_iter().for_each(|on| world.remove(on));
+        let mut game = Game::alone(world);
+        let mut input = Input::scripted(PI / 2.0);
+        let mut press = |game: &mut Game, key: KeyCode, frames: u32| {
+            let mut settings = Settings::default();
+            input.press(Trigger::Key(key), &settings.keybinds);
+            for _ in 0..frames {
+                game.frame(&mut input, vec2(1280.0, 800.0), &mut settings, DT);
+            }
+            input.release(Trigger::Key(key));
+        };
+        let pilots = |game: &Game| game.world().station_used_by(game.me()).is_some();
+        let frame = |game: &Game| game.world().entities.frames[game.my_place().on];
+        press(&mut game, KeyCode::KeyE, 5);
+        assert!(!pilots(&game));
+        press(&mut game, KeyCode::KeyF, 5);
+        assert!(pilots(&game));
+        press(&mut game, KeyCode::KeyD, 30);
+        assert!(frame(&game).vel.x > 0.5 && frame(&game).heading == 0.0);
+        press(&mut game, KeyCode::KeyE, 30);
+        assert!(pilots(&game) && frame(&game).heading < -0.01);
+        press(&mut game, KeyCode::KeyF, 5);
+        assert!(!pilots(&game));
     }
 
     /// How far the limbs of that kind are from their joints, in the direction of walking, over a

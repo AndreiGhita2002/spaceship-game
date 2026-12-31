@@ -5,7 +5,7 @@ use glam::Vec2;
 
 use crate::{
     Choice, Corner, Deck, DeckPlan, Finish, Floorplan, Gates, Hatch, Layout, MachineKind,
-    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, Room, RoomKind, Segment, Slat,
+    MachineSpot, Mount, NavPoint, Opening, OpeningKind, Rect, Rng, Room, RoomKind, Segment, Slat,
     WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
     furnish::furnish,
     layout::{Gap, SEGMENT},
@@ -233,7 +233,8 @@ impl Floorplan {
         let mut kinds = kinds.into_iter();
         let hull = trace(&self.outline);
         let mut decks = Vec::new();
-        for plan in &self.decks {
+        let automatic = self.automatic_thrusters(&hull);
+        for (number, plan) in self.decks.iter().enumerate() {
             let mut deck = Deck { props: plan.props.clone(), ..Deck::default() };
             for (room, kind) in plan.rooms.iter().zip(&mut kinds) {
                 let finish = room.finish.unwrap_or(kind.finish());
@@ -241,7 +242,7 @@ impl Floorplan {
                 deck.rooms.push(Room { kind, finish, floor: room.floor, outline });
             }
             build_walls(&mut deck, plan, &hull, self.hull)?;
-            for mount in &plan.mounts {
+            for mount in plan.mounts.iter().chain(&automatic[number]) {
                 let nearest = shapes::nearest(&points(&hull), mount.at);
                 // Not `normal`, which is imprecise that close to the edge.
                 let wall = hull
@@ -251,6 +252,7 @@ impl Floorplan {
                 match mount.kind {
                     MachineKind::Camera(number) => deck.camera(number, nearest.at, facing),
                     MachineKind::Turret(number) => deck.turret(number, nearest.at, facing),
+                    MachineKind::Thruster => deck.thruster(nearest.at, facing),
                     kind => {
                         let middle = nearest.at + facing * (WALL_THICKNESS + ENGINE.y) * 0.5;
                         let shape = Slat { middle, along: facing.perp(), half: ENGINE * 0.5 };
@@ -261,6 +263,46 @@ impl Floorplan {
             decks.push(deck);
         }
         Ok(decks)
+    }
+
+    /// For floorplans without thrusters, by deck: one on each side towards the bow and the stern, on the
+    /// deck with the engines. They stay away from openings and other mounts if there is space.
+    fn automatic_thrusters(&self, hull: &[Edge]) -> Vec<Vec<Mount>> {
+        let mut found = vec![Vec::new(); self.decks.len()];
+        let has = |deck: &DeckPlan, kind| deck.mounts.iter().any(|mount| mount.kind == kind);
+        if self.decks.iter().any(|deck| has(deck, MachineKind::Thruster)) {
+            return found;
+        }
+        let engines = self.decks.iter().position(|deck| has(deck, MachineKind::Engine));
+        let number = engines.unwrap_or(self.decks.len() - 1);
+        let deck = &self.decks[number];
+        // Each with the way it points. Not at corners.
+        let mut spots = Vec::new();
+        for edge in hull {
+            let out = -edge.along().perp();
+            let count = if edge.bend == 0.0 { (edge.length() / 0.5) as usize } else { 0 };
+            let inner = (1..count).map(|i| edge.ends[0] + edge.along() * 0.5 * i as f32);
+            let ends_far = |p: &Vec2| edge.ends.iter().all(|end| end.distance(*p) > 0.7);
+            spots.extend(inner.filter(ends_far).chain([edge.middle()]).map(|at| (at, out)));
+        }
+        let is_clear = |at: Vec2| {
+            deck.openings.iter().all(|o| o.at.distance(at) > o.width * 0.5 + 0.7)
+                && deck.mounts.iter().all(|mount| mount.at.distance(at) > 1.8)
+        };
+        for (side, end) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+            // Where it turns the ship most.
+            let best = |sideways: f32, clear: bool| {
+                let fits = spots.iter().filter(|(at, out)| {
+                    out.x * side > sideways && at.x * side > 0.0 && (!clear || is_clear(*at))
+                });
+                let torque = |(at, out): &(Vec2, Vec2)| out.perp_dot(*at) * side * end;
+                fits.max_by(|a, b| torque(a).total_cmp(&torque(b)))
+            };
+            let spot = best(0.8, true).or(best(0.8, false)).or(best(0.0, false));
+            found[number]
+                .extend(spot.map(|(at, _)| Mount { kind: MachineKind::Thruster, at: *at }));
+        }
+        found
     }
 
     /// What each room is, for all decks in order.

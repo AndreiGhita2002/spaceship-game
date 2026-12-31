@@ -1,4 +1,4 @@
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -6,13 +6,14 @@ use crate::{
     megastructure::Column,
     shapes::{self, Nearest, Shape},
     surroundings::Slab,
+    thrusters::{Power, Steering},
 };
 
 /// Impacts slower than this (m/s) do no damage.
 const SAFE_IMPACT: f32 = 2.0;
 /// Impacts this fast do the most damage a single hit can.
 const WORST_IMPACT: f32 = 25.0;
-/// What is left of the thrust when all engines are destroyed. Never nothing, so nobody is stranded.
+/// What is left of the thrust when all engines are destroyed, and the same for thrusters. Never nothing, so nobody is stranded.
 const WEAKEST: f32 = 0.15;
 const BOUNCE: f32 = 0.3;
 /// Compared to `Debris::mass`.
@@ -32,6 +33,8 @@ pub enum FlightMode {
 struct Handling {
     thrust: f32,
     drag: f32,
+    /// Sideways.
+    strafe: f32,
     turn_thrust: f32,
     turn_drag: f32,
 }
@@ -39,8 +42,12 @@ struct Handling {
 impl FlightMode {
     fn handling(self) -> Handling {
         match self {
-            Self::Fine => Handling { thrust: 7.0, drag: 0.9, turn_thrust: 1.4, turn_drag: 2.4 },
-            Self::Cruise => Handling { thrust: 12.0, drag: 0.3, turn_thrust: 0.4, turn_drag: 1.2 },
+            Self::Fine => {
+                Handling { thrust: 7.0, drag: 0.9, strafe: 3.0, turn_thrust: 1.4, turn_drag: 2.4 }
+            }
+            Self::Cruise => {
+                Handling { thrust: 12.0, drag: 0.3, strafe: 2.5, turn_thrust: 0.4, turn_drag: 1.2 }
+            }
         }
     }
 
@@ -59,11 +66,13 @@ pub struct Ship {
     pub throttle: f32,
     /// How much there is to breathe, 0..1.
     pub air: f32,
+    /// What the pilots want right now. Shows which thrusters work.
+    pub steering: Steering,
 }
 
 impl Default for Ship {
     fn default() -> Self {
-        Self { mode: FlightMode::default(), throttle: 0.0, air: 1.0 }
+        Self { mode: FlightMode::default(), throttle: 0.0, air: 1.0, steering: Steering::default() }
     }
 }
 
@@ -76,25 +85,26 @@ pub(crate) struct Hull<'a> {
 }
 
 impl Hull<'_> {
-    /// `controls`: x turns (positive is right), y is thrust, or changes the throttle in cruise
-    /// mode. Each in -1..=1. `engines` is how well they work, 0..1.
-    pub fn step(&mut self, controls: Vec2, engines: f32) {
+    pub fn step(&mut self, steering: Steering, power: Power) {
         let Self { ship, frame, .. } = self;
         let handling = ship.mode.handling();
-        let power = WEAKEST + (1.0 - WEAKEST) * engines;
+        let left = |works: f32| WEAKEST + (1.0 - WEAKEST) * works;
+        ship.steering = steering;
         let thrust = match ship.mode {
             FlightMode::Fine => {
                 ship.throttle = 0.0;
-                controls.y
+                steering.push.y
             }
             FlightMode::Cruise => {
-                ship.throttle = (ship.throttle + controls.y * 0.6 * DT).clamp(0.0, 1.0);
+                ship.throttle = (ship.throttle + steering.push.y * 0.6 * DT).clamp(0.0, 1.0);
                 ship.throttle
             }
         };
-        frame.turn_rate +=
-            (-controls.x * handling.turn_thrust - frame.turn_rate * handling.turn_drag) * DT;
-        let accel = frame.rotation() * Vec3::Y * (thrust * handling.thrust * power);
+        let turn = steering.turn * handling.turn_thrust * left(power.turning);
+        frame.turn_rate += (turn - frame.turn_rate * handling.turn_drag) * DT;
+        let ahead = thrust * handling.thrust * left(power.engines);
+        let sideways = steering.push.x * handling.strafe * left(power.sideways);
+        let accel = frame.rotation() * vec3(sideways, ahead, 0.0);
         frame.vel += (accel - frame.vel * handling.drag) * DT;
         frame.vel.z = 0.0; // flight is locked to a plane for now
     }

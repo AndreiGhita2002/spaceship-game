@@ -170,7 +170,7 @@ impl Segment {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MachineKind {
-    /// Pushes the ship.
+    /// Pushes the ship ahead and astern.
     Engine,
     /// Feeds the lights.
     Battery,
@@ -182,6 +182,9 @@ pub enum MachineKind {
     /// On the hull, for the station with the same number. It also looks to the left of its `along`.
     /// See `Turret`.
     Turret(u8),
+    /// On the hull. Several of them push the ship sideways and turn it, away from the left of their
+    /// `along`, which is where they point. See `Steering`.
+    Thruster,
 }
 
 impl MachineKind {
@@ -192,6 +195,7 @@ impl MachineKind {
             Self::Camera(_) => Toughness { health: 60.0, armour: 15.0 },
             Self::LifeSupport => Toughness { health: 160.0, armour: 15.0 },
             Self::Turret(_) => Toughness { health: 160.0, armour: 16.0 },
+            Self::Thruster => Toughness { health: 90.0, armour: 15.0 },
         }
     }
 }
@@ -544,17 +548,16 @@ impl Layout {
 
     /// What other things bump into: the hull, and what sticks out of it. All convex.
     pub(crate) fn shell(&self) -> Vec<Shape> {
-        let outside = (0..self.decks.len()).flat_map(|deck| self.bulky(deck));
-        let shapes = outside.map(|slat| slat.corners().to_vec());
+        let machines = self.decks.iter().flat_map(|deck| &deck.machines);
+        // The others are too small to matter.
+        let small = |kind| {
+            use MachineKind::*;
+            matches!(kind, Camera(_) | Turret(_) | Thruster)
+        };
+        let large = machines.filter(|spot| !small(spot.kind));
+        let outside = large.filter(|spot| !self.covers(spot.shape.middle));
+        let shapes = outside.map(|spot| spot.shape.corners().to_vec());
         [self.outline.clone()].into_iter().chain(shapes).collect()
-    }
-
-    /// Machines beside a deck that stick out of the hull.
-    pub(crate) fn bulky(&self, deck: usize) -> impl Iterator<Item = Slat> + '_ {
-        // Cameras and turrets are too small to matter.
-        let small = |kind| matches!(kind, MachineKind::Camera(_) | MachineKind::Turret(_));
-        let large = self.decks[deck].machines.iter().filter(move |spot| !small(spot.kind));
-        large.filter(|spot| !self.covers(spot.shape.middle)).map(|spot| spot.shape)
     }
 
     /// The floor of a deck, without the holes for stairs, in convex pieces, and which room each is in.
@@ -859,6 +862,13 @@ impl Deck {
             let rect = Rect::new(vec2(x - 0.9, -12.2), vec2(x + 0.9, -10.15));
             deck.machines.push(MachineSpot { kind: MachineKind::Engine, shape: rect.into() });
         }
+        for y in [-8.5, 8.4] {
+            deck.thruster(vec2(-6.0, y), Vec2::NEG_X);
+        }
+        deck.thruster(vec2(6.0, -8.5), Vec2::X);
+        // At the start of the curve, between the hatch and the window.
+        let out = Vec2::from_angle(0.2);
+        deck.thruster(vec2(6.0, 10.0) - CURVE + out * CURVE, out);
 
         deck.prop(PropKind::Crate, vec2(-4.6, 7.0), vec2(-2.4, 9.0));
         deck.prop(PropKind::Crate, vec2(-4.4, 4.0), vec2(-3.0, 5.4));

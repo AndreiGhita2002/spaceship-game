@@ -36,6 +36,7 @@ mod shipwright;
 mod stations;
 mod surroundings;
 mod systems;
+mod thrusters;
 mod world;
 
 pub use biomes::{
@@ -77,6 +78,7 @@ pub use sector_plan::{Exit, SectorPlan};
 pub use ship::{FlightMode, Ship};
 pub use shipwright::Building;
 pub use stations::{Locker, Printer, TURRET_BARREL, TURRET_HEIGHT, Turret};
+pub use thrusters::Steering;
 pub use world::*;
 
 /// Simulation steps per second.

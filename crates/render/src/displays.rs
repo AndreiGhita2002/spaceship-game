@@ -326,6 +326,16 @@ fn telemetry(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display
         let reach = (drift / ship.mode.top_speed()).clamp_length_max(1.0) * radius;
         canvas.line(dial, dial + reach, 0.05, 2, AMBER);
     }
+    // How fast it goes sideways, and to which side.
+    let side = match drift.x {
+        ..-0.5 => "L",
+        0.5.. => "R",
+        _ => " ",
+    };
+    let text = format!("{side}{:02.0}", drift.x.abs());
+    let width = (text.len() * 4 - 1) as f32 * TEXT;
+    let color = if side == " " { GREEN } else { AMBER };
+    canvas.text(&text, dial + vec2(width * -0.5, -radius - 0.08), color);
 }
 
 fn air(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display) {
