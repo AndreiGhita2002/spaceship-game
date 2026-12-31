@@ -264,6 +264,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
 - Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
+- `materials.rs` paints segments of walls. They only exist in what the game builds, so `Walls` builds a simpler ship with the same walls. After every
+  change to walls or openings, `refit` gives the new segments what was there before, in the same step to undo (`Editor::fit_materials`).
 - The preview is `Floorplan::build`. The editor has no rules of its own about what ships are like.
 
 ### Stations, displays and flight

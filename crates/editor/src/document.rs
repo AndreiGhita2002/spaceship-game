@@ -3,9 +3,15 @@
 use std::path::{Path, PathBuf};
 
 use glam::{Vec2, vec2};
-use sim::{Corner, DeckPlan, Floorplan, MachineKind, OpeningKind, RoomKind, RoomPlan, WallKind};
+use sim::{
+    Corner, DeckPlan, Floorplan, MachineKind, OpeningKind, RoomKind, RoomPlan, Slat, Stairs,
+    StairsKind, WallKind,
+};
 
-use crate::geometry::{self, Edge, SAME, Spot, same};
+use crate::{
+    geometry::{self, Edge, SAME, Spot, same},
+    materials,
+};
 
 /// The hull is the same on all decks, but each room is only on one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +48,11 @@ pub enum ObjectId {
         index: usize,
     },
     Stairs(usize),
+    /// Of a side of a segment. These are painted, and only selected when they are a problem.
+    Material {
+        deck: usize,
+        index: usize,
+    },
 }
 
 /// Anything in a floorplan that can be selected.
@@ -67,7 +78,8 @@ impl Selection {
                 ObjectId::Opening { deck, .. }
                 | ObjectId::Wall { deck, .. }
                 | ObjectId::Mount { deck, .. }
-                | ObjectId::Prop { deck, .. },
+                | ObjectId::Prop { deck, .. }
+                | ObjectId::Material { deck, .. },
             ) => Some(deck),
             Self::Object(ObjectId::Stairs(_)) => None,
         }
@@ -234,7 +246,7 @@ pub fn move_walls(plan: &mut Floorplan, moves: &[(Vec<CornerId>, Vec2)]) {
 
 /// Where something on an edge is after that has changed. It doesn't slide along straight edges when only
 /// their ends move, so that other walls stay at right angles.
-fn follow_edge(old: &Edge, new: &Edge, at: Vec2) -> Vec2 {
+pub fn follow_edge(old: &Edge, new: &Edge, at: Vec2) -> Vec2 {
     let along = old.direction(0.0);
     let length = (new.b - new.a).dot(along);
     if old.is_straight() && new.is_straight() && length > new.chord() * 0.2 {
@@ -245,7 +257,7 @@ fn follow_edge(old: &Edge, new: &Edge, at: Vec2) -> Vec2 {
 }
 
 /// Rounds to a tenth of a millimetre, so that files don't get numbers like 2.0000005.
-fn tidy(at: Vec2) -> Vec2 {
+pub fn tidy(at: Vec2) -> Vec2 {
     (at * 1e4).round() / 1e4
 }
 
@@ -277,10 +289,14 @@ fn carry(before: &Floorplan, plan: &mut Floorplan, wall: OutlineId, old: &Edge, 
                 && old.closest(a.at).distance < 0.05
             {
                 // It turns with its wall.
-                let was = old.direction(old.closest(a.at).along);
-                let is = new.direction(new.closest(b.at).along);
-                *new_facing = tidy(is.rotate(vec2(was.x, -was.y).rotate(facing)));
+                *new_facing = materials::turn(old, new, a.at, facing);
             }
+        }
+        for (a, b) in was.materials.iter().zip(&mut now.materials) {
+            if old.closest(a.at).distance < 0.05 {
+                b.facing = materials::turn(old, new, a.at, a.facing);
+            }
+            place(a.at, &mut b.at);
         }
         was.walls.iter().zip(&mut now.walls).for_each(|(a, b)| place(a.at, &mut b.at));
         if hull {
@@ -423,7 +439,12 @@ pub fn add_room(plan: &mut Floorplan, deck: usize, points: &[Vec2]) -> Option<us
         points.reverse();
         outline = follow(plan, deck, &points);
     }
-    plan.decks[deck].rooms.push(RoomPlan { outline, can_be: Vec::new(), finish: None });
+    plan.decks[deck].rooms.push(RoomPlan {
+        outline,
+        can_be: Vec::new(),
+        finish: None,
+        floor: None,
+    });
     stitch(plan, deck);
     Some(plan.decks[deck].rooms.len() - 1)
 }
@@ -432,6 +453,149 @@ fn follow(plan: &Floorplan, deck: usize, points: &[Vec2]) -> Vec<Corner> {
     let bend = |a, b| wall_bend(plan, deck, a, b);
     let next = |i: usize| points[(i + 1) % points.len()];
     points.iter().enumerate().map(|(i, at)| Corner { at: *at, bend: bend(*at, next(i)) }).collect()
+}
+
+/// What is on the edges of an outline.
+fn is_on(outline: &[Corner], at: Vec2) -> bool {
+    geometry::edges(outline).any(|edge| edge.closest(at).distance < 0.05)
+}
+
+/// The sides of walls that belong to an outline face into it. Works for places on it.
+fn faces_into(outline: &[Corner], at: Vec2, facing: Vec2) -> bool {
+    let polygon = geometry::polygon(outline, 0.05);
+    is_on(outline, at) && geometry::contains(&polygon, at + facing.normalize_or_zero() * 0.1)
+}
+
+/// Moves a room away from its neighbours, which stay as they are. It takes along what is in it, and what
+/// is only on its own walls.
+pub fn move_room(plan: &mut Floorplan, deck: usize, room: usize, by: Vec2) {
+    let this = OutlineId::Room { deck, room };
+    let Some(old) = outline(plan, this).cloned() else { return };
+    let others: Vec<Vec<Corner>> =
+        outlines(plan, deck).filter(|(id, _)| *id != this).map(|(_, o)| o.to_vec()).collect();
+    let own = |at: Vec2| is_on(&old, at) && !others.iter().any(|other| is_on(other, at));
+    let polygon = geometry::polygon(&old, 0.05);
+    let step = |at: &mut Vec2| *at = tidy(*at + by);
+
+    let deck = &mut plan.decks[deck];
+    deck.rooms[room].outline.iter_mut().for_each(|corner| step(&mut corner.at));
+    let props = deck.props.iter_mut().map(|prop| &mut prop.shape.middle);
+    props.filter(|at| geometry::contains(&polygon, **at)).for_each(step);
+    deck.openings.iter_mut().map(|o| &mut o.at).filter(|at| own(**at)).for_each(step);
+    deck.walls.iter_mut().map(|w| &mut w.at).filter(|at| own(**at)).for_each(step);
+    let materials = deck.materials.iter_mut().filter(|m| faces_into(&old, m.at, m.facing));
+    materials.for_each(|m| step(&mut m.at));
+}
+
+/// Is a room only on one side of the line from the stern to the bow?
+pub fn can_mirror(plan: &Floorplan, deck: usize, room: usize) -> bool {
+    let corners = outline(plan, OutlineId::Room { deck, room });
+    corners.is_some_and(|corners| {
+        let polygon = geometry::polygon(corners, 0.05);
+        polygon.iter().all(|p| p.x < SAME) || polygon.iter().all(|p| p.x > -SAME)
+    })
+}
+
+/// Makes the same room again on the other side of the ship, with everything in it and on its walls. What
+/// is there already stays. Returns its number.
+pub fn mirror_room(plan: &mut Floorplan, deck: usize, room: usize) -> Option<usize> {
+    if !can_mirror(plan, deck, room) {
+        return None;
+    }
+    let flip = |at: Vec2| vec2(-at.x, at.y);
+    let floor = &mut plan.decks[deck];
+    let mut new = floor.rooms[room].clone();
+    let old = new.outline.clone();
+    let polygon = geometry::polygon(&old, 0.05);
+    // Backwards, to be counter-clockwise again. Then each edge starts where it has ended.
+    let before = |i: usize| old[(i + old.len() - 1) % old.len()].bend;
+    let corners = (0..old.len()).rev();
+    new.outline = corners.map(|i| Corner { at: tidy(flip(old[i].at)), bend: before(i) }).collect();
+    floor.rooms.push(new);
+
+    let mut props = floor.props.clone();
+    props.retain(|prop| geometry::contains(&polygon, prop.shape.middle));
+    floor.props.extend(props.into_iter().map(|prop| {
+        let Slat { middle, along, half } = prop.shape;
+        sim::Prop { shape: Slat { middle: flip(middle), along: flip(along), half }, ..prop }
+    }));
+    let mut openings = floor.openings.clone();
+    openings.retain(|o| is_on(&old, o.at));
+    for mut opening in openings {
+        opening.at = flip(opening.at);
+        if let OpeningKind::Screen { facing, .. } = &mut opening.kind {
+            *facing = flip(*facing);
+        }
+        if !floor.openings.iter().any(|o| o.at.distance(opening.at) < opening.width * 0.5) {
+            floor.openings.push(opening);
+        }
+    }
+    let mut walls = floor.walls.clone();
+    walls.retain(|w| is_on(&old, w.at) && w.at.x.abs() > SAME);
+    floor.walls.extend(walls.into_iter().map(|w| sim::WallChoice { at: flip(w.at), ..w }));
+    let mut materials = floor.materials.clone();
+    materials.retain(|m| faces_into(&old, m.at, m.facing));
+    floor.materials.extend(materials.into_iter().map(|m| sim::WallMaterial {
+        at: flip(m.at),
+        facing: flip(m.facing),
+        ..m
+    }));
+    let made = floor.rooms.len() - 1;
+    stitch(plan, deck);
+    Some(made)
+}
+
+/// Cuts a room in two, from one place on its walls to another. Both halves can be the same as before.
+/// Returns the number of the new one.
+pub fn cut_room(
+    plan: &mut Floorplan,
+    deck: usize,
+    from: Vec2,
+    to: Vec2,
+) -> Result<usize, &'static str> {
+    let on =
+        |outline: &[Corner], at| geometry::edges(outline).any(|e| e.closest(at).distance < SAME);
+    let floor = &mut plan.decks[deck];
+    let across = |outline: &[Corner]| {
+        let polygon = geometry::polygon(outline, 0.03);
+        on(outline, from) && on(outline, to) && geometry::contains(&polygon, from.midpoint(to))
+    };
+    let room = floor.rooms.iter().position(|room| across(&room.outline));
+    let room = room.ok_or("Rooms can only be cut from one of their walls to another")?;
+    let mut outline = floor.rooms[room].outline.clone();
+    for at in [from, to] {
+        let edge = geometry::edges(&outline).position(|edge| inside(&edge, at).is_some());
+        if let (false, Some(index)) = (outline.iter().any(|c| same(c.at, at)), edge) {
+            let along = geometry::edge(&outline, index).closest(at).along;
+            split(&mut outline, index, along);
+        }
+    }
+    let find = |at| outline.iter().position(|corner| same(corner.at, at));
+    let (Some(start), Some(end)) = (find(from), find(to)) else {
+        return Err("Rooms can only be cut from one of their walls to another");
+    };
+    let half = |first: usize, last: usize| {
+        let count = (last + outline.len() - first) % outline.len() + 1;
+        let mut half: Vec<Corner> =
+            outline.iter().cycle().skip(first).take(count).copied().collect();
+        half[count - 1].bend = 0.0;
+        half
+    };
+    let halves = [half(start, end), half(end, start)];
+    let works = |half: &Vec<Corner>| {
+        let polygon = geometry::polygon(half, 0.03);
+        half.len() > 2 && !geometry::crosses_itself(&polygon) && geometry::area(&polygon) > 0.1
+    };
+    if !halves.iter().all(works) {
+        return Err("One half would not be a room");
+    }
+    let [one, other] = halves;
+    let new = RoomPlan { outline: other, ..floor.rooms[room].clone() };
+    floor.rooms[room].outline = one;
+    floor.rooms.push(new);
+    let made = floor.rooms.len() - 1;
+    stitch(plan, deck);
+    Ok(made)
 }
 
 /// How an edge between two points has to bend to follow a wall that both are on. Otherwise 0.
@@ -526,6 +690,9 @@ pub fn object_place(plan: &Floorplan, id: ObjectId) -> Option<Vec2> {
             plan.decks.get(deck)?.props.get(index).map(|p| p.shape.middle)
         }
         ObjectId::Stairs(index) => plan.stairs.get(index).map(|s| s.rect.center()),
+        ObjectId::Material { deck, index } => {
+            plan.decks.get(deck)?.materials.get(index).map(|m| m.at)
+        }
     }
 }
 
@@ -554,6 +721,13 @@ pub fn move_object(plan: &mut Floorplan, id: ObjectId, to: Vec2) {
             let half = rect.size() * 0.5;
             *rect = sim::Rect { min: tidy(to - half), max: tidy(to + half) };
         }
+        ObjectId::Material { deck, index } => {
+            let at = closest_wall(plan, deck, false, to);
+            let facing = plan.decks[deck].materials[index].facing;
+            let facing = face_along(plan, deck, at, facing).unwrap_or(face(plan, deck, at, to));
+            let material = &mut plan.decks[deck].materials[index];
+            (material.at, material.facing) = (at, facing);
+        }
     }
 }
 
@@ -564,7 +738,19 @@ pub fn remove_object(plan: &mut Floorplan, id: ObjectId) {
         ObjectId::Mount { deck, index } => _ = plan.decks[deck].mounts.remove(index),
         ObjectId::Prop { deck, index } => _ = plan.decks[deck].props.remove(index),
         ObjectId::Stairs(index) => _ = plan.stairs.remove(index),
+        ObjectId::Material { deck, index } => _ = plan.decks[deck].materials.remove(index),
     }
+}
+
+/// Of the usual size for their kind.
+pub fn new_stairs(kind: StairsKind, upper_deck: usize, middle: Vec2, down: Vec2) -> Stairs {
+    let mut stairs = Stairs::ladder(upper_deck, middle, down);
+    if kind == StairsKind::Stairs {
+        let half = down.perp().abs() + down.abs() * 2.5;
+        stairs.rect = sim::Rect { min: middle - half, max: middle + half };
+    }
+    let rect = sim::Rect { min: tidy(stairs.rect.min), max: tidy(stairs.rect.max) };
+    Stairs { kind, rect, ..stairs }
 }
 
 /// Turns it by 90 degrees to the left. Openings and mounts turn with their wall, but screens can be on
@@ -586,6 +772,10 @@ pub fn turn_object(plan: &mut Floorplan, id: ObjectId) {
             if let OpeningKind::Screen { facing, .. } = &mut plan.decks[deck].openings[index].kind {
                 *facing = -*facing;
             }
+        }
+        ObjectId::Material { deck, index } => {
+            let facing = &mut plan.decks[deck].materials[index].facing;
+            *facing = -*facing;
         }
         ObjectId::Wall { .. } | ObjectId::Mount { .. } => {}
     }
@@ -827,7 +1017,7 @@ impl Document {
 
 #[cfg(test)]
 pub mod tests {
-    use sim::{Choice, Mount, Opening, Prop, PropKind, Slat, Stairs};
+    use sim::{Choice, Mount, Opening, Prop, PropKind};
 
     use super::*;
 
@@ -887,6 +1077,7 @@ pub mod tests {
         deck.props = vec![Prop { kind: PropKind::Crate, shape }];
         plan.decks[1].openings = vec![opening(OpeningKind::Door, 0.0, 6.0, 1.8)];
         plan.stairs = vec![Stairs {
+            kind: StairsKind::Stairs,
             upper_deck: 0,
             rect: sim::Rect::new(vec2(-6.85, -9.0), vec2(-5.35, -4.0)),
             down: Vec2::NEG_Y,
@@ -1025,6 +1216,92 @@ pub mod tests {
         assert_eq!(plan.stairs.iter().map(|s| s.upper_deck).collect::<Vec<_>>(), [0, 2]);
         remove_deck(&mut plan, 1);
         assert_eq!(plan.stairs.iter().map(|s| s.upper_deck).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn rooms_move_with_what_is_in_them() {
+        let mut plan = small_ship();
+        // An own window at the stern end of the cargo hold, and paint on both sides of its wall.
+        let side = |x| sim::WallMaterial {
+            at: vec2(1.0, -5.0),
+            facing: vec2(x, 0.0),
+            material: sim::Material::Rust,
+        };
+        plan.decks[0].materials = vec![side(1.0), side(-1.0)];
+        let before = plan.clone();
+        move_room(&mut plan, 0, 2, vec2(3.0, 1.0));
+        let (old, new) = (&before.decks[0], &plan.decks[0]);
+        for (a, b) in old.rooms[2].outline.iter().zip(&new.rooms[2].outline) {
+            assert!(same(a.at + vec2(3.0, 1.0), b.at));
+        }
+        assert_eq!(new.rooms[..2], old.rooms[..2]);
+        assert!(same(new.props[0].shape.middle, vec2(7.0, -7.0)));
+        // The door belongs to the corridor as well, so it stays, and the paint on that side too.
+        assert_eq!(new.openings, old.openings);
+        assert_eq!(new.materials[0].at, vec2(4.0, -4.0));
+        assert_eq!(new.materials[1], old.materials[1]);
+    }
+
+    #[test]
+    fn rooms_can_be_copied_to_the_other_side() {
+        let mut plan = small_ship();
+        plan.decks[0].rooms.truncate(1);
+        assert_eq!(mirror_room(&mut plan, 0, 0), None, "the bridge is on both sides");
+        // Along the bow, with a round wall.
+        let corners = [vec2(1.0, 6.0), vec2(7.0, 6.0), vec2(3.0, 12.0), vec2(1.0, 12.0)];
+        plan.decks[0].rooms.clear();
+        let room = add_room(&mut plan, 0, &corners).unwrap();
+        plan.decks[0].props[0].shape.middle = vec2(3.0, 8.0);
+        let door = Opening { kind: OpeningKind::Door, at: vec2(1.0, 9.0), width: 1.8 };
+        plan.decks[0].openings = vec![door];
+        let copy = mirror_room(&mut plan, 0, room).unwrap();
+        let corners = &plan.decks[0].rooms[copy].outline;
+        assert!(corners.iter().any(|c| same(c.at, vec2(-7.0, 6.0))));
+        assert!(geometry::area(&geometry::polygon(corners, 0.05)) > 0.0);
+        // On the round wall of the hull, exactly.
+        assert_eq!(shared_edges(&plan, hull(4)).len(), 3);
+        assert_eq!(plan.decks[0].openings[1].at, vec2(-1.0, 9.0));
+        assert_eq!(plan.decks[0].props[1].shape.middle, vec2(-3.0, 8.0));
+    }
+
+    #[test]
+    fn rooms_can_be_cut_in_two() {
+        let mut plan = small_ship();
+        let area = |plan: &Floorplan, room: usize| {
+            geometry::area(&geometry::polygon(&plan.decks[0].rooms[room].outline, 0.02))
+        };
+        let bridge = area(&plan, 0);
+        // From the round part of the bow to a corner, and then a plain rectangle.
+        let round = tidy(edge(&plan, hull(2)).unwrap().point(0.5));
+        let new = cut_room(&mut plan, 0, round, vec2(-7.0, 6.0)).unwrap();
+        assert!((area(&plan, 0) + area(&plan, new) - bridge).abs() < 0.01);
+        assert_eq!(plan.decks[0].rooms[new].can_be, plan.decks[0].rooms[0].can_be);
+        assert!(fits_walls(&plan));
+        cut_room(&mut plan, 0, vec2(1.0, -3.0), vec2(7.0, -3.0)).unwrap();
+        assert!((area(&plan, 2) + area(&plan, 4) - 6.0 * 18.0).abs() < 0.01);
+        assert!(fits_walls(&plan));
+
+        let before = plan.clone();
+        assert!(cut_room(&mut plan, 0, vec2(1.0, -2.0), vec2(1.0, 3.0)).is_err(), "along a wall");
+        assert!(cut_room(&mut plan, 0, vec2(-7.0, 0.0), vec2(7.0, 0.0)).is_err(), "two rooms");
+        assert_eq!(plan, before);
+    }
+
+    /// Without looking at doors.
+    fn fits_walls(plan: &Floorplan) -> bool {
+        let problems = crate::problems::problems(plan);
+        problems.iter().all(|p| p.text.contains("The game") || p.text.contains("left over"))
+            && plan.problem().is_none_or(|p| p.contains("reached"))
+    }
+
+    #[test]
+    fn files_of_the_first_version_can_be_opened() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim/tests/files");
+        let document = Document::open(&folder.join("floorplan-1.json")).unwrap();
+        assert!(document.is_saved() && !document.plan.stairs.is_empty());
+        assert!(document.plan.stairs.iter().all(|s| s.kind == StairsKind::Stairs));
+        assert!(document.plan.decks.iter().all(|d| d.materials.is_empty()));
+        assert_eq!(crate::problems::problems(&document.plan), []);
     }
 
     #[test]

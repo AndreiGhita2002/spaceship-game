@@ -6,16 +6,17 @@ use eframe::egui::{
 };
 use glam::{Vec2, vec2};
 use sim::{
-    Floorplan, MachineKind, Mount, Opening, OpeningKind, Prop, PropKind, Rect, Slat, Stairs,
-    WallChoice, WallKind,
+    Floorplan, MachineKind, Mount, Opening, OpeningKind, Prop, PropKind, Segment, Slat, Stairs,
+    StairsKind, WALL_THICKNESS, WallChoice, WallKind,
 };
 
 use crate::{
     app::Editor,
     document::{self, CornerId, ObjectId, OutlineId, Selection},
     geometry::{self, Edge, same},
+    materials::{self, Side},
     preview,
-    view::Brush,
+    view::{Brush, SELECTED, material_color},
 };
 
 /// How close to things the mouse has to be, in points on the screen.
@@ -32,7 +33,11 @@ pub enum Tool {
     /// With the number 0, which is replaced by one that is free.
     Mount(MachineKind),
     Prop(PropKind),
-    Stairs,
+    Stairs(StairsKind),
+    /// Gives `Editor::material` to walls and floors.
+    Paint,
+    /// Cuts rooms in two, with two clicks.
+    Cut,
 }
 
 pub enum Drag {
@@ -47,7 +52,27 @@ pub enum Drag {
         from: Vec2,
         start: Vec2,
     },
+    Room {
+        deck: usize,
+        room: usize,
+        /// The corner that snaps to things.
+        from: Vec2,
+        start: Vec2,
+    },
+    /// Where it was in the last frame. Only walls or only floors, whichever it started on.
+    Paint {
+        floor: bool,
+        last: Vec2,
+    },
     View,
+}
+
+/// What the cursor is on while painting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Surface {
+    Wall(Side),
+    /// The number of the room.
+    Floor(usize),
 }
 
 impl Editor {
@@ -122,6 +147,8 @@ impl Editor {
             Tool::Select if self.binding => self.pick_camera(&response, free),
             Tool::Select => self.select_and_drag(&response, free),
             Tool::Room => self.draw_room(&response, free),
+            Tool::Cut => self.cut(&response, free),
+            Tool::Paint => self.paint(&response),
             _ => self.place(&response, free),
         }
 
@@ -132,7 +159,13 @@ impl Editor {
         if self.options.show_above && self.deck > 0 {
             brush.faint(plan, self.deck - 1, Color32::from_rgb(60, 85, 130));
         }
-        brush.deck(plan, self.deck, self.selection);
+        // While something is dragged, walls change all the time, and building them takes a moment.
+        let painting = self.tool == Tool::Paint;
+        let still = painting || self.drag.is_none();
+        let any = painting || !plan.decks[self.deck].materials.is_empty();
+        let walls = if still && any { self.walls.of(plan).ok() } else { None };
+        let segments = walls.map(|ship| &ship.decks[self.deck].segments[..]);
+        brush.deck(plan, self.deck, self.selection, segments, painting);
         brush.bindings(plan, self.deck, self.selection, self.binding);
         if self.binding {
             let top =
@@ -142,7 +175,9 @@ impl Editor {
         }
 
         let hover = response.hover_pos().map(|p| self.view.to_plan(p));
-        if let Some(at) = hover.filter(|_| self.tool != Tool::Select) {
+        if painting {
+            self.show_brush(&brush, hover, ui.input(|i| i.modifiers.shift));
+        } else if let Some(at) = hover.filter(|_| self.tool != Tool::Select) {
             let at = self.target(at, free);
             painter.circle_stroke(self.view.to_screen(at), 5.0, (1.5, Color32::WHITE));
             let mut points = self.drawing.clone();
@@ -239,11 +274,20 @@ impl Editor {
                     self.document.plan = self.document.settled().clone();
                     document::move_object(&mut self.document.plan, *id, to);
                 }
-                Drag::View => self.view.pan(response.drag_delta()),
+                Drag::Room { deck, room, from, start } => {
+                    self.document.plan = self.document.settled().clone();
+                    let outline = OutlineId::Room { deck: *deck, room: *room };
+                    let count = document::outline(&self.document.plan, outline).map_or(0, Vec::len);
+                    let own: Vec<CornerId> =
+                        (0..count).map(|index| CornerId { outline, index }).collect();
+                    let by = self.snap(from + cursor - start, free, &own) - from;
+                    document::move_room(&mut self.document.plan, *deck, *room, by);
+                }
+                Drag::View | Drag::Paint { .. } => self.view.pan(response.drag_delta()),
             }
         }
         if response.drag_stopped() {
-            if matches!(drag, Drag::Corners { .. }) {
+            if matches!(drag, Drag::Corners { .. } | Drag::Room { .. }) {
                 self.stitch();
             }
         } else {
@@ -304,6 +348,16 @@ impl Editor {
             Some(Selection::Object(id)) => {
                 let from = document::object_place(plan, id).unwrap_or(start);
                 Drag::Object { id, from, start }
+            }
+            // Others are only selected with a click, so that dragging can also move the view.
+            Some(Selection::Outline(outline @ OutlineId::Room { deck, room }))
+                if self.selection.and_then(Selection::outline) == Some(outline) =>
+            {
+                let corners = document::outline(plan, outline).into_iter().flatten().map(|c| c.at);
+                let near = corners
+                    .min_by(|a, b| a.distance(start).total_cmp(&b.distance(start)))
+                    .unwrap_or(start);
+                Drag::Room { deck, room, from: near, start }
             }
             Some(Selection::Outline(_)) | None => Drag::View,
         }
@@ -390,12 +444,18 @@ impl Editor {
         let wall = floor.walls.iter().rposition(|w| w.at.distance(at) < reach);
         // They are drawn outside of the hull.
         let mount = floor.mounts.iter().rposition(|m| m.at.distance(at) < reach.max(MOUNT_REACH));
+        // Those on walls are painted instead.
+        let stray = floor.materials.iter().rposition(|m| {
+            let wall = document::closest_wall(&self.document.plan, deck, false, m.at);
+            m.at.distance(at) < reach && m.at.distance(wall) > WALL_THICKNESS
+        });
         let opening =
             floor.openings.iter().rposition(|o| o.at.distance(at) < reach.max(o.width * 0.3));
         None.or(prop.map(|index| ObjectId::Prop { deck, index }))
             .or(opening.map(|index| ObjectId::Opening { deck, index }))
             .or(wall.map(|index| ObjectId::Wall { deck, index }))
             .or(mount.map(|index| ObjectId::Mount { deck, index }))
+            .or(stray.map(|index| ObjectId::Material { deck, index }))
     }
 
     fn stairs_at(&self, at: Vec2) -> Option<ObjectId> {
@@ -455,7 +515,8 @@ impl Editor {
             ),
             Tool::Wall(_) => document::closest_wall(plan, deck, false, self.to_grid(at, free)),
             Tool::Mount(_) => document::closest_wall(plan, deck, true, self.to_grid(at, free)),
-            Tool::Prop(_) | Tool::Stairs | Tool::Select => self.to_grid(at, free),
+            Tool::Cut => document::closest_wall(plan, deck, false, self.snap(at, free, &[])),
+            Tool::Prop(_) | Tool::Stairs(_) | Tool::Select | Tool::Paint => self.to_grid(at, free),
         }
     }
 
@@ -484,6 +545,159 @@ impl Editor {
         }
     }
 
+    fn cut(&mut self, response: &Response, free: bool) {
+        if !response.clicked_by(PointerButton::Primary) {
+            return;
+        }
+        let Some(at) = response.interact_pointer_pos() else { return };
+        let at = self.target(self.view.to_plan(at), free);
+        let Some(from) = self.drawing.pop() else { return self.drawing.push(at) };
+        self.message.clear();
+        match document::cut_room(&mut self.document.plan, self.deck, from, at) {
+            Ok(room) => {
+                let deck = self.deck;
+                self.selection = Some(Selection::Outline(OutlineId::Room { deck, room }));
+            }
+            Err(problem) => self.message = problem.into(),
+        }
+    }
+
+    /// The walls of this deck, or why there are none.
+    fn segments(&mut self) -> Result<Vec<Segment>, String> {
+        let plan = &self.document.plan;
+        match self.walls.of(plan) {
+            Ok(ship) => Ok(ship.decks[self.deck].segments.clone()),
+            // The reason is about a simpler ship, so rather say what is wrong with this one.
+            Err(reason) => Err(plan.problem().unwrap_or_else(|| {
+                let reached = reason.contains("reached");
+                let doors = "some rooms can't be reached. Do all of them have doors?";
+                if reached { doors } else { reason }.into()
+            })),
+        }
+    }
+
+    fn surface(&self, at: Vec2, segments: &[Segment]) -> Option<Surface> {
+        let reach = (REACH / self.view.scale).max(WALL_THICKNESS);
+        if let Some(side) = materials::side_at(segments, at, reach) {
+            let wall = materials::has_material(&segments[side.segment]);
+            return wall.then_some(Surface::Wall(side));
+        }
+        // In doorways, and where walls are not known, it is not the floor that was meant.
+        if document::closest_wall(&self.document.plan, self.deck, false, at).distance(at) < reach {
+            return None;
+        }
+        match document::outline_at(&self.document.plan, self.deck, at) {
+            Some(OutlineId::Room { room, .. }) => Some(Surface::Floor(room)),
+            _ => None,
+        }
+    }
+
+    /// A click or a drag paints. With shift it is all walls of the room, and with alt the material
+    /// under the cursor is picked up.
+    fn paint(&mut self, response: &Response) {
+        let (down, modifiers) = response.ctx.input(|i| (i.pointer.primary_down(), i.modifiers));
+        let down = down && response.is_pointer_button_down_on();
+        let before = self.drag.take();
+        // Clicks can be so fast that the button is never seen down.
+        let clicked = before.is_none() && response.clicked_by(PointerButton::Primary);
+        if !down && !clicked && before.is_none() {
+            return;
+        }
+        let Some(at) = response.interact_pointer_pos().or(response.hover_pos()) else { return };
+        let at = self.view.to_plan(at);
+        let segments = self.segments().unwrap_or_default();
+        let deck = self.deck;
+        let here = self.surface(at, &segments);
+        if modifiers.alt {
+            let floor = &self.document.plan.decks[deck];
+            match here {
+                Some(Surface::Wall(Side { segment, left })) => {
+                    self.material = materials::looks(floor, &segments)[segment][usize::from(!left)];
+                }
+                Some(Surface::Floor(room)) => self.material = floor.rooms[room].floor,
+                None => {}
+            }
+            return;
+        }
+        if modifiers.shift {
+            let room = document::outline_at(&self.document.plan, deck, at);
+            if let Some(OutlineId::Room { room, .. }) = room {
+                self.paint_room(room);
+            }
+            return;
+        }
+
+        let floor = match before {
+            Some(Drag::Paint { floor, .. }) => floor,
+            _ => matches!(here, Some(Surface::Floor(_))),
+        };
+        let last = match before {
+            Some(Drag::Paint { last, .. }) => last,
+            _ => at,
+        };
+        // The mouse can move far in a frame.
+        let steps = (last.distance(at) / 0.2).ceil().clamp(1.0, 500.0) as usize;
+        for i in 1..=steps {
+            let at = last.lerp(at, i as f32 / steps as f32);
+            let surface = self.surface(at, &segments);
+            let floors = &mut self.document.plan.decks[deck];
+            match surface {
+                Some(Surface::Floor(room)) if floor => floors.rooms[room].floor = self.material,
+                Some(Surface::Wall(side)) if !floor => {
+                    materials::paint(floors, &segments, &[side], self.material);
+                }
+                _ => {}
+            }
+        }
+        self.drag = down.then_some(Drag::Paint { floor, last: at });
+    }
+
+    /// All of its walls, but not the floor.
+    pub fn paint_room(&mut self, room: usize) {
+        let Ok(segments) = self.segments() else { return };
+        let sides = materials::sides_of_room(&self.document.plan, self.deck, room, &segments);
+        let deck = &mut self.document.plan.decks[self.deck];
+        materials::paint(deck, &segments, &sides, self.material);
+    }
+
+    /// Shows what a click would paint, or why it can't.
+    fn show_brush(&mut self, brush: &Brush, hover: Option<Vec2>, whole_room: bool) {
+        let segments = self.segments();
+        if let Err(problem) = &segments {
+            let top =
+                self.view.to_plan(self.view.rect.center_top() + eframe::egui::vec2(0.0, 24.0));
+            let text = format!(
+                "Only floors can be painted, because the game can't build the walls yet:\n{problem}"
+            );
+            brush.text(top, text, 14.0, Color32::from_rgb(255, 170, 110));
+        }
+        let segments = segments.unwrap_or_default();
+        let Some(at) = hover else { return };
+        let plan = &self.document.plan;
+        let room = match document::outline_at(plan, self.deck, at) {
+            Some(OutlineId::Room { room, .. }) if whole_room => Some(room),
+            _ => None,
+        };
+        let surface = self.surface(at, &segments);
+        let sides = match (room, surface) {
+            (Some(room), _) => materials::sides_of_room(plan, self.deck, room, &segments),
+            (None, Some(Surface::Wall(side))) => vec![side],
+            _ => Vec::new(),
+        };
+        for side in sides {
+            let edge = materials::edge_of(&segments[side.segment]);
+            brush.side(&edge, [0.0, 1.0], side.left, 4.0, SELECTED);
+        }
+        if let (None, Some(Surface::Floor(room))) = (room, surface) {
+            for edge in geometry::edges(&plan.decks[self.deck].rooms[room].outline) {
+                brush.edge(&edge, (2.0, SELECTED));
+            }
+        }
+        let color = self.material.map_or(Color32::TRANSPARENT, material_color);
+        let at = self.view.to_screen(at) + eframe::egui::vec2(14.0, 14.0);
+        brush.painter.circle(at, 5.0, color, (1.5, Color32::WHITE));
+    }
+
     fn place(&mut self, response: &Response, free: bool) {
         if !response.clicked_by(PointerButton::Primary) {
             return;
@@ -509,7 +723,7 @@ fn place(
     cursor: Vec2,
 ) -> Option<ObjectId> {
     let id = match tool {
-        Tool::Select | Tool::Room => return None,
+        Tool::Select | Tool::Room | Tool::Paint | Tool::Cut => return None,
         Tool::Opening(kind) => {
             let width = match kind {
                 OpeningKind::Door => 1.8,
@@ -548,13 +762,11 @@ fn place(
             props.push(Prop { kind, shape: Slat { middle: at, along: Vec2::X, half } });
             ObjectId::Prop { deck, index: props.len() - 1 }
         }
-        Tool::Stairs => {
+        Tool::Stairs(kind) => {
             // On the last deck, they are those from the one above.
             let upper_deck =
                 if deck + 1 < plan.decks.len() { deck } else { deck.saturating_sub(1) };
-            let half = vec2(1.0, 2.5);
-            let rect = Rect { min: at - half, max: at + half };
-            plan.stairs.push(Stairs { upper_deck, rect, down: Vec2::NEG_Y });
+            plan.stairs.push(document::new_stairs(kind, upper_deck, at, Vec2::NEG_Y));
             ObjectId::Stairs(plan.stairs.len() - 1)
         }
     };

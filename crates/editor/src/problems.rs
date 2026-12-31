@@ -2,7 +2,9 @@
 //! the first one: this finds all of them, and where they are.
 
 use glam::Vec2;
-use sim::{Choice, Floorplan, MachineKind, Opening, OpeningKind, RoomKind, WALL_THICKNESS};
+use sim::{
+    Choice, Floorplan, MachineKind, Opening, OpeningKind, RoomKind, StairsKind, WALL_THICKNESS,
+};
 
 use crate::{
     document::{ObjectId, OutlineId, Selection, cameras, edges, span_at},
@@ -136,18 +138,29 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
 
     for (index, stairs) in plan.stairs.iter().enumerate() {
         let at = Some(Selection::Object(ObjectId::Stairs(index)));
+        let name = match stairs.kind {
+            StairsKind::Stairs => format!("Stairs {index}"),
+            StairsKind::Ladder => format!("The ladder (stairs {index})"),
+        };
         if stairs.upper_deck + 1 >= plan.decks.len() {
-            add(format!("Stairs {index} have no deck below them"), at);
+            add(format!("{name} has no deck below"), at);
         }
         if !stairs.rect.corners().iter().all(|c| geometry::contains(&hull, *c)) {
-            add(format!("Stairs {index} stick out of the hull"), at);
+            add(format!("{name} sticks out of the hull"), at);
         }
         if (stairs.down.length() - 1.0).abs() > 1e-3 || stairs.down.abs().min_element() > 1e-3 {
-            add(format!("Stairs {index} don't go along X or Y"), at);
+            add(format!("{name} doesn't go along X or Y"), at);
         }
     }
 
     for deck in 0..plan.decks.len() {
+        for (index, material) in plan.decks[deck].materials.iter().enumerate() {
+            let away = span_at(plan, deck, material.at).map_or(f32::INFINITY, |s| s.spot.distance);
+            if away > WALL_THICKNESS {
+                let at = Some(Selection::Object(ObjectId::Material { deck, index }));
+                add(format!("{:?} on deck {deck} is not at a wall", material.material), at);
+            }
+        }
         for (index, wall) in plan.decks[deck].walls.iter().enumerate() {
             let away = span_at(plan, deck, wall.at).map_or(f32::INFINITY, |s| s.spot.distance);
             if away > WALL_THICKNESS * 0.5 {

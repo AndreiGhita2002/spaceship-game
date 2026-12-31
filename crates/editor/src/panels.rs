@@ -1,9 +1,10 @@
 //! What is around the canvas: tools, properties and problems.
 
-use eframe::egui::{Color32, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
+use eframe::egui::{Color32, ComboBox, DragValue, RichText, ScrollArea, Sense, Slider, Ui, vec2};
 use glam::Vec2;
 use sim::{
-    Choice, Finish, FloorKind, LightKind, MachineKind, OpeningKind, PropKind, RoomKind, WallKind,
+    Choice, Finish, FloorKind, LightKind, MachineKind, Material, OpeningKind, PropKind, RoomKind,
+    StairsKind, WallKind,
 };
 
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
     canvas::{Tool, shared_corners, with_free_number},
     document::{self, CornerId, ObjectId, OutlineId, Selection},
     geometry,
+    view::material_color,
 };
 
 const MOUNTS: [MachineKind; 3] =
@@ -43,10 +45,14 @@ impl Editor {
                 self.drawing.clear();
             }
         };
-        let select = "Drag corners, the circles on edges to bend them, edges, and objects. Double-click an edge to add a corner. Delete removes, R turns, and the command key ignores the grid.";
+        let select = "Drag corners, the circles on edges to bend them, edges, objects, and rooms that are selected. Double-click an edge to add a corner. Delete removes, R turns, and the command key ignores the grid.";
         tool(ui, Tool::Select, "Select", select);
         let room = "Click its corners, then the first one again or Enter. Backspace takes the last one back.";
         tool(ui, Tool::Room, "New room", room);
+        let cut = "Click two places on the walls of a room to cut it in two. Both halves stay what it was.";
+        tool(ui, Tool::Cut, "Cut a room", cut);
+        let paint = "Materials for walls and floors. Click or drag over them.";
+        tool(ui, Tool::Paint, "Paint", paint);
         ui.horizontal_wrapped(|ui| {
             for kind in OpeningKind::ALL {
                 let hint = match kind {
@@ -74,7 +80,10 @@ impl Editor {
             for kind in PropKind::ALL {
                 tool(ui, Tool::Prop(kind), &format!("{kind:?}"), "Stands on the floor");
             }
-            tool(ui, Tool::Stairs, "Stairs", "To the deck below");
+            for kind in StairsKind::ALL {
+                let hint = "To the deck below. R turns it.";
+                tool(ui, Tool::Stairs(kind), &format!("{kind:?}"), hint);
+            }
         });
 
         ui.separator();
@@ -139,7 +148,32 @@ impl Editor {
         }
     }
 
+    /// What to paint with.
+    fn materials(&mut self, ui: &mut Ui) {
+        ui.heading("Paint");
+        ui.label("Click or drag over sides of walls, or over floors.");
+        ui.label("Shift: all walls of the room");
+        ui.label("Alt: pick up what is there");
+        ui.label("These are only looks. How strong walls are is their kind.");
+        ui.separator();
+        let all = Material::ALL.into_iter().map(Some);
+        for material in std::iter::once(None).chain(all) {
+            ui.horizontal(|ui| {
+                let (rect, swatch) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                let color = material.map_or(Color32::TRANSPARENT, material_color);
+                ui.painter().rect_filled(rect, 2.0, color);
+                let on = self.material == material;
+                if ui.selectable_label(on, material_name(material)).clicked() || swatch.clicked() {
+                    self.material = material;
+                }
+            });
+        }
+    }
+
     pub fn properties(&mut self, ui: &mut Ui) {
+        if self.tool == Tool::Paint {
+            return self.materials(ui);
+        }
         match self.selection {
             None => _ = ui.label("Nothing is selected"),
             Some(Selection::Outline(id)) => self.outline_properties(ui, id),
@@ -176,9 +210,32 @@ impl Editor {
                 ui.label("What the ship needs is more likely than this.");
                 ui.separator();
                 finish(ui, &mut room.finish, &room.can_be);
+                ComboBox::from_label("Floor material")
+                    .selected_text(material_name(room.floor))
+                    .show_ui(ui, |ui| {
+                        for option in std::iter::once(None).chain(Material::ALL.map(Some)) {
+                            ui.selectable_value(&mut room.floor, option, material_name(option));
+                        }
+                    });
+                ui.label("Walls are painted with the paint tool.");
+                ui.separator();
+                self.mirror(ui, id);
             }
         }
         ui.label(format!("{area:.1} square metres"));
+    }
+
+    fn mirror(&mut self, ui: &mut Ui, id: OutlineId) {
+        let OutlineId::Room { deck, room } = id else { return };
+        let can = document::can_mirror(&self.document.plan, deck, room);
+        let button = eframe::egui::Button::new("Copy to the other side");
+        let hint = "Mirrored, with everything in it and on its walls. Only for rooms that are all on one side of the middle.";
+        let button = ui.add_enabled(can, button).on_hover_text(hint);
+        if button.on_disabled_hover_text(hint).clicked()
+            && let Some(room) = document::mirror_room(&mut self.document.plan, deck, room)
+        {
+            self.select(Selection::Outline(OutlineId::Room { deck, room }));
+        }
     }
 
     fn corner_properties(&mut self, ui: &mut Ui, id: CornerId) {
@@ -337,8 +394,22 @@ impl Editor {
                 });
             }
             ObjectId::Stairs(index) => {
-                ui.heading("Stairs");
                 let stairs = &mut plan.stairs[index];
+                ui.heading(format!("{:?}", stairs.kind));
+                ui.horizontal(|ui| {
+                    for kind in StairsKind::ALL {
+                        let on = stairs.kind == kind;
+                        if ui.selectable_label(on, format!("{kind:?}")).clicked() && !on {
+                            *stairs = document::new_stairs(
+                                kind,
+                                stairs.upper_deck,
+                                stairs.rect.center(),
+                                stairs.down,
+                            );
+                        }
+                    }
+                });
+                ui.label("The green arrow shows where people get on, from the deck that is open.");
                 ui.horizontal(|ui| {
                     ui.label("Down from deck");
                     ui.add(
@@ -352,6 +423,13 @@ impl Editor {
                     stairs.rect = sim::Rect { min: middle - half, max: middle + half };
                 }
             }
+            ObjectId::Material { .. } => {}
+        }
+        if let ObjectId::Material { deck, index } = id {
+            ui.heading("Material");
+            ui.label("There is no wall here that could have it. Move it to one, or delete it.");
+            let material = &mut plan.decks[deck].materials[index].material;
+            one_of(ui, "Material", material, &Material::ALL);
         }
         if matches!(id, ObjectId::Prop { .. } | ObjectId::Stairs(_))
             && ui.button("Turn left (R)").clicked()
@@ -386,6 +464,21 @@ impl Editor {
             self.select(selection);
         }
     }
+}
+
+/// Like `WornMetal`, but as words.
+fn material_name(material: Option<Material>) -> String {
+    let Some(material) = material else { return "As usual".into() };
+    let mut name = String::new();
+    for letter in format!("{material:?}").chars() {
+        if letter.is_uppercase() && !name.is_empty() {
+            name.push(' ');
+            name.extend(letter.to_lowercase());
+        } else {
+            name.push(letter);
+        }
+    }
+    name
 }
 
 /// How likely each kind is, as a share of all of them.

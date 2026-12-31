@@ -5,8 +5,8 @@ use eframe::egui::{
 };
 use glam::Vec2;
 use sim::{
-    Choice, Floorplan, MachineKind, OpeningKind, PropKind, RoomKind, Stairs, WALL_THICKNESS,
-    WallKind,
+    Choice, Floorplan, MachineKind, Material, OpeningKind, PropKind, RoomKind, Segment, Stairs,
+    StairsKind, WALL_THICKNESS, WallKind,
 };
 
 use crate::{
@@ -15,14 +15,17 @@ use crate::{
         outline, outlines, screens_of, span_at,
     },
     geometry::{self, Edge},
+    materials::{edge_of, looks},
 };
 
 /// How finely arcs are drawn, in radians.
 const STEP: f32 = 0.05;
-const SELECTED: Color32 = Color32::from_rgb(255, 210, 60);
+pub const SELECTED: Color32 = Color32::from_rgb(255, 210, 60);
 const HULL: Color32 = Color32::from_rgb(205, 210, 220);
 const SCREEN: Color32 = Color32::from_rgb(90, 240, 200);
 const MOUNT: Color32 = Color32::from_rgb(230, 120, 200);
+/// Where people get onto stairs and ladders.
+const WAY: Color32 = Color32::from_rgb(190, 255, 120);
 const WALL: Color32 = Color32::from_rgb(150, 155, 165);
 
 /// Which part of the floorplan is on the screen.
@@ -112,6 +115,41 @@ pub fn wall_color(kind: WallKind) -> Color32 {
     }
 }
 
+/// Only to tell them apart, roughly in the colours that they have in the game.
+pub fn material_color(material: Material) -> Color32 {
+    let [r, g, b] = match material {
+        Material::Plain => [225, 225, 225],
+        Material::WornMetal => [120, 130, 145],
+        Material::Rust => [165, 80, 40],
+        Material::Steel => [170, 185, 200],
+        Material::Verdigris => [80, 170, 145],
+        Material::Brass => [205, 165, 70],
+        Material::Bone => [225, 215, 185],
+        Material::Flesh => [205, 95, 95],
+        Material::Chitin => [70, 50, 80],
+        Material::StainedGlass => [150, 70, 210],
+        Material::Wax => [240, 220, 130],
+        Material::Ember => [255, 110, 30],
+        Material::Concrete => [140, 140, 135],
+        Material::GlassBlocks => [150, 220, 225],
+        Material::Planks => [140, 100, 60],
+        Material::Graffiti => [240, 70, 180],
+        Material::Moss => [90, 140, 50],
+        Material::Rug => [150, 30, 50],
+        Material::Mosaic => [50, 110, 200],
+        Material::TreadPlate => [90, 95, 105],
+        Material::ScrapedPaint => [190, 200, 80],
+        Material::PeelingPlaster => [200, 180, 160],
+        Material::Mould => [70, 90, 60],
+        Material::CrackedPaint => [100, 150, 180],
+        Material::StationTiles => [235, 240, 210],
+        Material::RustSheet => [120, 55, 35],
+        Material::MetalStrips => [145, 150, 160],
+        Material::PinkPlaster => [240, 160, 175],
+    };
+    Color32::from_rgb(r, g, b)
+}
+
 /// Draws on the canvas in metres.
 pub struct Brush<'a> {
     pub painter: &'a Painter,
@@ -165,6 +203,47 @@ impl Brush<'_> {
         self.line((0..=count).map(|i| edge.point(along(i))), stroke);
     }
 
+    /// A line along one side of a wall.
+    pub fn side(&self, edge: &Edge, part: [f32; 2], left: bool, width: f32, color: Color32) {
+        let width = width.max(0.12 * self.view.scale);
+        let out = (WALL_THICKNESS * 0.5) + width * 0.5 / self.view.scale;
+        let out = if left { out } else { -out };
+        let points = (0..=8).map(|i| part[0] + (part[1] - part[0]) * i as f32 / 8.0);
+        let points = points.map(|along| edge.point(along) + edge.direction(along).perp() * out);
+        self.line(points, (width, color));
+    }
+
+    /// On each segment, or if they are not known, about where they are.
+    fn materials(&self, plan: &Floorplan, deck: usize, segments: Option<&[Segment]>) {
+        let floor = &plan.decks[deck];
+        if let Some(segments) = segments {
+            for (segment, looks) in segments.iter().zip(looks(floor, segments)) {
+                for (look, left) in looks.into_iter().zip([true, false]) {
+                    if let Some(material) = look {
+                        let color = material_color(material);
+                        self.side(&edge_of(segment), [0.0, 1.0], left, 3.0, color);
+                    }
+                }
+            }
+        }
+        for material in &floor.materials {
+            let span = span_at(plan, deck, material.at);
+            let color = material_color(material.material);
+            let Some(span) = span.filter(|s| s.spot.distance < WALL_THICKNESS) else {
+                let at = self.view.to_screen(material.at);
+                self.painter.circle(at, 5.0, color, (2.0, Color32::from_rgb(255, 120, 90)));
+                continue;
+            };
+            if segments.is_none() {
+                let along = span.spot.along;
+                let half = 0.75 / span.edge.length().max(geometry::SAME);
+                let part = [(along - half).max(span.ends[0]), (along + half).min(span.ends[1])];
+                let left = span.edge.direction(along).perp().dot(material.facing) > 0.0;
+                self.side(&span.edge, part, left, 3.0, color);
+            }
+        }
+    }
+
     pub fn fill(&self, polygon: &[Vec2], color: Color32) {
         let mut mesh = Mesh::default();
         for triangle in geometry::triangles(polygon) {
@@ -212,7 +291,15 @@ impl Brush<'_> {
         }
     }
 
-    pub fn deck(&self, plan: &Floorplan, deck: usize, selection: Option<Selection>) {
+    /// While `painting`, floors have the colours of their materials instead of those of the rooms.
+    pub fn deck(
+        &self,
+        plan: &Floorplan,
+        deck: usize,
+        selection: Option<Selection>,
+        segments: Option<&[Segment]>,
+        painting: bool,
+    ) {
         let Some(floor) = plan.decks.get(deck) else { return };
         let is = |selected: Selection| selection == Some(selected);
         let chosen = |selected, color| if is(selected) { SELECTED } else { color };
@@ -220,7 +307,11 @@ impl Brush<'_> {
             let polygon = geometry::polygon(&r.outline, STEP);
             let on = selection.and_then(Selection::outline) == Some(OutlineId::Room { deck, room });
             let likely = r.can_be.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
-            let color = room_color(likely.map(|c| c.kind));
+            let color = match r.floor.filter(|_| painting) {
+                Some(material) => material_color(material),
+                None if painting => Color32::from_gray(60),
+                None => room_color(likely.map(|c| c.kind)),
+            };
             self.fill(&polygon, color.gamma_multiply(if on { 0.75 } else { 0.45 }));
         }
         for s in plan.stairs.iter().filter(|s| s.upper_deck == deck || s.upper_deck + 1 == deck) {
@@ -232,6 +323,7 @@ impl Brush<'_> {
             let hull = id.outline == OutlineId::Hull;
             self.edge(&edge, (thick(2.0), if hull { HULL } else { WALL }));
         }
+        self.materials(plan, deck, segments);
         for (index, wall) in floor.walls.iter().enumerate() {
             let color = wall_color(wall.kind);
             let on = is(Selection::Object(ObjectId::Wall { deck, index }));
@@ -284,6 +376,10 @@ impl Brush<'_> {
                 [] => "nothing yet".into(),
                 [only] => format!("{:?}", only.kind),
                 several => several.iter().map(name).collect::<Vec<_>>().join("\n"),
+            };
+            let text = match room.floor.filter(|_| painting) {
+                Some(material) => format!("{text}\n{material:?}"),
+                None => text,
             };
             self.text(at, text, 12.0, Color32::from_gray(230));
         }
@@ -407,21 +503,41 @@ impl Brush<'_> {
         }
     }
 
-    /// The arrow points down.
+    /// The arrow in it points down. The other one is where people get on from this deck.
     pub fn stairs(&self, stairs: &Stairs, down_from_here: bool) {
         let color = Color32::from_gray(if down_from_here { 235 } else { 150 });
         self.shape(&stairs.rect.corners(), Color32::from_black_alpha(90), (1.5, color));
         let (middle, down) = (stairs.rect.center(), stairs.down);
         let half = (stairs.rect.size() * 0.5).dot(down.abs());
         let side = down.perp() * (stairs.rect.size() * 0.5).dot(down.perp().abs());
-        for i in 1..8 {
-            let at = middle + down * half * (i as f32 / 4.0 - 1.0);
-            self.line([at - side, at + side], (1.0, color.gamma_multiply(0.5)));
+        match stairs.kind {
+            StairsKind::Stairs => {
+                for i in 1..8 {
+                    let at = middle + down * half * (i as f32 / 4.0 - 1.0);
+                    self.line([at - side, at + side], (1.0, color.gamma_multiply(0.5)));
+                }
+                let (start, end) = (middle - down * half * 0.7, middle + down * half * 0.7);
+                self.line([start, end], (2.0, color));
+                let barb = |to: f32| end - down * 0.4 + down.perp() * to;
+                self.line([barb(0.3), end, barb(-0.3)], (2.0, color));
+            }
+            StairsKind::Ladder => {
+                for to in [-0.6, 0.6] {
+                    let rail = middle + side * to;
+                    self.line([rail - down * half, rail + down * half], (2.5, color));
+                }
+                for i in [-0.6, 0.0, 0.6] {
+                    let rung = middle + down * half * i;
+                    self.line([rung - side * 0.6, rung + side * 0.6], (2.0, color));
+                }
+            }
         }
-        let (start, end) = (middle - down * half * 0.7, middle + down * half * 0.7);
-        self.line([start, end], (2.0, color));
-        let barb = |to: f32| end - down * 0.4 + down.perp() * to;
-        self.line([barb(0.3), end, barb(-0.3)], (2.0, color));
+        // Above at the end away from `down`, and below at the other.
+        let (into, text) = if down_from_here { (down, "down") } else { (-down, "up") };
+        let edge = middle - into * half;
+        let (tip, across) = (edge - into * 0.05, into.perp() * 0.25);
+        self.shape(&[tip - into * 0.4 - across, tip, tip - into * 0.4 + across], WAY, Stroke::NONE);
+        self.text(edge - into * 0.75, text, 11.0, WAY);
     }
 
     /// How long something is, in a corner of the canvas.

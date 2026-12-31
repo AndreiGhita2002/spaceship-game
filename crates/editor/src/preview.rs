@@ -4,8 +4,9 @@ use eframe::egui::Color32;
 use sim::{BlockKind, Floorplan, Layout, LightKind, WALL_THICKNESS};
 
 use crate::{
-    geometry::{self, Edge},
-    view::{Brush, room_color, wall_color},
+    geometry,
+    materials::edge_of,
+    view::{Brush, material_color, room_color, wall_color},
 };
 
 pub struct Preview {
@@ -37,7 +38,8 @@ pub fn draw(brush: &Brush, layout: &Layout, deck: usize) {
     brush.line(outline.chain(layout.outline.first().copied()), (1.0, Color32::from_gray(120)));
     let Some(floor) = layout.decks.get(deck) else { return };
     for room in &floor.rooms {
-        brush.fill(&room.outline, room_color(Some(room.kind)).gamma_multiply(0.45));
+        let color = room.floor.map_or(room_color(Some(room.kind)), material_color);
+        brush.fill(&room.outline, color.gamma_multiply(0.45));
     }
     for display in &floor.displays {
         brush.shape(
@@ -56,14 +58,19 @@ pub fn draw(brush: &Brush, layout: &Layout, deck: usize) {
             BlockKind::Cover => Color32::from_gray(110),
             _ => wall_color(segment.wall),
         };
-        let [a, b] = segment.ends;
-        brush.edge(&Edge { a, b, bend: segment.bend }, (WALL_THICKNESS * brush.view.scale, color));
+        let edge = edge_of(segment);
+        brush.edge(&edge, (WALL_THICKNESS * brush.view.scale, color));
+        for (material, left) in segment.materials.into_iter().zip([true, false]) {
+            let material = material.filter(|_| segment.kind == BlockKind::Wall);
+            if let Some(material) = material {
+                brush.side(&edge, [0.0, 1.0], left, 3.0, material_color(material));
+            }
+        }
     }
     for screen in &floor.screens {
         let segments = &floor.segments[screen.segments()];
         for segment in segments {
-            let [a, b] = segment.ends;
-            let edge = Edge { a, b, bend: segment.bend };
+            let edge = edge_of(segment);
             let left = edge.direction(0.5).perp();
             let facing = if screen.left { left } else { -left };
             brush.screen(&edge, [0.0, 1.0], edge.point(0.5), facing);
@@ -102,7 +109,11 @@ pub fn draw(brush: &Brush, layout: &Layout, deck: usize) {
     }
     for room in &floor.rooms {
         let at = geometry::label_spot(&room.outline);
-        let text = format!("{:?}\n{:?}, {:?}", room.kind, room.finish.floor, room.finish.light);
+        let look = match room.floor {
+            Some(material) => format!("{material:?}"),
+            None => format!("{:?}", room.finish.floor),
+        };
+        let text = format!("{:?}\n{look}, {:?}", room.kind, room.finish.light);
         brush.text(at, text, 12.0, Color32::from_gray(230));
     }
 }

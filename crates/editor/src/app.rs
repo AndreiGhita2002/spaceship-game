@@ -7,11 +7,12 @@ use eframe::egui::{
     CentralPanel, Context, Id, Key, KeyboardShortcut, Modal, Modifiers, Panel, ScrollArea, Ui,
     ViewportCommand,
 };
-use sim::Floorplan;
+use sim::{Floorplan, Material};
 
 use crate::{
     canvas::{Drag, Tool},
     document::{self, Document, ObjectId, SaveError, Selection},
+    materials::{self, Walls},
     preview::Preview,
     problems::{Problem, problems},
     view::View,
@@ -33,6 +34,11 @@ pub struct Editor {
     pub options: Options,
     /// The canvas shows what the game would build, and not the floorplan.
     pub preview: Option<Preview>,
+    /// What the paint tool paints with. `None` takes the paint away.
+    pub material: Option<Material>,
+    pub walls: Walls,
+    /// The last floorplan with walls that could be built, while those of the current one can't.
+    last_whole: Option<Floorplan>,
     /// Of the floorplan next to them.
     problems: (Floorplan, Vec<Problem>),
     question: Option<Question>,
@@ -115,6 +121,9 @@ impl Editor {
                 show_below: true,
             },
             preview: None,
+            material: Some(Material::WornMetal),
+            walls: Walls::default(),
+            last_whole: None,
             question: None,
             message: String::new(),
             fitted: false,
@@ -174,6 +183,7 @@ impl Editor {
             && !ctx.input(|i| i.pointer.any_down())
             && !ctx.egui_wants_keyboard_input()
         {
+            self.fit_materials();
             self.document.settle();
             self.bending = None;
         }
@@ -184,6 +194,30 @@ impl Editor {
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
+        }
+    }
+
+    /// Shows the whole ship from the next frame on.
+    pub fn fit(&mut self) {
+        self.fitted = false;
+    }
+
+    /// Walls that changed are cut into other segments, and these get what was there before. This is a
+    /// part of the same step to undo.
+    fn fit_materials(&mut self) {
+        let (settled, plan) = (self.document.settled().clone(), &mut self.document.plan);
+        if settled == *plan {
+            return;
+        }
+        materials::drop_loose(&settled, plan);
+        let from = self.last_whole.take().unwrap_or(settled);
+        if from.decks.iter().all(|deck| deck.materials.is_empty()) {
+            return;
+        }
+        let Ok(old) = self.walls.of(&from).cloned() else { return };
+        match self.walls.of(plan).cloned() {
+            Ok(new) => materials::refit(&from, &old, plan, &new),
+            Err(_) => self.last_whole = Some(from),
         }
     }
 
@@ -227,11 +261,13 @@ impl Editor {
 
     fn undo(&mut self) {
         self.drawing.clear();
+        self.last_whole = None;
         self.document.undo();
     }
 
     fn redo(&mut self) {
         self.drawing.clear();
+        self.last_whole = None;
         self.document.redo();
     }
 
@@ -294,7 +330,7 @@ impl Editor {
             }
             ui.separator();
             if ui.button("Fit").on_hover_text("Shows the whole ship").clicked() {
-                self.fitted = false;
+                self.fit();
             }
             let mut on = self.preview.is_some();
             if ui

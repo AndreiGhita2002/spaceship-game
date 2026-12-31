@@ -5,6 +5,7 @@ mod canvas;
 mod document;
 mod geometry;
 mod headless;
+mod materials;
 mod panels;
 mod preview;
 mod problems;

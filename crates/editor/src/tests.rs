@@ -4,12 +4,12 @@ use eframe::egui::{
     Event, Key, Modifiers, PointerButton, Pos2, Shape, ViewportCommand, ViewportId,
 };
 use glam::{Vec2, vec2};
-use sim::{MachineKind, OpeningKind, RoomKind};
+use sim::{MachineKind, Material, OpeningKind, RoomKind, StairsKind};
 
 use crate::{
     app::Editor,
     canvas::Tool,
-    document::{Document, ObjectId, OutlineId, Selection, tests::small_ship},
+    document::{self, Document, ObjectId, OutlineId, Selection, tests::small_ship},
     geometry::same,
     headless::Stage,
 };
@@ -316,6 +316,148 @@ fn screens_are_bound_by_clicking_cameras_of_any_deck() {
     assert!(!stage.editor.binding);
 }
 
+impl Stage {
+    fn materials(&self) -> &[sim::WallMaterial] {
+        &self.editor.document.plan.decks[0].materials
+    }
+
+    /// Clicks while a key like shift is held.
+    fn click_with(&mut self, at: Vec2, modifiers: Modifiers) {
+        let pos = self.at(at);
+        for pressed in [true, false] {
+            let button = PointerButton::Primary;
+            self.frame(vec![
+                Event::ModifiersChanged(modifiers),
+                Event::PointerMoved(pos),
+                Event::PointerButton { pos, button, pressed, modifiers },
+            ]);
+        }
+        self.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    }
+}
+
+#[test]
+fn walls_and_floors_are_painted() {
+    let mut stage = Stage::small();
+    stage.press("Paint");
+    stage.press("Moss");
+    assert_eq!((stage.editor.tool, stage.editor.material), (Tool::Paint, Some(Material::Moss)));
+    stage.click(vec2(-5.0, 6.2));
+    assert_eq!(stage.materials().len(), 1);
+    assert_eq!((stage.materials()[0].at.y, stage.materials()[0].facing), (6.0, Vec2::Y));
+    stage.click(vec2(-5.0, 6.2));
+    assert_eq!(stage.materials().len(), 1);
+    // Along the other side of the wall, over the door, in one step.
+    stage.drag(vec2(-6.0, 5.8), vec2(0.5, 5.8));
+    let below = stage.materials().iter().filter(|m| m.facing.distance(Vec2::NEG_Y) < 0.01);
+    assert!(below.count() >= 3);
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.materials().len(), 1);
+
+    // The floor, and only that, although the drag goes over a wall.
+    stage.drag(vec2(-5.0, 2.0), vec2(4.0, 2.0));
+    let floors: Vec<_> =
+        stage.editor.document.plan.decks[0].rooms.iter().map(|r| r.floor).collect();
+    assert_eq!(floors, [None, Some(Material::Moss), Some(Material::Moss)]);
+    assert_eq!(stage.materials().len(), 1);
+
+    // Pick something else up, and use it for a whole room.
+    stage.editor.document.plan.decks[0].rooms[2].floor = Some(Material::Bone);
+    stage.click_with(vec2(4.0, 0.0), Modifiers::ALT);
+    assert_eq!(stage.editor.material, Some(Material::Bone));
+    stage.click_with(vec2(4.0, 0.0), Modifiers::SHIFT);
+    let bones = stage.materials().iter().filter(|m| m.material == Material::Bone).count();
+    assert!(bones > 20, "{bones}");
+    stage.press("As usual");
+    stage.click_with(vec2(4.0, 0.0), Modifiers::SHIFT);
+    stage.click(vec2(-5.0, 6.2));
+    assert_eq!(stage.materials(), []);
+    assert_eq!(stage.editor.problems(), []);
+}
+
+#[test]
+fn paint_survives_walls_that_can_not_be_built_for_a_while() {
+    let mut stage = Stage::small();
+    stage.editor.tool = Tool::Paint;
+    stage.click_with(vec2(4.0, 0.0), Modifiers::SHIFT);
+    let count = stage.materials().len();
+    // Without its door, nobody can get into the room.
+    stage.key(Key::Escape, Modifiers::NONE);
+    stage.click(vec2(1.0, 0.0));
+    stage.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(stage.editor.document.plan.decks[0].openings.len(), 3);
+    let without = stage.editor.document.plan.clone();
+    stage.editor.tool = Tool::Paint;
+    stage.click(vec2(1.2, -5.0));
+    assert_eq!(stage.editor.document.plan, without, "there is nothing to paint");
+    stage.editor.tool = Tool::Opening(OpeningKind::Door);
+    stage.click(vec2(1.0, -6.0));
+    assert_eq!(stage.editor.problems(), []);
+    let painted = |stage: &Stage| {
+        let ship = stage.editor.document.plan.build(1).unwrap();
+        let segments = ship.decks[0].segments.clone();
+        let sides = crate::materials::sides_of_room(&stage.editor.document.plan, 0, 2, &segments);
+        let look = |s: &crate::materials::Side| {
+            segments[s.segment].materials[usize::from(!s.left)] == Some(Material::WornMetal)
+        };
+        sides.iter().all(look)
+    };
+    assert!(painted(&stage));
+    // Both are single steps.
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, without);
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.materials().len(), count);
+    assert!(painted(&stage));
+}
+
+#[test]
+fn ladders_are_placed_with_a_click_and_turned() {
+    let mut stage = Stage::small();
+    stage.press("Ladder");
+    stage.click(vec2(4.0, 2.0));
+    let ladder = |stage: &Stage| stage.editor.document.plan.stairs[1];
+    assert_eq!(ladder(&stage), sim::Stairs::ladder(0, vec2(4.0, 2.0), Vec2::NEG_Y));
+    assert_eq!(stage.editor.problems(), []);
+    stage.key(Key::R, Modifiers::NONE);
+    assert_eq!(ladder(&stage).down, Vec2::X);
+    assert!(ladder(&stage).rect.size().distance(vec2(0.6, 0.9)) < 1e-3);
+    stage.editor.document.plan.build(1).unwrap();
+    // The other kind has another size, but stays where it is.
+    stage.key(Key::Escape, Modifiers::NONE);
+    stage.editor.select(Selection::Object(ObjectId::Stairs(0)));
+    let middle = stage.editor.document.plan.stairs[0].rect.center();
+    let new = document::new_stairs(StairsKind::Ladder, 0, middle, Vec2::NEG_Y);
+    assert!(new.rect.center().distance(middle) < 1e-3);
+}
+
+#[test]
+fn rooms_are_moved_and_cut_with_the_mouse() {
+    let mut stage = Stage::small();
+    let before = stage.editor.document.plan.clone();
+    // The first drag only moves the view.
+    stage.drag(vec2(4.0, 0.0), vec2(4.5, 0.0));
+    assert_eq!(stage.editor.document.plan, before);
+    stage.click(vec2(4.0, 2.0));
+    stage.drag(vec2(4.0, 2.0), vec2(3.0, 2.0));
+    let room = OutlineId::Room { deck: 0, room: 2 };
+    assert!(stage.has_corner(room, vec2(0.0, 6.0)) && stage.has_corner(room, vec2(6.0, -12.0)));
+    assert!(stage.has_corner(OutlineId::Hull, vec2(7.0, -12.0)));
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, before);
+
+    stage.press("Cut a room");
+    stage.click(vec2(1.1, -3.1));
+    stage.click(vec2(7.1, -3.1));
+    assert_eq!(stage.editor.document.plan.decks[0].rooms.len(), 4);
+    assert!(stage.has_corner(room, vec2(7.0, -3.0)));
+    // Not from one room into another.
+    stage.click(vec2(-7.0, 0.0));
+    stage.click(vec2(7.0, 0.0));
+    assert_eq!(stage.editor.document.plan.decks[0].rooms.len(), 4);
+    assert!(stage.editor.message.contains("can only be cut"));
+}
+
 /// Clicks, drags and presses keys everywhere, to see that nothing breaks.
 #[test]
 fn random_input_breaks_nothing() {
@@ -344,8 +486,11 @@ fn random_input_breaks_nothing() {
                         Tool::Opening(OpeningKind::ALL[3]),
                         Tool::Wall(sim::WallKind::Partition),
                         Tool::Mount(MachineKind::Camera(0)),
-                        Tool::Stairs,
-                    ][rng.below(7) as usize];
+                        Tool::Stairs(sim::StairsKind::Ladder),
+                        Tool::Paint,
+                        Tool::Paint,
+                        Tool::Cut,
+                    ][rng.below(10) as usize];
                     stage.editor.binding = rng.below(3) == 0;
                 }
             }
@@ -403,6 +548,29 @@ fn pictures() {
     take(&mut stage, "preview.png");
     stage.editor.show_deck(1);
     take(&mut stage, "preview-below.png");
+    stage.editor.preview = None;
+    stage.editor.show_deck(0);
+    stage.editor.tool = Tool::Paint;
+    stage.editor.material = Some(Material::Moss);
+    stage.click_with(vec2(0.0, 8.0), Modifiers::SHIFT);
+    stage.frame(vec![Event::PointerMoved(stage.at(vec2(3.0, 0.3)))]);
+    take(&mut stage, "paint.png");
+    let openings = std::mem::take(&mut stage.editor.document.plan.decks[0].openings);
+    take(&mut stage, "paint-broken.png");
+    stage.editor.document.plan.decks[0].openings = openings;
+    stage.frame(vec![Event::PointerMoved(stage.at(vec2(-1.0, -6.0)))]);
+    take(&mut stage, "paint-wall.png");
+    stage.key(Key::Escape, Modifiers::NONE);
+    stage.editor.select(Selection::Object(ObjectId::Stairs(1)));
+    stage.editor.view.zoom(3.0, stage.at(vec2(-5.0, 5.0)));
+    take(&mut stage, "ladder.png");
+    stage.editor.show_deck(1);
+    take(&mut stage, "ladder-below.png");
+    stage.editor.preview = Some(Default::default());
+    stage.editor.show_deck(0);
+    stage.editor.fit();
+    stage.frame(Vec::new());
+    take(&mut stage, "preview-paint.png");
 }
 
 #[test]
