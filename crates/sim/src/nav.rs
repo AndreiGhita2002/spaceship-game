@@ -9,7 +9,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
-use crate::{Rect, grid::Grid};
+use crate::{Rect, burrow::Grounds, grid::Grid};
 
 /// The widest body that fits everywhere on the mesh.
 pub const AGENT_RADIUS: f32 = 0.4;
@@ -88,6 +88,9 @@ pub struct NavMesh {
     /// Only for large ones, where looking at every polygon takes too long.
     #[serde(skip)]
     pub(crate) grid: Option<Grid>,
+    /// For floors that are dug into something: how people walk there. Then polygons are only for finding the way.
+    #[serde(skip)]
+    pub(crate) grounds: Option<Grounds>,
 }
 
 impl NavPolygon {
@@ -138,7 +141,7 @@ impl NavMesh {
                 others.flat_map(|to| find_links(&polygons, from, to)).collect()
             })
             .collect();
-        Self { polygons, links, ledges: Vec::new(), grid }
+        Self { polygons, links, ledges: Vec::new(), grid, grounds: None }
     }
 
     /// The polygons that could be at this place.
@@ -232,6 +235,9 @@ impl NavMesh {
 
     /// Moves along the floor, sliding along its edges. Anyone not on the floor is first put back.
     pub fn walk(&self, from: NavPoint, step: Vec2, gates: Gates) -> NavPoint {
+        if let Some(grounds) = &self.grounds {
+            return NavPoint { pos: grounds.walk(from.pos, step), ..from };
+        }
         let Some((mut current, mut pos)) = self.locate(from, gates) else { return from };
         let mut left = step;
         let mut tried = vec![current];
@@ -438,24 +444,19 @@ fn find_links(polygons: &[NavPolygon], from: usize, to: usize) -> Vec<NavLink> {
     for (edge, (start, end)) in a.edges().enumerate() {
         let along = (end - start).normalize();
         for (other_start, other_end) in b.edges() {
-            // From the longer one, as rounding errors turn short ones more. Otherwise some links would
-            // only go one way.
-            let from_line = |a: Vec2, b: Vec2, p: Vec2| (b - a).normalize().perp_dot(p - a).abs();
-            let apart = if start.distance(end) >= other_start.distance(other_end) {
-                [other_start, other_end].map(|p| from_line(start, end, p))
-            } else {
-                [start, end].map(|p| from_line(other_start, other_end, p))
-            };
-            let apart = apart[0].max(apart[1]);
             // Edges that touch run in opposite directions.
-            if (other_end - other_start).dot(along) >= 0.0 || apart > TOLERANCE {
+            let other_along = (other_end - other_start).normalize();
+            if other_along.dot(along) > -0.99 {
                 continue;
             }
             let near = (other_end - start).dot(along).max(0.0);
             let far = (other_start - start).dot(along).min(start.distance(end));
             let ends = [start + along * near, start + along * far];
+            // Only where they are beside each other: rounding errors turn short edges a bit, so further
+            // away they can be apart.
+            let touch = |p: Vec2| other_along.perp_dot(p - other_start).abs() <= TOLERANCE;
             let level = |p: Vec2| (a.height(p) - b.height(p)).abs() <= MAX_STEP;
-            if far - near > TOLERANCE && ends.into_iter().all(level) {
+            if far - near > TOLERANCE && ends.into_iter().all(|p| touch(p) && level(p)) {
                 links.push(NavLink { to, edge, ends });
             }
         }

@@ -1,10 +1,6 @@
 //! Walking around in Maintenance Access.
 
-use std::{
-    collections::BTreeMap,
-    f32::consts::{PI, TAU},
-    time::Instant,
-};
+use std::{collections::BTreeMap, f32::consts::TAU, time::Instant};
 
 use glam::{Vec2, vec2};
 use sim::*;
@@ -32,59 +28,80 @@ fn burrow(world: &World, streets: Entity) -> &Burrow {
 }
 
 #[test]
-fn people_walk_far_through_streets_but_never_into_walls() {
+fn people_can_walk_to_the_furthest_rooms_and_never_into_walls() {
     // All at the same time.
     std::thread::scope(|scope| {
-        (1..=4).for_each(|seed| drop(scope.spawn(move || wander(seed))));
+        (1..=4).for_each(|seed| drop(scope.spawn(move || visit(seed))));
     });
 }
 
-fn wander(seed: u64) {
+fn visit(seed: u64) {
     let (mut world, me, streets) = at_dock(seed);
-    let mut rng = Rng::of(seed, 99);
-    let mut furthest = 0.0_f32;
-    let mut heading = 0.0;
-    let mut last = Vec2::ZERO;
-    for tick in 0..7200 {
-        let place = world.entities.places[me];
-        assert_eq!(place.on, streets, "{seed}: they left at {last}");
-        // On, unless they are stuck, and sometimes around a corner. Not back out to the edge of a dock.
-        if tick % 20 == 0 {
-            let far = |angle: &f32| {
-                let to = place.pos + Vec2::from_angle(*angle) * 1.5;
-                let from = NavPoint { deck: 0, pos: place.pos };
-                let nav = &world.entities.structures[streets].nav;
-                nav.walk(from, to - place.pos, Gates::CLOSED).pos.distance(place.pos)
-            };
-            if place.pos.distance(last) < 0.5 || rng.unit() < 0.1 {
-                let ways = (0..16).map(|i| i as f32 / 16.0 * TAU + rng.range(-0.1, 0.1));
-                let ways: Vec<f32> = ways.filter(|way| far(way) > 1.0).collect();
-                if !ways.is_empty() {
-                    heading = ways[rng.below(ways.len() as u32) as usize];
-                }
+    let nav = world.entities.structures[streets].nav.clone();
+    let point = |pos: Vec2| nav.nearest(NavPoint { deck: 0, pos });
+    let length = |path: &[NavPoint]| {
+        path.windows(2).map(|ends| ends[0].pos.distance(ends[1].pos)).sum::<f32>()
+    };
+    // Rooms are the only wide floors.
+    let rooms = burrow(&world, streets).floors.iter().filter(|floor| floor.half.y > 1.1);
+    let ways = rooms.map(|room| nav.path(point(Vec2::ZERO), point(room.middle), Gates::CLOSED));
+    let ways = ways.map(|way| way.expect("they can be reached"));
+    let way = ways.max_by(|a, b| length(a).total_cmp(&length(b))).expect("there are rooms");
+    assert!(length(&way) > 30.0, "{seed}: only {} m", length(&way));
+    for next in &way {
+        let start = world.entities.places[me].pos;
+        let mut ticks = 0;
+        loop {
+            let pos = world.entities.places[me].pos;
+            let to = next.pos - pos;
+            if to.length() < 0.15 {
+                break;
             }
-            last = place.pos;
+            let movement = to.normalize() * (to.length() * 2.0).min(1.0);
+            run(&mut world, 1, PlayerInput { movement, ..Default::default() });
+            let mut floors = burrow(&world, streets).all_floors();
+            assert!(floors.any(|floor| floor.contains(pos)), "{seed}: inside a wall at {pos}");
+            ticks += 1;
+            let limit = (2.0 + start.distance(next.pos)) * TICK_RATE as f32;
+            assert!((ticks as f32) < limit, "{seed}: stuck at {pos} on the way to {}", next.pos);
         }
-        let on_dock = |pos: Vec2| {
-            burrow(&world, streets).platforms.iter().any(|dock| dock.grow(-0.8).contains(pos))
-        };
-        // Back into the street before they fall.
-        let ahead = place.pos + Vec2::from_angle(heading) * 1.2;
-        if burrow(&world, streets).open.iter().any(|open| open.contains(ahead)) && !on_dock(ahead) {
-            heading += PI;
-        }
-        run(
-            &mut world,
-            1,
-            PlayerInput { movement: Vec2::from_angle(heading), ..Default::default() },
-        );
-        let pos = world.entities.places[me].pos;
-        let b = burrow(&world, streets);
-        let on_floor = b.all_floors().any(|floor| floor.grow(0.01).contains(pos));
-        assert!(on_floor, "{seed}: inside a wall at {pos}, of {}", b.floors.len());
-        furthest = furthest.max(pos.length());
     }
-    assert!(furthest > 20.0, "{seed}: only {furthest} m");
+}
+
+#[test]
+fn nothing_stops_people_where_there_is_no_wall() {
+    std::thread::scope(|scope| {
+        (1..=4).for_each(|seed| drop(scope.spawn(move || step_everywhere(seed))));
+    });
+}
+
+fn step_everywhere(seed: u64) {
+    const PARTS: usize = 12;
+    let (world, _, streets) = at_dock(seed);
+    let structure = &world.entities.structures[streets];
+    let (nav, burrow) = (&structure.nav, burrow(&world, streets));
+    let tunnels = structure.tunnels.as_ref().unwrap();
+    let is_free = |pos: Vec2| {
+        let near = tunnels.near(Rect { min: pos - 1.0, max: pos + 1.0 });
+        near.into_iter().all(|wall| tunnels.walls[wall].distance(pos) > 0.26)
+            && !burrow.open.iter().any(|open| open.grow(0.3).contains(pos))
+    };
+    let mut rng = Rng::of(seed, 98);
+    let mut steps = 0;
+    for _ in 0..100_000 {
+        let floor = burrow.floors[rng.below(burrow.floors.len() as u32) as usize];
+        let part = vec2(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
+        let start = floor.middle + floor.along.rotate(part * floor.half);
+        let step = Vec2::from_angle(rng.range(0.0, TAU)) * 0.05;
+        if (0..=PARTS / 2).all(|i| is_free(start + step * i as f32 * 2.0)) {
+            let from = NavPoint { deck: 0, pos: start };
+            let end = (0..PARTS).fold(from, |at, _| nav.walk(at, step, Gates::CLOSED));
+            let goal = start + step * PARTS as f32;
+            assert!(end.pos.distance(goal) < 0.002, "{seed}: from {start} to {goal}: {}", end.pos);
+            steps += 1;
+        }
+    }
+    assert!(steps > 10_000, "{steps}");
 }
 
 #[test]
