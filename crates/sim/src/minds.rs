@@ -121,6 +121,8 @@ pub struct Mind {
     pub arrived: Option<u64>,
     /// The way there.
     pub route: Route,
+    /// Where they think someone is who they can't get to, but could see from where they go.
+    pub watched: Option<Place>,
 }
 
 impl Mind {
@@ -131,7 +133,7 @@ impl Mind {
 
     fn learn(&mut self, place: Place, heading: Vec2, tick: u64) {
         (self.suspect, self.news, self.arrived) = (Some(place), tick, None);
-        (self.heading, self.tries) = (heading, 0);
+        (self.heading, self.tries, self.watched) = (heading, 0, None);
     }
 }
 
@@ -326,13 +328,14 @@ impl World {
         let feet = |who: Entity, on: Entity| frames[on].pos.z + self.feet_z(who);
         let up = feet(player, there.on) - feet(person, here.on);
         let steep = up.abs().atan2(to.length());
-        let seems = to.length().hypot(up) * (1.0 + STEEP * steep.sin().powi(2));
+        let far = to.length().hypot(up);
         let low = || self.is_low(player) || self.is_low(person);
         let sees = steep <= UP_AND_DOWN
-            && seems <= senses.sight
+            && far <= senses.sight
             && self.has_in_sight(person, player, Cover::Real, space)
             && (!low() || self.has_in_sight(person, player, Cover::Hiding, space));
-        sees.then_some(seems)
+        // That makes it take longer to notice them, but not impossible.
+        sees.then_some(far * (1.0 + STEEP * steep.sin().powi(2)))
     }
 
     /// Nobody can tell exactly where a noise came from.
@@ -439,16 +442,17 @@ impl World {
     }
 
     /// Where else someone could be who isn't where they were expected: not far, and out of sight if
-    /// there is such a place.
+    /// there is such a place. Those who watch a place that they can't get to rather go where they would see it.
     fn hideout(&self, person: Entity, mind: &Mind) -> Option<Place> {
         let here = self.entities.places[person];
         // Those who couldn't get there look around where they are.
-        let from = mind.suspect.filter(|_| mind.route.whole).unwrap_or(here);
+        let from = mind.suspect.filter(|_| !mind.route.falls_short()).unwrap_or(here);
         let (nav, gates) = (&self.entities.structures[from.on].nav, self.gates(from.on));
         let seed =
             self.seed ^ mind.news ^ (u64::from(person.0) << 32) ^ (u64::from(mind.tries) << 24);
-        let (mut rng, mut level) = (Rng(seed), None);
+        let (mut rng, mut space) = (Rng(seed), None);
         let mut open = None;
+        let watched = mind.watched.filter(|place| self.entities.structures.has(place.on));
         let hidden = (0..16).find_map(|_| {
             // Around one corner.
             let mut at = from.point();
@@ -462,7 +466,19 @@ impl World {
                 return None;
             }
             open = open.or(Some(place));
-            (!self.clear(person, place, true, &mut level)).then_some(place)
+            let is_good = match watched {
+                Some(watched) => {
+                    let base = &self.entities.frames[here.on];
+                    self.would_see(
+                        person,
+                        place,
+                        watched,
+                        space.get_or_insert_with(|| self.space(base)),
+                    )
+                }
+                None => !self.clear(person, place, true, &mut space),
+            };
+            is_good.then_some(place)
         });
         hidden.or(open)
     }
@@ -487,15 +503,20 @@ impl World {
         let Some(suspect) = suspect else { return mind.change(Mood::Calm, tick) };
         let to = self.beside(person, suspect) - here.pos;
         if !seen && mind.tries >= TRIES && seconds(mind.news, tick) > WANDER {
-            mind.suspect = None;
+            (mind.suspect, mind.watched) = (None, None);
             return mind.change(Mood::Calm, tick);
         }
         if let Some(arrived) = mind.arrived {
             // Not all of them turn the same way.
             let side = if person.0.is_multiple_of(2) { 1.0 } else { -1.0 };
             input.aim += side * TURNING[0] * DT;
-            if mind.tries == 0 && !mind.route.whole {
+            if mind.tries == 0 && mind.route.falls_short() {
+                mind.watched = Some(suspect);
+            }
+            let watched = mind.watched.filter(|place| self.entities.structures.has(place.on));
+            if let Some(watched) = watched {
                 // They only came to look from here.
+                let to = self.beside(person, watched) - here.pos;
                 input.aim = self.turned(person, to.to_angle(), TURNING[1]);
             }
             if seen {
@@ -552,8 +573,9 @@ impl World {
                     }
                 }
                 None => {
+                    let route = std::mem::take(&mut mind.route);
                     mind.change(Mood::Searching, tick);
-                    mind.arrived = Some(tick);
+                    (mind.route, mind.arrived) = (route, Some(tick));
                 }
             }
             return;

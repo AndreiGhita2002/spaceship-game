@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 
 use crate::{
     BlockKind, Condition, DECK_HEIGHT, Door, Frame, Hatch, Layout, OUTER_RUN, OUTER_WIDTH,
-    OuterKind, OuterShape, RoofShape, Slat, Stairs, StairsKind, Toughness, Walls, World,
+    OuterKind, OuterShape, Place, RoofShape, Slat, Stairs, StairsKind, Toughness, Walls, World,
     entities::Plan, geom::ray_circle, shapes,
 };
 
@@ -19,6 +19,8 @@ const NARROW: f32 = 0.6;
 const HIDING: f32 = 1.75;
 /// How far eyes are above the feet, in metres.
 const EYES: f32 = 1.2;
+/// How far above the feet the middle of those is who may stand somewhere, in metres.
+const CHEST: f32 = 1.1;
 /// How far above the feet the lowest part of a body is that others look for, in metres.
 const SHINS: f32 = 0.3;
 /// How thick surfaces are that ships and debris bump into, in metres.
@@ -284,12 +286,15 @@ impl World {
         self.has_in_sight(person, other, Cover::Low, &mut None)
     }
 
-    /// The same for a point relative to `on`.
-    pub fn could_see_point(&self, person: Entity, on: Entity, at: Vec3) -> bool {
-        let frames = &self.entities.frames;
-        let base = &frames[self.entities.places[person].on];
-        let at = base.to_local(frames[on].to_world(at));
-        self.space(base).is_clear(self.eyes(person), at, Line::Sight(Cover::Low))
+    /// Would someone see the chest of whoever stands at `to`, if they stood at `from` and looked there? `space` can be
+    /// relative to anything.
+    pub(crate) fn would_see(&self, person: Entity, from: Place, to: Place, space: &Space) -> bool {
+        let sight = self.entities.anatomies[person].senses.sight;
+        let (eyes, chest) =
+            (self.position(from) + Vec3::Z * EYES, self.position(to) + Vec3::Z * CHEST);
+        let at = |at: Vec3| space.base.to_local(at);
+        eyes.distance(chest) < sight
+            && space.is_clear(at(eyes), at(chest), Line::Sight(Cover::Real))
     }
 }
 

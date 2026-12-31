@@ -448,3 +448,228 @@ fn enemies_follow_players_from_the_platform_onto_the_roof() {
     }
     panic!("it is at {:?}", world.entities.places[guard]);
 }
+
+/// Everything turned and slowly moving on, or not.
+fn turn(world: &mut World, on: [Entity; 2], angle: f32) {
+    world.entities.columns = Store::default();
+    world.entities.obstacles = Store::default();
+    let by = Frame { heading: angle, ..Frame::default() };
+    for on in on {
+        let frame = &mut world.entities.frames[on];
+        (frame.pos, frame.heading) = (by.to_world(frame.pos), frame.heading + angle);
+    }
+    let along = by.turn_to_world(vec2(0.0, 0.05)).extend(0.0);
+    world.entities.frames[on[0]].vel = along;
+}
+
+/// A guard on the platform, and a player on the roof who can't be hurt.
+struct Raid {
+    world: World,
+    ship: Entity,
+    platform: Entity,
+    guard: Entity,
+    me: Entity,
+    healthy: Parts,
+    post: Vec2,
+    shots: usize,
+}
+
+const ME: PlayerId = PlayerId(1);
+
+impl Raid {
+    fn new(plan: BodyPlan, angle: Option<f32>, open: bool) -> Self {
+        let (mut world, ship, platform) = docked();
+        set_hatches(&mut world, open);
+        if let Some(angle) = angle {
+            turn(&mut world, [ship, platform], angle);
+        }
+        world.join(ME);
+        let me = world.player(ME).unwrap();
+        // Close enough for its eyes.
+        let post = vec2(if plan.senses.sight < 12.0 { -6.0 } else { -1.0 }, 0.0);
+        let guard =
+            world.add_guard(plan, platform, [NavPoint { deck: 0, pos: post }; 2], Item::Rifle);
+        world.entities.bodies[guard].facing = std::f32::consts::PI;
+        let healthy = world.entities.parts[me].clone();
+        Self { world, ship, platform, guard, me, healthy, post, shots: 0 }
+    }
+
+    /// Runs until something is true, and returns the seconds. The game is saved and loaded all the time.
+    fn until(&mut self, what: &str, within: f32, is: impl Fn(&Self) -> bool) -> f32 {
+        let start = self.world.tick;
+        while !is(self) {
+            if let Some(parts) = self.world.entities.parts.get_mut(self.me) {
+                *parts = self.healthy.clone();
+            }
+            let events = self.world.step(&BTreeMap::new());
+            let mine = |event: &&Event| matches!(event, Event::Shot { shooter, .. } if *shooter == self.guard);
+            self.shots += events.iter().filter(mine).count();
+            if self.world.tick.is_multiple_of(50) {
+                let saved = serde_json::to_string(&self.world).unwrap();
+                self.world = serde_json::from_str(&saved).unwrap();
+            }
+            assert!(!self.world.entities.bodies[self.guard].is_lost());
+            let time = (self.world.tick - start) as f32 * DT;
+            let (place, mind) = (self.place(), self.mind());
+            assert!(time < within, "{what}: not after {within} s, {place:?} {mind:?}");
+        }
+        (self.world.tick - start) as f32 * DT
+    }
+
+    fn mind(&self) -> &Mind {
+        &self.world.entities.minds[self.guard]
+    }
+
+    fn place(&self) -> Place {
+        self.world.entities.places[self.guard]
+    }
+
+    fn sees(&self) -> bool {
+        self.world.sees(self.guard, self.me).is_some()
+    }
+
+    fn stand(&mut self, deck: usize, x: f32, y: f32) {
+        self.world.entities.places[self.me] = at(self.ship, deck, x, y);
+    }
+
+    fn is_home(&self) -> bool {
+        let place = self.place();
+        place.on == self.platform
+            && place.pos.distance(self.post) < 0.3
+            && self.mind().mood == Mood::Calm
+    }
+}
+
+fn raiders() -> [(BodyPlan, Option<f32>); 3] {
+    [(creatures::human(), None), (creatures::human(), Some(0.8)), (creatures::spider(), None)]
+}
+
+#[test]
+fn enemies_fight_people_on_the_roof_and_come_up_if_they_can() {
+    for (plan, angle) in raiders() {
+        let mut raid = Raid::new(plan, angle, true);
+        raid.stand(ROOF, 6.3, 0.0);
+        let me = raid.me;
+        let noticed = raid.until("notices", 5.0, |raid| raid.mind().mood == Mood::Fighting(me));
+        raid.until("shoots", 5.0, |raid| raid.shots > 3);
+        assert_eq!(raid.place().on, raid.platform);
+        // Behind the curve.
+        raid.stand(ROOF, 0.0, 0.0);
+        assert!(!raid.sees());
+        let shots = raid.shots;
+        let up = raid.until("comes up", 60.0, |raid| raid.place().deck == ROOF);
+        // Bullets that were on their way.
+        assert!(raid.shots < shots + 8, "{} shots at nobody", raid.shots - shots);
+        let shots = raid.shots;
+        raid.until("fights up there", 60.0, |raid| {
+            raid.mind().mood == Mood::Fighting(me) && raid.shots > shots + 3
+        });
+        assert_eq!((raid.place().on, raid.place().deck), (raid.ship, ROOF));
+        raid.world.leave(ME);
+        let home = raid.until("walks home", 180.0, |raid| raid.is_home());
+        println!("notices after {noticed:.1} s, up after {up:.1} s, home after {home:.1} s");
+    }
+}
+
+#[test]
+fn enemies_who_cannot_get_onto_the_roof_shoot_only_when_they_see_someone() {
+    for (plan, angle) in raiders() {
+        let mut raid = Raid::new(plan, angle, false);
+        raid.stand(ROOF, 6.3, 0.0);
+        raid.until("shoots", 8.0, |raid| raid.shots > 3);
+        raid.stand(ROOF, 0.0, 0.0);
+        raid.until("loses them", 20.0, |raid| matches!(raid.mind().mood, Mood::Searching));
+        let shots = raid.shots;
+        // While searching, it stays where it can see the roof, and finds them when they come back.
+        raid.until("watches", 60.0, |raid| raid.mind().tries >= 2 && raid.mind().arrived.is_some());
+        assert!(raid.mind().watched.is_some());
+        raid.stand(ROOF, 6.3, 0.0);
+        raid.until("sees them again", 8.0, |raid| matches!(raid.mind().mood, Mood::Fighting(_)));
+        assert!(raid.shots <= shots + 8);
+        raid.stand(ROOF, 0.0, 0.0);
+        raid.until("goes home", 180.0, |raid| raid.is_home());
+    }
+}
+
+/// Wherever that is along the edge, they find a place from where they would really see someone.
+#[test]
+fn enemies_go_where_they_see_the_edge_of_the_roof() {
+    for (plan, angle) in raiders() {
+        for y in [-8.0, -4.0, 0.0, 3.0] {
+            let mut raid = Raid::new(plan.clone(), angle, false);
+            let suspect = at(raid.ship, ROOF, 6.0, y);
+            raid.stand(1, 0.0, 0.0);
+            // Far away, looking the other way.
+            raid.world.entities.places[raid.guard] = at(raid.platform, 0, 4.0, 8.0);
+            raid.world.entities.bodies[raid.guard].facing = 0.0;
+            let news = raid.world.tick;
+            let mind = &mut raid.world.entities.minds[raid.guard];
+            *mind =
+                Mind { mood: Mood::Searching, suspect: Some(suspect), news, ..Default::default() };
+            raid.until("gets there", 40.0, |raid| raid.mind().arrived.is_some());
+            raid.world.entities.places[raid.me] = suspect;
+            raid.until("sees them", 4.0, |raid| matches!(raid.mind().mood, Mood::Fighting(_)));
+        }
+    }
+}
+
+/// Prints how dangerous it is to leave the ship: how far away a guard on the platform notices someone, and how long they live.
+#[test]
+#[ignore = "prints how dangerous the outside is"]
+fn how_dangerous_the_roof_is() {
+    println!("the player stands / walks along; seconds until noticed, and from then on until dead");
+    for (name, on_roof, back) in [
+        ("at the edge", true, 0.4),
+        ("1 m from it", true, 1.0),
+        ("2 m from it", true, 2.0),
+        ("4 m from it", true, 4.0),
+        ("on the platform", false, 0.0),
+    ] {
+        for far in [4.0, 7.0, 10.0, 13.0, 16.0] {
+            let mut line = String::new();
+            for walks in [false, true] {
+                let mut results = Vec::new();
+                for seed in 0..9 {
+                    let mut raid = Raid::new(creatures::human(), None, false);
+                    raid.world.seed = seed * 77;
+                    let mine = match on_roof {
+                        true => at(raid.ship, ROOF, 7.0 - back, 0.0),
+                        // Nothing is in the way there.
+                        false => at(raid.platform, 0, -8.0, -4.0),
+                    };
+                    let theirs = position(&raid.world, mine);
+                    let start = raid.world.entities.frames[raid.platform].to_local(theirs);
+                    raid.world.entities.places[raid.me] = mine;
+                    let post = at(raid.platform, 0, start.x + far, start.y);
+                    raid.world.entities.places[raid.guard] = post;
+                    raid.world.entities.npcs[raid.guard].patrol = [post; 2];
+                    let (mut noticed, mut dead) = (None, None);
+                    for tick in 0..60 * 30 {
+                        let along = if tick / 60 % 2 == 0 { 1.0 } else { -1.0 };
+                        let movement = if walks { vec2(0.0, along) } else { Vec2::ZERO };
+                        let input = PlayerInput { movement, ..Default::default() };
+                        raid.world.step(&BTreeMap::from([(ME, input)]));
+                        let time = tick as f32 * DT;
+                        if matches!(raid.mind().mood, Mood::Fighting(_)) {
+                            noticed = noticed.or(Some(time));
+                        }
+                        if !raid.world.alive(raid.me) {
+                            dead = Some(time);
+                            break;
+                        }
+                    }
+                    let lived = noticed.map(|at| dead.map_or(f32::INFINITY, |dead| dead - at));
+                    results
+                        .push((noticed.unwrap_or(f32::INFINITY), lived.unwrap_or(f32::INFINITY)));
+                }
+                let middle = |of: fn(&(f32, f32)) -> f32| {
+                    let mut all: Vec<f32> = results.iter().map(of).collect();
+                    all.sort_by(f32::total_cmp);
+                    all[all.len() / 2]
+                };
+                line += &format!("  {:.1} {:.1}  /", middle(|r| r.0), middle(|r| r.1));
+            }
+            println!("{name}, guard {far} m away:{line}");
+        }
+    }
+}

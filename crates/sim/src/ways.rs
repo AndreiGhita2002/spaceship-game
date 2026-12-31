@@ -54,6 +54,13 @@ pub struct Route {
     pub end_by: u64,
 }
 
+impl Route {
+    /// Does it end somewhere else, as there is no way to where it should go?
+    pub(crate) fn falls_short(&self) -> bool {
+        self.goal.is_some() && !self.whole
+    }
+}
+
 /// What to do if there is no way.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Otherwise {
@@ -233,6 +240,8 @@ impl World {
         self.pass_corners(person, route, pace);
         let corner = *route.corners.first()?;
         let left = self.seen_from(here, corner) - here.pos;
+        // Half a metre beside a place with a view, there may be none.
+        let there = if route.whole { there } else { there.min(CORNER * 0.5) };
         if route.corners.len() == 1 && corner.on == here.on && left.length() < there {
             return None;
         }
@@ -487,12 +496,9 @@ impl World {
         let mut scores: Vec<(f32, usize)> =
             places.iter().enumerate().map(|(i, place)| (score(place), i)).collect();
         scores.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // As if they were there.
-        let mut there = self.clone();
-        let sees = scores.iter().take(VIEWS).find(|(_, i)| {
-            there.entities.places[person] = places[*i].0;
-            there.clear(person, to, false, &mut None)
-        });
+        let space = self.space(&self.entities.frames[to.on]);
+        let mut closest = scores.iter().take(VIEWS);
+        let sees = closest.find(|(_, i)| self.would_see(person, places[*i].0, to, &space));
         let (_, best) = *sees.or(scores.first())?;
         let (place, node, _) = places.swap_remove(best);
         Some((node, place.point()))

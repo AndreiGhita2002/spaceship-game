@@ -422,16 +422,30 @@ fn climbing_over_things_survives_saving() {
     );
 }
 
+/// They hear steps through the roof, but only see and shoot those whom nothing hides.
 #[test]
-fn enemies_ignore_people_on_the_roof() {
+fn enemies_inside_hear_people_on_the_roof_but_do_not_see_them() {
     let (mut world, me) = aboard(Roof::default());
     let spawn = world.spawn;
     let guard = world.add_guard(creatures::human(), spawn.on, [spawn.point(); 2], Item::Rifle);
-    put(&mut world, me, 0.0, 6.0);
+    put(&mut world, me, spawn.pos.x, spawn.pos.y);
+    let full = world.entities.crews[guard].shooting.loaded;
+    let mut heard = false;
     for i in 0..20 {
         let way = if i % 2 == 0 { walk(0.0, 1.0) } else { walk(0.0, -1.0) };
         run(&mut world, 0.7, &way);
+        assert!(world.sees(guard, me).is_none());
+        // The hatches are closed.
         assert_ne!(world.entities.places[guard].deck, Layout::ROOF);
+        heard |= world.entities.minds[guard].mood == Mood::Searching;
     }
-    assert!(world.alive(me) && world.alive(guard));
+    assert!(heard);
+    assert_eq!(world.entities.crews[guard].shooting.loaded, full);
+    // Up there they fight like anywhere.
+    let place = world.entities.places[me];
+    world.entities.places[guard] = Place { pos: place.pos + vec2(0.0, 5.0), ..place };
+    world.entities.bodies[guard].facing = -std::f32::consts::FRAC_PI_2;
+    run(&mut world, 3.0, &PlayerInput::default());
+    assert_eq!(world.entities.minds[guard].mood, Mood::Fighting(me));
+    assert_ne!(world.entities.crews[guard].shooting.loaded, full);
 }

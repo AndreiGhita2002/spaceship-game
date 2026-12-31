@@ -117,8 +117,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   heights of the world. Ships and surfaces are added in their own space with `Scene::within`, and the shader moves
   them, so their materials stay attached.
 - `Layout::decks` runs from the top down: deck 0's floor is at z = 0, and more decks go on the
-  end. Every entity and `Event` that has a position also has a `deck`. Walls, sight, shots and
-  stations only work on one level: one deck, and everything outside at the same height (`World::level`).
+  end. Every entity and `Event` that has a position also has a `deck`. Sight, shots and noises are in 3D and don't care
+  about decks (see Lines). Only using things, like stations, needs the same level (`World::same_level`).
 - Where crew can walk is the `NavMesh` (`nav.rs`, `Structure::nav`), not the walls or the visuals. It is
   made of convex polygons in 3D, of any shape and slope, which connect where their edges touch.
   Walking (`walk`), finding a way (`path`), the height of the floor and changing decks all use it.
@@ -126,8 +126,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Layout::nav_mesh` knows how to make it from the layout. See it with `--nav`.
   Polygons can have `gates`, and can only be walked on while all of them are open. Each hatch and each segment of
   wall is one, which opens when it is destroyed (`World::gates`).
-  Sight, shots and what the radar sees use `Block`s, which are rectangles turned any way (`Slat`). Get them with `World::blocks`:
-  those of the `Layout` don't know about damage.
+  Walls and clutter are `Block`s, which are rectangles turned any way (`Slat`). Ask `Space` about them (see Lines): those of the `Layout`
+  don't know about damage.
 - `Stairs` are a slope covering the same area on two decks. Ladders are `Stairs` too (`StairsKind`): very steep, and climbed slowly (`Stairs::fastest`). Height comes from the navmesh, never from
   stored state, and the deck changes at the halfway point. There are no railings:
   from below nobody gets in at the side, and from above people fall in.
@@ -159,7 +159,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   The pistol must stay below the armour of everything on ships, so that it is safe indoors. The test
   `only_the_pistol_is_safe_to_use_indoors` checks that. The rifle damages walls and the shotgun most.
 - `World::damage` is the only way to hurt walls and machines, and `World::crash` does it for collisions. The wrench repairs both, also
-  what is destroyed, and through walls, so nobody has to go out to the engines.
+  what is destroyed, and through walls, so nobody has to go out to the engines, but not
+  through floors.
 - TODO: find a good reason to go outside for repairs. Iulia wants repairs from inside to stay complete (100%), so it must be something else.
 - Torn walls are only drawn that way: `tear` in `scene.wgsl` cuts them along noise, and destroyed ones leave stubs on neighbours that still
   stand. Walls are hollow boxes, drawn from both sides (`walls_pipeline`). If there are real models later, they have to
@@ -224,7 +225,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Jumping against something on it climbs onto or over it (`World::climb_up`), so nobody gets stuck. Walking off a raised part climbs down
   by itself (`World::scramble`), and over the rim people fall. Nobody falls through a roof (`Plan::floor_below`).
 - To those on it, the ship is closed, and it is as dangerous as the rest of the outside. People on the roof and those inside, or on the
-  walls below, neither see nor shoot each other (`same_level`). Low things on it hide nobody (`World::roof_blocks`).
+  walls below, see and shoot each other when nothing is in between: the rim and the curve hide whoever is further back.
   Try it with `--deck roof`.
 - In the editor the roof is open while `ShipView::roof` is set. Its tools are in `roof.rs` of the editor, and the changes in `roof_plan.rs`,
   which also makes them on the other side of the ship.
@@ -273,6 +274,17 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Test with `part:left-leg` in a script, or in the settings in debug mode. The same again puts it back. `--body spider` plays as
   another creature. New ones must be in `creatures::ALL`.
 
+### Lines
+- `space.rs` answers what is between two points, for everything in the world: `World::space(&frame)`, with points relative to that frame, and
+  then `is_clear`, `cast` or `floors`. There is no other way, and it has no special cases for decks or the roof. Use it for anything new.
+- A `Line` says what for: walls with holes, windows, low walls, stairs and hatches stop some lines and not others. Stairs only stop bullets, and
+  ladders nothing. Surfaces outside are solid, and floors and roofs thin.
+- What never changes is in a grid (`Solids`, in the `Plan` of each ship and surface), so nothing is built for it in a tick. Making a `Space` is
+  cheap, but share it between many questions.
+- People are seen from the eyes to the head, chest and shins (`World::has_in_sight`). `World::could_see` is that for the client: players see
+  whoever could see them, by the same rules. `sighting.rs` decides it once for each body, and `Instance::wear` tells the shader
+  (`ON_OTHER_LEVEL`), since the map of `vision.rs` only knows the player's own level.
+
 ### Enemies
 - An enemy is a person with `Crew` (without a player, for the gun), `Npc` (where it patrols) and `Mind`: `World::add_guard`. While its
   `Mood` is calm, it does what every `Npc` does. Otherwise `minds.rs` makes a `PlayerInput` for it, so it walks and shoots by the same
@@ -283,7 +295,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   compare them to find out if someone is close: use `World::is_near`.
 - Without a way, enemies go to a place that they can reach and from where they would see the other one, and others stroll around where
   they are, for example when the ship has left with them. Only every third tick is for planning, a different one for each person.
-  `how_long_planning_takes` in `tests/ways.rs` and `how_long_ticks_take` in `tests/enemies.rs` print how slow it is.
+  `how_long_planning_takes` in `tests/ways.rs` and `how_long_ticks_take` in `tests/timing.rs` and `tests/enemies.rs` print how slow it is.
 - They may only use what they sensed (`Mind::suspect` and so on), never where players really are. The test
   `enemies_guess_where_someone_went_from_what_they_saw` checks that. `Senses` belong to the `BodyPlan`.
 - Seeing: in a cone, with nothing in between, and it takes a moment to notice someone (`Mind::notice`). `BlockKind::Cover` is a low wall:
@@ -298,11 +310,15 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - See all of it with `--senses`, or in the settings: what they see (as low as the player is now), where they hear the player walk, and where they think
   the player is (purple). White is from where the player hears someone run.
 - `maze.rs` makes the maze at the stern end of the platform from the seed of the world. Enemies that died stay dead until the biome changes.
+- They see, shoot and hear between floors like everyone (see Lines). Someone far up or down takes longer to notice (`STEEP`). Without a way to
+  the suspect, they keep watching from below (`Mind::watched`), from places where they would see them (`World::would_see`).
+  `how_dangerous_the_roof_is` in `tests/ways.rs` prints from how far away they notice people on the roof, and how long those survive.
+- Put one somewhere for pictures with `--enemy roof:6.2,-1` or `--enemy outside:-3.5,-5`.
 
 ### Noises
 - `noises.rs` in the sim says what makes a `Noise`, where, in which direction and how far it reaches: `World::noise_of` for `Event`s, and
-  `World::steps`. Nothing is stored. `World::hears` decides who hears it, the same for enemies and players: less far through walls and
-  floors. Steps are quieter when slower, and almost silent when crouching.
+  `World::steps`. Nothing is stored. `World::hears` decides who hears it, the same for enemies and players: less far through walls, and
+  much less with each floor, whatever really is in between. Steps are quieter when slower, and almost silent when crouching.
 - `Game::notice` plays every noise, and draws those that the player hears and can't see, with `heard.rs`. Hard, harsh noises are kiki:
   spikes that jump out and jitter. Soft, dull ones are buba: round waves that swell. It is a number, so anything in between works. With a
   direction (`Noise::dir`) they are a fan, like chips from a wall, and otherwise they go all around, like steps. The louder, the larger.
@@ -319,13 +335,16 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The circle is an angle, so it is larger further away. `Shooting::unsteady` widens it: walking, jumping, tumbling and shots add to
   it, and `steady` takes it away gradually, faster for those who crouch and stand still. Missing hands widen it for good.
 - `Bullet`s are entities that need time to arrive. They fly straight, so only their start is sent. They hit whatever is in the way
-  by then: bodies, walls, floors, and clutter that is as high as they fly, which makes it cover. They stay on one level.
+  by then: bodies, walls, floors, and clutter that is as high as they fly, which makes it cover.
+  They go through holes, open hatches and stairwells, and `on` and `deck` of `Event::Hit` say what they hit.
+- Things under the cursor on other levels are aimed at if the gun can reach them. Pointing at a floor below that it can't reach shoots level
+  instead. Ships are closed for the cursor of those outside (`World::open_deck`).
 - In the sim bullets start in the middle of the shooter, so guns can't reach through walls. The client draws them from the muzzle
   (`held.rs`), which it finds as the front of the item's `Model`, so new models only have to point along +X and be held at the
   origin. Guns snap to the path of the bullet when they shoot.
 - Randomness comes from the number of shots someone made, not from the tick, so that clients predict it correctly.
 - There is no limit yet to how often guns can be reloaded.
-- Where players can't see, but on their level or outside below them (`shows` in `game.rs`), shots and impacts are drawn as noises (see Noises).
+- Where players can't see (`sighting.rs` in the client), shots and impacts are drawn as noises (see Noises).
   Everything else about them stays hidden.
 - Holes, sparks, blood and flashes are only in the client (`effects.rs`). Flashes are real lights with shadows for a moment.
 
@@ -408,7 +427,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `render/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
   `scene.wgsl` tests each pixel against it.
 - From a deck above, the outside is seen where the camera's line of sight crosses the player's deck, so that it lines up with the
-  windows (`outside_visibility`). People and effects down there must use the same (`thing_visibility`), and not `seen` directly.
+  windows (`outside_visibility`). People and effects on other levels are
+  decided by `sighting.rs` (see Lines), and `thing_visibility` only for those on the same one.
 - Each instance has a `Layer` saying what happens when it is out of sight: the ship goes dim,
   creatures disappear, and the outside depends on the `Unseen` setting: a flat colour, or dimmed like
   the ship, with moving things (`Layer::Drifting`) hidden. The colours belong to the biome (`biomes.rs`
