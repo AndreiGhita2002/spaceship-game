@@ -280,3 +280,43 @@ fn nonsense_from_clients_does_not_move_climbers() {
     run(&mut world, 0.1, &climb(0.0, 1e9));
     assert!(at(&world).distance(before) < 0.3);
 }
+
+/// Something hits the ship at this speed, from starboard or port.
+fn crash(world: &mut World, side: f32, speed: f32, input: &PlayerInput) {
+    let ship = world.entities.ships.entities().next().unwrap();
+    let frame = &mut world.entities.frames[ship];
+    frame.vel = vec3(side * speed, 0.0, 0.0);
+    let column = world.entities.spawn();
+    let pos = vec2(side * 8.02, -2.0);
+    world.entities.insert(column, Column { pos, radius: 2.0 });
+    let events = run(world, 0.1, input);
+    assert!(events.iter().any(|event| matches!(event, Event::Impact { .. })));
+    world.entities.despawn(column);
+    // It doesn't matter for them whether the ship keeps moving.
+    world.entities.frames[ship].vel = Default::default();
+}
+
+#[test]
+fn impacts_throw_people_off_by_how_hard_and_from_where_they_are() {
+    let brace = PlayerInput { crouch: true, ..Default::default() };
+    let holds = |side: f32, speed: f32, input: &PlayerInput| {
+        // They are on the starboard side.
+        let (mut world, me) = on_hull();
+        let before = world.feet_z(me);
+        run(&mut world, 1.0, &climb(0.0, 1.0));
+        run(&mut world, 0.1, input);
+        crash(&mut world, side, speed, input);
+        assert!(world.is_climbing(me) || world.entities.bodies[me].is_lost());
+        assert!(world.feet_z(me) >= before - 0.1);
+        if !world.is_climbing(me) {
+            assert!(world.entities.bodies[me].vel.x > 0.0, "away from the ship");
+        }
+        world.is_climbing(me)
+    };
+    let still = PlayerInput::default();
+    assert!(holds(1.0, 2.2, &still), "soft bumps don't throw anyone off");
+    assert!(!holds(1.0, 4.5, &still));
+    assert!(holds(1.0, 4.5, &brace), "bracing is enough for whoever flies slowly");
+    assert!(!holds(1.0, 24.0, &brace), "but not for the worst crashes");
+    assert!(holds(-1.0, 24.0, &still), "only pressed against the hull");
+}

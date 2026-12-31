@@ -189,6 +189,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - People get out by crouching while they walk over an edge, and anything they walk against from outside. Falling, a new press on crouch
   close to the hull does it. Jumping lets go. Limbs only change how fast it goes, and NPCs don't climb.
 - `PlayerInput::climb` is along the wall and up, because the camera turns towards the wall (`Orbit`), down to `CLIMB_ANGLE`.
+- When a ship hits something, `World::shake_off` throws people off its hull, towards the side that was hit. How hard depends on the crash and how
+  close it was. Crouching braces against slow ones, and those on the other side are only pressed against the hull.
 - There is no roof to stand on yet: `World::climb_over` is where getting onto it belongs.
 - `hanging.rs` has the pose, from `BodyPlan::climbing`. Climbers have a lamp, as it is dark outside (`LAMP` in `game.rs`).
 

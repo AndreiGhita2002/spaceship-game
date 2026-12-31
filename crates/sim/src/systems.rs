@@ -429,6 +429,7 @@ fn crashes(world: &mut World, hits: Vec<(Entity, (Vec2, f32))>, events: &mut Vec
     for (ship, (pos, severity)) in hits {
         events.push(Event::Impact { ship, pos, severity });
         events.extend(world.crash(ship, pos, severity));
+        world.shake_off(ship, pos, severity);
     }
 }
 

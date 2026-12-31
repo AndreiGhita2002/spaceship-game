@@ -358,6 +358,51 @@ pub(crate) fn step(world: &mut World, person: Entity, input: &PlayerInput) {
     }
 }
 
+/// How fast the worst crash throws people, in metres per second.
+const WORST_THROW: f32 = 8.0;
+/// For how bad a crash is, as in `Event::Impact`. Slower ones than the worst already reach `WORST_THROW`.
+const THROW: f32 = 13.0;
+/// What is left of that at the far end of the ship.
+const FAR_THROW: f32 = 0.4;
+/// Those who hold on to a wall at right angles to the one that was hit are pulled along it, which is easier to resist.
+const SIDEWAYS: f32 = 0.5;
+/// People are thrown off by more than this, in metres per second, and braced ones by more than that.
+const GRIP: [f32; 2] = [1.5, 4.2];
+/// Seconds of being pulled that people slip down by if they manage to hold on.
+const SLIP: f32 = 0.04;
+
+impl World {
+    /// Throws people off the hull of a ship that hit something at `pos`. The ship stops and they don't, so they
+    /// fly towards the side that was hit. Those on the other side are only pressed against it.
+    pub(crate) fn shake_off(&mut self, ship: Entity, pos: Vec2, severity: f32) {
+        let layout = &self.entities.structures[ship].layout;
+        let near = shapes::nearest(&layout.outline, pos);
+        let (towards, size) = (near.normal, layout.hull.size().length());
+        let holding = (&self.entities.bodies, &self.entities.places).join();
+        let holding: Vec<(Entity, Climb, f32, bool)> = holding
+            .filter(|(_, (_, place))| place.on == ship)
+            .filter_map(|(person, (body, place))| {
+                let far = (place.pos.distance(pos) / size).min(1.0);
+                let push = (THROW * severity).min(WORST_THROW) * (1.0 - (1.0 - FAR_THROW) * far);
+                Some((person, body.climb?, push, body.crouching))
+            })
+            .collect();
+        for (person, climb, push, braced) in holding {
+            let outwards = climb.out.dot(towards);
+            let pull = push * outwards.max(SIDEWAYS * (1.0 - outwards.abs()));
+            if pull > GRIP[usize::from(braced)] {
+                // Never into the hull.
+                let off = towards * push + climb.out * (0.8 - outwards * push).max(0.0);
+                self.fall_off(person, off, 0.15 * push);
+            } else if !braced && climb.into.is_none() {
+                let lowest = bottom(&self.entities.structures[ship].layout);
+                let slipped = Climb { z: (climb.z - push * SLIP).max(lowest), ..climb };
+                self.entities.bodies[person].climb = Some(slipped);
+            }
+        }
+    }
+}
+
 /// How fast people push themselves away from the hull, in metres per second.
 const LETTING_GO: f32 = 2.2;
 
