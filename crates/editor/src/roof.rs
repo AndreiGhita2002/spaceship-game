@@ -361,7 +361,10 @@ impl Editor {
 
     fn place_item(&mut self, response: &Response, kind: RoofItemKind, free: bool) {
         let Some(at) = self.clicked_at(response) else { return };
-        let at = self.roof_target(at, free);
+        self.add_item(kind, self.roof_target(at, free));
+    }
+
+    pub fn add_item(&mut self, kind: RoofItemKind, at: Vec2) {
         let item = RoofItem { kind, at, turn: 0.0, size: usual_size(kind) };
         let item = plan::add_item(&mut self.document.plan, item, self.options.both_sides);
         self.selection = Some(Selection::Object(ObjectId::RoofItem(item)));
@@ -568,7 +571,7 @@ fn metres(ui: &mut Ui, value: &mut f32, range: RangeInclusive<f32>, name: &str) 
 }
 
 /// Flat ones stay flat.
-fn set_edge(edge: &mut RoofEdge, to_height: f32, to_width: f32) {
+pub fn set_edge(edge: &mut RoofEdge, to_height: f32, to_width: f32) {
     if let RoofEdge::Slope { height, width } | RoofEdge::Round { height, width } = edge {
         (*height, *width) = (to_height, to_width);
     }

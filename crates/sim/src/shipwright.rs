@@ -124,6 +124,11 @@ impl Floorplan {
         self.roof.shape(&points(&trace(&self.outline)))
     }
 
+    /// Can a ship that was made from it before have its roof as well?
+    pub fn fits_roof(&self, ship: &Layout) -> bool {
+        points(&trace(&self.outline)) == ship.outline && self.roof_problems().is_empty()
+    }
+
     fn check(&self) -> Result<(), String> {
         let hull = points(&trace(&self.outline));
         if hull.len() < 3 || self.decks.is_empty() {

@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind, NavMesh,
-    NavPoint, Parts, Piece, Printer, Radar, RoofShape, Ship, Shooting, StationKind, Turret, Walls,
+    NavPoint, Parts, Piece, Printer, Radar, Roof, RoofShape, Ship, Shooting, StationKind, Turret,
+    Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
 };
@@ -130,6 +131,15 @@ impl Structure {
         let (nav, shell) = (layout.nav_mesh(), layout.shell());
         let roof = layout.roof.as_ref().map(|roof| roof.shape(&layout.outline));
         Self(Arc::new(Plan { layout, nav, floors, roof, shell }))
+    }
+
+    /// The same with another roof, for the editor. Much faster than making all of it again.
+    pub fn with_roof(&self, roof: Option<Roof>) -> Self {
+        let Plan { layout, nav, floors, shell, .. } = &**self;
+        let shape = roof.as_ref().map(|roof| roof.shape(&layout.outline));
+        let layout = Layout { roof, ..layout.clone() };
+        let (nav, floors, shell) = (nav.clone(), floors.clone(), shell.clone());
+        Self(Arc::new(Plan { layout, nav, floors, roof: shape, shell }))
     }
 }
 

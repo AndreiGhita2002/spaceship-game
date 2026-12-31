@@ -18,6 +18,7 @@ use crate::{
     materials::{self, Side},
     preview,
     roof::RoofDrag,
+    roof_handles::RoofPull,
     view::{Brush, SELECTED, material_color},
 };
 
@@ -71,6 +72,7 @@ pub enum Drag {
         last: Vec2,
     },
     Roof(RoofDrag),
+    Pull(RoofPull),
     View,
 }
 
@@ -91,7 +93,7 @@ impl Editor {
             }
             self.drawing.clear();
         }
-        if self.mode != Mode::Plan {
+        if self.mode != Mode::Plan && !(self.mode == Mode::Game && self.ship_view.roof) {
             return;
         }
         if pressed(Key::Enter) {
@@ -139,8 +141,12 @@ impl Editor {
     pub fn canvas(&mut self, ui: &mut Ui) {
         let response = ui.allocate_rect(self.view.rect, Sense::click_and_drag());
         if self.mode == Mode::Game {
+            // Its roof is up to date, so it doesn't matter whether the rest is.
+            if self.ship_view.roof && self.roof_in_game(ui, &response) {
+                return;
+            }
             if let Some(ship) = self.evaluation.ship() {
-                self.ship_view.show(ui, &response, ship, self.deck);
+                self.ship_view.show(ui, &response, ship, self.deck, false);
             }
             let painter = ui.painter_at(self.view.rect);
             return self.show_state(&Brush { painter: &painter, view: &self.view });
@@ -334,7 +340,7 @@ impl Editor {
                     let by = self.snap(from + cursor - start, free, &own) - from;
                     document::move_room(&mut self.document.plan, *deck, *room, by);
                 }
-                Drag::View | Drag::Paint { .. } | Drag::Roof(_) => {
+                Drag::View | Drag::Paint { .. } | Drag::Roof(_) | Drag::Pull(_) => {
                     self.view.pan(response.drag_delta())
                 }
             }

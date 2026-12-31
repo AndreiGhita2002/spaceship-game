@@ -17,6 +17,7 @@ mod panels;
 mod preview;
 mod problems;
 mod roof;
+mod roof_handles;
 mod roof_plan;
 mod ship_view;
 mod view;

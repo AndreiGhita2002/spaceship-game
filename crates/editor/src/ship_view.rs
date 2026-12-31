@@ -20,10 +20,14 @@ use render::{
 };
 use sim::{DECK_HEIGHT, Entity, Frame, Layout, RoofShape, TICK_RATE, World};
 
+use crate::roof_handles::Lens;
+
 /// Smooth on egui, and without the conversion of sRGB, like the window of the game.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The angle of the game above the horizon.
 const ELEVATION: f32 = 50.0;
+/// What it looks at, when it is closed.
+const ABOVE_ROOF: f32 = DECK_HEIGHT + EYE_HEIGHT;
 /// Above everything that can be on a roof.
 const HIGHEST: f32 = 15.0;
 /// Radians for each point that the mouse moves.
@@ -143,19 +147,45 @@ impl ShipView {
         self.eye = None;
     }
 
-    /// `deck` is the highest one that isn't hidden.
-    pub fn show(&mut self, ui: &Ui, response: &Response, ship: &Layout, deck: usize) {
+    /// How the roof is seen.
+    pub fn lens(&mut self, ship: &Layout, rect: Rect) -> Lens {
+        let eye = self.eye.get_or_insert_with(|| Eye::on(ship, rect.aspect_ratio()));
+        let focus = eye.focus.extend(ABOVE_ROOF);
+        let camera =
+            Camera::new(focus, eye.half_height, eye.elevation, eye.yaw, rect.aspect_ratio());
+        let frame = self
+            .stage
+            .as_ref()
+            .map(|stage| stage.world.entities.frames[stage.ship].seen_from(&Frame::default()));
+        Lens { camera, rect, frame: frame.unwrap_or_default() }
+    }
+
+    /// `deck` is the highest one that isn't hidden. While something is `held`, the mouse doesn't move the view.
+    pub fn show(&mut self, ui: &Ui, response: &Response, ship: &Layout, deck: usize, held: bool) {
         let rect = response.rect;
-        let known = self.stage.as_ref().map(|stage| {
+        let mut known = self.stage.as_ref().map(|stage| {
             let layout = &stage.world.entities.structures[stage.ship].layout;
             layout == ship
         });
+        if known == Some(false)
+            && let Some(Stage { world, ship: on }) = &mut self.stage
+        {
+            // Quickly, for while someone pulls on it.
+            let old = &world.entities.structures[*on];
+            let new = old.with_roof(ship.roof.clone());
+            if new.layout == *ship {
+                world.entities.structures.insert(*on, new);
+                known = Some(true);
+            }
+        }
         if known != Some(true) {
             let world = World::with_ship(1, ship.clone());
             self.stage = Some(Stage { ship: world.spawn.on, world });
         }
         let eye = self.eye.get_or_insert_with(|| Eye::on(ship, rect.aspect_ratio()));
-        eye.control(ui, response);
+        if !held {
+            eye.control(ui, response);
+        }
 
         let (scale, time, most) =
             ui.input(|i| (i.pixels_per_point, i.time, i.max_texture_side as f32));
@@ -222,7 +252,7 @@ impl ShipView {
         let base = Frame::default();
         let place = world.entities.frames[ship].seen_from(&base);
 
-        let up = if self.roof { DECK_HEIGHT + EYE_HEIGHT } else { EYE_HEIGHT };
+        let up = if self.roof { ABOVE_ROOF } else { EYE_HEIGHT };
         let focus = eye.focus.extend(floor_z + up);
         let aspect = size[0] as f32 / size[1] as f32;
         let camera = Camera::new(focus, eye.half_height, eye.elevation, eye.yaw, aspect);

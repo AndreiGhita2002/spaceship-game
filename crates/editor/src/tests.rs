@@ -786,6 +786,13 @@ fn in_game_pictures() {
     stage.editor.select(Selection::Outline(OutlineId::RoofPart(part)));
     (0..40).for_each(|_| _ = stage.frame(Vec::new()));
     stage.picture(&folder.join("game-parts.png")).unwrap();
+    let started = std::time::Instant::now();
+    for i in 0..20 {
+        let part = &mut stage.editor.document.plan.roof.parts[part];
+        part.height = 0.8 + i as f32 * 0.05;
+        stage.frame(Vec::new());
+    }
+    println!("{:?} for each frame in which the roof changes", started.elapsed() / 20);
     stage.editor.mode = Mode::Plan;
     stage.picture(&folder.join("roof-plan.png")).unwrap();
     stage.editor.document.undo();
@@ -904,4 +911,77 @@ fn items_stand_on_both_sides_of_the_roof() {
     stage.press("Both sides");
     stage.key(Key::Delete, Modifiers::NONE);
     assert_eq!(stage.editor.document.plan.roof.items.len(), 1);
+}
+
+/// Drags something in the picture of the game, from a place on the ship to another one.
+fn drag_on_ship(stage: &mut Stage, from: glam::Vec3, to: glam::Vec3) {
+    let rect = stage.editor.view.rect;
+    let ship = stage.editor.evaluation.ship().unwrap().clone();
+    let lens = stage.editor.ship_view.lens(&ship, rect);
+    let (from, to) = (lens.to_screen(from), lens.to_screen(to));
+    stage.button(from, PointerButton::Primary, true);
+    (1..=5).for_each(|i| {
+        stage.frame(vec![Event::PointerMoved(from.lerp(to, i as f32 / 5.0))]);
+    });
+    stage.button(to, PointerButton::Primary, false);
+    stage.frame(Vec::new());
+}
+
+#[test]
+fn the_roof_can_be_pulled_in_the_picture_of_the_game() {
+    use glam::Vec3;
+    let mut stage = Stage::small();
+    let side = [vec2(-5.0, -2.0), vec2(-2.0, -2.0), vec2(-2.0, 2.0), vec2(-5.0, 2.0)];
+    crate::roof_plan::raise(&mut stage.editor.document.plan, &side, true).unwrap();
+    stage.editor.show_roof_plan();
+    stage.editor.mode = Mode::Game;
+    (0..60).for_each(|_| _ = stage.frame(Vec::new()));
+    let top = |stage: &Stage| {
+        let shape = stage.editor.document.plan.roof_shape();
+        let middle = vec2(-3.5, 0.0);
+        middle.extend(shape.at(middle).unwrap().0)
+    };
+    // Dragging what isn't selected moves the view instead.
+    let before = stage.editor.document.plan.clone();
+    let at = top(&stage);
+    drag_on_ship(&mut stage, at, at + Vec3::X);
+    assert_eq!(stage.editor.document.plan, before);
+
+    let ship = stage.editor.evaluation.ship().unwrap().clone();
+    let lens = stage.editor.ship_view.lens(&ship, stage.editor.view.rect);
+    let pos = lens.to_screen(at + Vec3::Y);
+    stage.button(pos, PointerButton::Primary, true);
+    stage.button(pos, PointerButton::Primary, false);
+    assert_eq!(stage.editor.selection, Some(Selection::Outline(PART)));
+    drag_on_ship(&mut stage, at, at + Vec3::Z * 0.52);
+    let heights = |stage: &Stage| {
+        let parts = &stage.editor.document.plan.roof.parts;
+        [0, 1].map(|part| (parts[part].height * 10.0).round() / 10.0)
+    };
+    assert_eq!(heights(&stage), [1.3, 1.3]);
+    // Not next to the arrow.
+    let at = top(&stage) + Vec3::Y;
+    drag_on_ship(&mut stage, at, at + Vec3::Y * 1.4);
+    assert!(stage.has_corner(PART, vec2(-5.0, -0.5)), "{:?}", stage.editor.document.plan.roof);
+    assert!(stage.has_corner(OutlineId::RoofPart(0), vec2(5.0, -0.5)));
+    // Each was one step.
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(heights(&stage), [1.3, 1.3]);
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, before);
+
+    // The roof itself, by the arrow for the height at the stern.
+    stage.key(Key::Escape, Modifiers::NONE);
+    stage.editor.selection = None;
+    stage.frame(Vec::new());
+    let handles = stage.editor.roof_handles();
+    let of = |pull| handles.iter().find(|(kind, ..)| *kind == pull).copied().unwrap();
+    let (_, at, dir) = of(crate::roof_handles::Pull::EdgeHeight(None));
+    drag_on_ship(&mut stage, at, at + dir * 0.7);
+    assert_eq!(stage.editor.document.plan.roof.edge.size(), vec2(1.5, 1.8));
+    let handles = stage.editor.roof_handles();
+    let of = |pull| handles.iter().find(|(kind, ..)| *kind == pull).copied().unwrap();
+    let (_, at, dir) = of(crate::roof_handles::Pull::EdgeWidth(None));
+    drag_on_ship(&mut stage, at, at - dir * 0.8);
+    assert_eq!(stage.editor.document.plan.roof.edge.size(), vec2(1.5, 1.0));
 }
