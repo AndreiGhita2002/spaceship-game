@@ -9,7 +9,7 @@ use sim::{
     RadarMode, Rect, StationKind, WALL_THICKNESS, World,
 };
 
-use crate::game::clock;
+use crate::picture::clock;
 use crate::scene::{CAMERA_YAW, Instance, Layer, Scene, condition_color, instance};
 
 const GREEN: Vec3 = vec3(0.3, 1.0, 0.5);

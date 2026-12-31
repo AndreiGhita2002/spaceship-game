@@ -16,6 +16,7 @@ mod materials;
 mod panels;
 mod preview;
 mod problems;
+mod ship_view;
 mod view;
 
 #[cfg(not(target_arch = "wasm32"))]

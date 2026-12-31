@@ -7,13 +7,16 @@ use eframe::{
     egui_wgpu, wgpu,
 };
 
-use crate::app::Editor;
+use crate::{app::Editor, ship_view::Gpu};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub struct Stage {
     pub editor: Editor,
     ctx: Context,
     size: [u32; 2],
     time: f64,
+    gpu: Option<Gpu>,
     /// What still has to be given to the GPU.
     textures: egui::TexturesDelta,
 }
@@ -27,8 +30,14 @@ impl Drop for Stage {
 
 impl Stage {
     pub fn new(editor: Editor, size: [u32; 2]) -> Self {
-        let mut stage =
-            Self { editor, ctx: Context::default(), size, time: 0.0, textures: Default::default() };
+        let mut stage = Self {
+            editor,
+            ctx: Context::default(),
+            size,
+            time: 0.0,
+            gpu: None,
+            textures: Default::default(),
+        };
         // egui needs a few frames to lay everything out.
         for _ in 0..3 {
             stage.frame(Vec::new());
@@ -69,8 +78,19 @@ impl Stage {
         output
     }
 
+    /// It has to be there before the frame that shows something with it.
+    pub fn connect(&mut self) -> Result<(), String> {
+        if self.gpu.is_none() {
+            let gpu = pollster::block_on(find_gpu())?;
+            self.editor.ship_view.connect(gpu.clone());
+            self.gpu = Some(gpu);
+        }
+        Ok(())
+    }
+
     /// Saves a picture of the window.
     pub fn picture(&mut self, path: &Path) -> Result<(), String> {
+        self.connect()?;
         let output = self.frame(Vec::new());
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let pixels = pollster::block_on(self.render(&primitives, output.pixels_per_point))?;
@@ -89,11 +109,8 @@ impl Stage {
         primitives: &[egui::ClippedPrimitive],
         pixels_per_point: f32,
     ) -> Result<Vec<u8>, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance.request_adapter(&Default::default()).await;
-        let adapter = adapter.map_err(|e| e.to_string())?;
-        let device = adapter.request_device(&Default::default()).await;
-        let (device, queue) = device.map_err(|e| e.to_string())?;
+        let Gpu { device, queue, egui } = self.gpu.clone().ok_or("there is no GPU")?;
+        let mut renderer = egui.write();
         let [width, height] = self.size;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("picture"),
@@ -101,13 +118,12 @@ impl Stage {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let mut renderer = egui_wgpu::Renderer::new(&device, texture.format(), Default::default());
-        for (id, images) in &self.textures.set {
-            images.iter().for_each(|image| renderer.update_texture(&device, &queue, *id, image));
+        for (id, images) in self.textures.set.drain() {
+            images.iter().for_each(|image| renderer.update_texture(&device, &queue, id, image));
         }
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: self.size, pixels_per_point };
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -151,4 +167,14 @@ impl Stage {
         let opaque = |p: &[u8]| [p[0], p[1], p[2], 255];
         Ok(rows.flat_map(|row| row[..width as usize * 4].chunks(4).flat_map(opaque)).collect())
     }
+}
+
+async fn find_gpu() -> Result<Gpu, String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = instance.request_adapter(&Default::default()).await;
+    let adapter = adapter.map_err(|e| e.to_string())?;
+    let device = adapter.request_device(&Default::default()).await;
+    let (device, queue) = device.map_err(|e| e.to_string())?;
+    let egui = egui_wgpu::Renderer::new(&device, FORMAT, Default::default());
+    Ok(Gpu { device, queue, egui: std::sync::Arc::new(egui::mutex::RwLock::new(egui)) })
 }

@@ -47,7 +47,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `crates/engine`: what any game would need: the ECS (`ecs.rs`) and networking (`net`). Knows nothing
   about spaceships.
 - `crates/sim`: the whole game state and its rules. No rendering, IO, clocks or windowing.
-- `crates/client`: window, input, wgpu renderer, HUD. Reads the sim, never mutates it except
+- `crates/render`: the wgpu renderer with its shaders, and what turns a `World` into a `Scene`. The game and the floorplan editor share it,
+  so it knows nothing about windows, input, sound or the HUD. Whoever uses it fills a `Picture`.
+- `crates/client`: window, input, HUD, sound. Reads the sim, never mutates it except
   through `World::step`.
 - `crates/server`: a small program that only runs the server.
 
@@ -170,9 +172,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Floorplan::walls` makes only the walls, which is quick, and `start_building` builds a ship in small parts, for the editor.
 - In debug mode, the settings have a button that adds a ship from a file (`ship_file.rs`), as `ship:FILE` does in scripts. It goes through
   `PlayerInput::new_ship`, and `World::place_for` finds a free place close to the player.
-- The game and the editor share `sim`, and must not depend on each other. Check with `cargo tree`.
+- The game and the editor share `sim` and `render`, and must not depend on each other. Check with `cargo tree`.
 - Files (`floorplan_file.rs`, feature `files`) have a version. **After changing what is saved, raise `VERSION` and add an upgrade.**
-- Decorations (`decor.rs` in the client) are pipes, vents and so on. The sim doesn't know them: every client makes the same ones from
+- Decorations (`decor.rs` in `render`) are pipes, vents and so on. The sim doesn't know them: every client makes the same ones from
   `Layout::seed`, and shows as many as the `Detail` setting says (`--detail high`). Less detail is always a part of more. They must stay thin and never
   look like cover, so that nobody gets an advantage by switching them off. Those on damaged walls disappear.
   They have a buffer of their own, which is only sent when something changes, and are not drawn through screens.
@@ -269,7 +271,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
 - Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
-- The game and the editor only share `sim`. In browsers the editor draws with WebGL2 (`glow`), without wgpu.
+- "In game" (`ship_view.rs`) shows the ship with the renderer of the game, in a world where nothing happens. It sees everything, like the debug
+  setting. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
+- The game and the editor only share `sim` and `render`. `PICTURES=folder cargo test -p editor -- --ignored pictures` saves pictures of both.
 - `files.rs` is the interface for files: `desktop.rs` has folders, and `browser.rs` picking, downloads, and a copy of unsaved work in `localStorage`.
 - `materials.rs` paints segments of walls, which come from `Floorplan::walls`. After every
   change to walls or openings, `refit` gives the new segments what was there before, in the same step to undo (`Editor::fit_materials`).
@@ -296,8 +300,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   unattended. It casts level rays at three heights against the real surfaces, so the environment
   map shows shapes. Fixed things are remembered forever (`echoes`); moving things (`contacts`) are
   replaced each time the beam passes and fade in between. The map shows nothing else.
-- Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
-  client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
+- Ship information belongs on in-world floor displays (`Display` in the sim, contents in
+  `displays.rs` of `render`), not in the HUD. They are hidden when out of sight and crew can stand on them.
 - Small displays can hang on walls (`Panel`, drawn by `Hanging` in `displays.rs`), and break with their segment. A right click opens a
   copy in the HUD right above it (`show_panel`), and an arrow shows which can be opened (`draw_arrow`). It stays open only while the player sees the real one, so that the HUD doesn't replace it. For now that is
   only the air level. Contents are made as if the display was lying on the floor, so any `DisplayKind` could hang there.
@@ -325,14 +329,14 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   settings in debug mode. The debug setting itself sees everything, so it looks past the screens.
 
 ### Vision
-- `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
+- `render/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
   `scene.wgsl` tests each pixel against it.
 - From a deck above, the outside is seen where the camera's line of sight crosses the player's deck, so that it lines up with the
   windows (`outside_visibility`). People and effects down there must use the same (`thing_visibility`), and not `seen` directly.
 - Each instance has a `Layer` saying what happens when it is out of sight: the ship goes dim,
   creatures disappear, and the outside depends on the `Unseen` setting: a flat colour, or dimmed like
   the ship, with moving things (`Layer::Drifting`) hidden. The colours belong to the biome (`biomes.rs`
-  in the client).
+  in `render`).
 - On ships players see in every direction, so that they can follow what the rest of the crew is doing, but not
   through walls. The outside is dimmed where they can't see. The older versions are still settings
   (`--vision around`, `--vision cone`, `--unseen flat`). Elsewhere they only see in a cone, which narrows while stepping off (`--vision outside`, the default).
@@ -387,7 +391,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   meant to be dark apart from those lamps; the background light is a setting.
 
 - `World::biome` picks the scenery (`--biome`, or the settings). The ship and debris are the same in
-  all of them, but obstacles (`Biome::columns`, `Biome::wall`) belong to the biome. How they look is in `biomes.rs` of the client.
+  all of them, but obstacles (`Biome::columns`, `Biome::wall`) belong to the biome. How they look is in `biomes.rs` of `render`.
   New `Scenery` needs a number in `common.wgsl`.
   - Concrete: the ground detail, ceiling and shadows are all worked out in the shaders: `sunshine` in
     `common.wgsl` follows a point towards the sun and asks if the ceiling or the ship is in the way. The ceiling itself is never drawn.
@@ -401,8 +405,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   get from one to the next. `World::change_biome` shows them, always as if they were the first of a run, and puts all ships at the entrance.
 - A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
   before anything in the sector is made. Whatever makes a sector must find room for all of them first.
-- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title, description and flavour text, size, edges, debris, whether people can breathe, how many exits and where they can lead, and
-  `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of the client.
+- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title and description, size, edges, debris, whether people can breathe, how many exits and where they can lead, and
+  `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of `render`.
   The tests check that nobody gets stuck.
 - `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. `fill_solid` doesn't: whoever made the map has to. Add new kinds of
   things there, with the same check, and not in the files of biomes.

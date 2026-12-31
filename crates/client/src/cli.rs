@@ -18,11 +18,12 @@ use winit::keyboard::KeyCode;
 use crate::{
     app,
     decor::Detail,
-    game::{Game, Picture, SEED},
-    gpu::request_device,
-    hud::{self, Settings, Unseen},
+    game::{Game, SEED},
+    gpu::{Overlay, request_device},
+    hud::{self, Settings},
     input::Input,
     look::{Choice, Look, Style},
+    picture::{Picture, Unseen},
     renderer::Renderer,
     sounds::{self, Mixer, Sound},
     vision::Vision,
@@ -521,7 +522,7 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
                 }
                 let picture = game.frame(input, screen, settings, DT);
                 if let Some(film) = &mut film {
-                    film.add(&game, settings, &picture)?;
+                    film.add(&mut game, settings, &picture)?;
                 }
                 if !game.is_alone() {
                     next += Duration::from_secs_f32(DT);
@@ -613,6 +614,7 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
 /// Draws without a window.
 struct Studio {
     renderer: Renderer,
+    overlay: Overlay,
     texture: wgpu::Texture,
     ctx: egui::Context,
 }
@@ -631,8 +633,9 @@ impl Studio {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        let overlay = Overlay::new(&device, texture.format());
         let renderer = Renderer::new(device, queue, texture.format(), size);
-        Self { renderer, texture, ctx: egui::Context::default() }
+        Self { renderer, overlay, texture, ctx: egui::Context::default() }
     }
 
     /// `time` is in seconds, for the HUD.
@@ -645,7 +648,8 @@ impl Studio {
         };
         let (mut ui, _) = hud::run(&self.ctx, raw_input, game, settings);
         let view = self.texture.create_view(&Default::default());
-        self.renderer.render(Some(&view), picture, &mut ui);
+        self.renderer.render(&view, picture);
+        self.overlay.render(&self.renderer, Some(&view), &mut ui);
     }
 }
 
@@ -683,13 +687,13 @@ impl Film {
 
     fn add(
         &mut self,
-        game: &Game,
+        game: &mut Game,
         settings: &mut Settings,
         picture: &Picture,
     ) -> Result<(), String> {
         self.studio.draw(game, settings, picture, f64::from(self.frames) * f64::from(DT));
         self.frames += 1;
-        picture.noises.iter().for_each(|noise| self.mixer.play(*noise));
+        game.take_noises().into_iter().for_each(|noise| self.mixer.play(noise));
         for _ in 0..sounds::RATE / TICK_RATE {
             self.heard.extend(self.mixer.next(sounds::RATE as f32));
         }

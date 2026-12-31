@@ -16,6 +16,7 @@ use crate::{
     app::Editor,
     document::{Document, new_plan},
     files::{Answer, Copy, Files},
+    ship_view::Gpu,
 };
 
 /// In the storage of the browser, which is shared with the game: they are on the same site.
@@ -35,8 +36,13 @@ async fn run() -> Result<(), JsValue> {
     let canvas = document.get_element_by_id("editor").ok_or("there is no canvas")?;
     let canvas: web_sys::HtmlCanvasElement = canvas.dyn_into()?;
     let files = Page::new()?;
-    let editor = Editor::new(Document::new(new_plan()), Box::new(files));
-    let app: eframe::AppCreator = Box::new(|_| Ok(Box::new(editor)));
+    let mut editor = Editor::new(Document::new(new_plan()), Box::new(files));
+    let app: eframe::AppCreator = Box::new(|page| {
+        if let Some(state) = &page.wgpu_render_state {
+            editor.ship_view.connect(Gpu::of(state));
+        }
+        Ok(Box::new(editor))
+    });
     eframe::WebRunner::new().start(canvas, eframe::WebOptions::default(), app).await?;
     // The notice says that it is loading.
     if let Some(notice) = document.get_element_by_id("notice") {

@@ -15,7 +15,7 @@ use glam::{Vec2, vec2};
 use sim::{Floorplan, MachineKind, Material, OpeningKind, RoomKind, StairsKind};
 
 use crate::{
-    app::Editor,
+    app::{Editor, Mode},
     canvas::Tool,
     document::{self, Document, ObjectId, OutlineId, Selection, tests::small_ship},
     evaluation::State,
@@ -710,12 +710,12 @@ fn pictures() {
     take(&mut stage, "binding.png");
     stage.editor.select(Selection::Object(ObjectId::Mount { deck: 0, index: 2 }));
     take(&mut stage, "camera.png");
-    stage.editor.preview = true;
+    stage.editor.mode = Mode::Preview;
     (0..40).for_each(|_| _ = stage.frame(Vec::new()));
     take(&mut stage, "preview.png");
     stage.editor.show_deck(1);
     take(&mut stage, "preview-below.png");
-    stage.editor.preview = false;
+    stage.editor.mode = Mode::Plan;
     stage.editor.show_deck(0);
     stage.editor.tool = Tool::Paint;
     stage.editor.material = Some(Material::Moss);
@@ -733,7 +733,7 @@ fn pictures() {
     take(&mut stage, "ladder.png");
     stage.editor.show_deck(1);
     take(&mut stage, "ladder-below.png");
-    stage.editor.preview = true;
+    stage.editor.mode = Mode::Preview;
     stage.editor.show_deck(0);
     stage.editor.fit();
     stage.frame(Vec::new());
@@ -747,11 +747,53 @@ fn pictures() {
     take(&mut stage, "preview-outdated.png");
 }
 
+/// Like `pictures`: `PICTURES=folder cargo test -p editor -- --ignored in_game`.
+#[test]
+#[ignore = "only makes pictures"]
+fn in_game_pictures() {
+    let folder = std::path::PathBuf::from(std::env::var("PICTURES").expect("a folder"));
+    let mut stage = Stage::new(editor(Floorplan::demo()), [1400, 900]);
+    stage.connect().unwrap();
+    stage.editor.mode = Mode::Game;
+    (0..40).for_each(|_| _ = stage.frame(Vec::new()));
+    stage.picture(&folder.join("game.png")).unwrap();
+    stage.editor.show_deck(1);
+    stage.picture(&folder.join("game-below.png")).unwrap();
+    stage.editor.ship_view.roof = true;
+    stage.picture(&folder.join("game-roof.png")).unwrap();
+    stage.editor.ship_view.roof = false;
+    stage.editor.show_deck(0);
+    // Another document must not lose the GPU.
+    stage.press("Example");
+    assert!(stage.editor.ship_view.is_connected());
+    stage.editor.mode = Mode::Game;
+    (0..40).for_each(|_| _ = stage.frame(Vec::new()));
+    // Turned, moved and closer.
+    let middle = stage.editor.view.rect.center();
+    stage.button(middle, PointerButton::Secondary, true);
+    stage.button(middle + eframe::egui::vec2(200.0, -60.0), PointerButton::Secondary, false);
+    let unit = eframe::egui::MouseWheelUnit::Line;
+    let delta = eframe::egui::vec2(0.0, 6.0);
+    let source = eframe::egui::MouseWheelSource::Wheel;
+    let (modifiers, phase) = (Modifiers::NONE, eframe::egui::TouchPhase::Move);
+    stage.frame(vec![Event::MouseWheel { unit, delta, modifiers, phase, source }]);
+    stage.picture(&folder.join("game-turned.png")).unwrap();
+}
+
+#[test]
+fn another_document_keeps_the_settings_of_the_view() {
+    let mut stage = Stage::small();
+    stage.editor.ship_view.roof = true;
+    stage.press("Example");
+    assert_eq!(stage.editor.document.plan, Floorplan::demo());
+    assert!(stage.editor.ship_view.roof);
+}
+
 #[test]
 fn the_preview_shows_what_the_game_builds() {
     let mut stage = Stage::new(editor(Floorplan::demo()), [1400, 900]);
     let wait = |stage: &mut Stage| (0..60).for_each(|_| _ = stage.frame(Vec::new()));
-    stage.editor.preview = true;
+    stage.editor.mode = Mode::Preview;
     wait(&mut stage);
     assert_eq!(stage.editor.problems(), []);
     let plan = stage.editor.document.plan.clone();

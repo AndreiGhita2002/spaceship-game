@@ -10,11 +10,10 @@ use wgpu::util::DeviceExt;
 use crate::{
     biomes,
     feeds::{FeedView, MAX_FEEDS, MAX_PANES},
-    game::Picture,
-    hud::Unseen,
     look::{Dither, Grid, Pattern},
     mesh::{self, Vertex},
     noise,
+    picture::{Picture, Unseen},
     scene::{Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
     vision,
 };
@@ -450,13 +449,6 @@ impl Pipeline<'_> {
     }
 }
 
-/// One frame of egui output, ready to draw.
-pub struct UiFrame {
-    pub primitives: Vec<egui::ClippedPrimitive>,
-    pub textures: egui::TexturesDelta,
-    pub pixels_per_point: f32,
-}
-
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -505,11 +497,10 @@ pub struct Renderer {
     wedges: DynamicBuffer,
     material_walls: DynamicBuffer,
     material_wedges: DynamicBuffer,
-    egui: egui_wgpu::Renderer,
 }
 
 impl Renderer {
-    /// `format` should not be an sRGB one, because egui blends in gamma space.
+    /// `format` should not be an sRGB one, as egui, which the picture is shown with, blends in gamma space.
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -747,7 +738,6 @@ impl Renderer {
             wedges: DynamicBuffer::new(&device),
             material_walls: DynamicBuffer::new(&device),
             material_wedges: DynamicBuffer::new(&device),
-            egui: egui_wgpu::Renderer::new(&device, format, Default::default()),
             device,
             queue,
             format,
@@ -790,23 +780,7 @@ impl Renderer {
         self.size = size;
     }
 
-    /// `view` is `None` when there is nothing to draw on this frame.
-    pub fn render(&mut self, view: Option<&wgpu::TextureView>, frame: &Picture, ui: &mut UiFrame) {
-        // Texture changes only arrive once, so apply them even if this frame can't be drawn.
-        for (id, images) in ui.textures.set.drain() {
-            for image in &images {
-                self.egui.update_texture(&self.device, &self.queue, id, image);
-            }
-        }
-        if let Some(view) = view {
-            self.draw(view, frame, ui);
-        }
-        for id in ui.textures.free.drain() {
-            self.egui.free_texture(&id);
-        }
-    }
-
-    fn draw(&mut self, view: &wgpu::TextureView, frame: &Picture, ui: &UiFrame) {
+    pub fn render(&mut self, view: &wgpu::TextureView, frame: &Picture) {
         let grid = frame.look.grid(self.size, frame.render_scale);
         if grid != self.targets.grid {
             self.targets =
@@ -907,33 +881,7 @@ impl Renderer {
             pass.set_pipeline(&self.post_pipeline);
             pass.draw(0..3, 0..1);
         }
-        self.render_ui(&mut encoder, view, ui);
         self.queue.submit([encoder.finish()]);
-    }
-
-    fn render_ui(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        ui: &UiFrame,
-    ) {
-        let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: self.size,
-            pixels_per_point: ui.pixels_per_point,
-        };
-        // Only paint callbacks produce extra command buffers, and we have none.
-        self.egui.update_buffers(&self.device, &self.queue, encoder, &ui.primitives, &screen);
-        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("egui"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            ..Default::default()
-        });
-        self.egui.render(&mut pass.forget_lifetime(), &ui.primitives, &screen);
     }
 
     fn upload(&mut self, frame: &Picture) {

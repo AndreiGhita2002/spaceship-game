@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, f32::consts::PI, f32::consts::TAU, sync::Arc};
 use engine::net::{Client, OTHER_VERSION, Server, Status, memory_pair};
 use glam::{Vec2, Vec3, vec2};
 use sim::{
-    Biome, DT, Entity, Event, Frame, Item, Join, Layout, Noise, NoiseKind, Place, PlayerInput,
-    Rect, Rng, Sight, StationKind, Target, World,
+    DT, Entity, Event, Frame, Item, Join, Layout, Noise, NoiseKind, Place, PlayerInput, Rect, Rng,
+    Sight, StationKind, Target, World,
 };
 
 use crate::{
@@ -16,15 +16,12 @@ use crate::{
     effects::{self, Effects},
     heard::{Heard, Voice},
     held::Held,
-    hud::{Settings, Unseen},
+    hud::Settings,
     input::Input,
-    passages::{self, PassageLook},
-    scene::{
-        CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, Layer, Light, MAX_FRAMES, MAX_LIGHTS,
-        Scene, Viewer, light_color, room_light,
-    },
+    picture::{Picture, clock, room_lights},
+    scene::{CAMERA_YAW, Camera, EYE_HEIGHT, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
     sounds::{Playing, Sound},
-    vision::{self, DeckLight, LightMaps},
+    vision::{self, LightMaps},
 };
 
 pub const SEED: u64 = 2002;
@@ -42,40 +39,6 @@ const DARK: f32 = 25.0;
 const DANGER_TIME: f32 = 1.5;
 /// Seconds for the roof of a ship to appear after leaving it, or to disappear.
 const ROOF_TIME: f32 = 0.35;
-
-/// Everything the renderer needs for one frame.
-pub struct Picture {
-    pub camera: Camera,
-    pub eye: Vec3,
-    pub facing: Vec2,
-    pub visibility: Vec<f32>,
-    pub scene: Scene,
-    /// See `vision::LightMaps`.
-    pub light_maps: Arc<[f32]>,
-    pub see_all: bool,
-    pub biome: Biome,
-    pub unseen: Unseen,
-    /// Cosine of half of what the player sees. See `Vision::cos_half`.
-    pub cos_half_view: f32,
-    pub look: crate::look::Look,
-    /// 0 where it is safe, 1 where it is not.
-    pub danger: f32,
-    /// 0..1
-    /// 0..1, see `Look::grid`.
-    pub render_scale: f32,
-    pub background_light: f32,
-    /// What the player stands on, but at height 0. Everything is drawn relative to it.
-    pub base: Frame,
-    /// Relative to `base`. The first one is `base` itself. See `Scene::within`.
-    pub frames: Vec<Frame>,
-    /// Outline of the closest ship, and where it is relative to `base`.
-    pub hull: Rect,
-    pub hull_place: Frame,
-    /// Seconds since the world began.
-    pub time: f32,
-    /// What starts to sound in this frame.
-    pub noises: Vec<Playing>,
-}
 
 /// How dangerous it is where someone is, 0 or 1. For now only ships are safe.
 fn danger(world: &World, who: Entity) -> f32 {
@@ -578,6 +541,11 @@ impl Game {
         }
     }
 
+    /// What started to sound since the last time.
+    pub fn take_noises(&mut self) -> Vec<Playing> {
+        std::mem::take(&mut self.noises)
+    }
+
     /// For the HUD.
     pub fn crosshair(&self) -> Option<Crosshair> {
         self.crosshair
@@ -766,7 +734,6 @@ impl Game {
             facing: Vec2::from_angle(aim),
             visibility: vision::visibility_map(&around, eye.truncate()),
             light_maps,
-            noises: std::mem::take(&mut self.noises),
             see_all: settings.debug,
             biome: view.biome,
             unseen: settings.unseen,
@@ -869,29 +836,7 @@ impl Game {
     fn room_lights(&mut self, stage: &Stage) -> (Vec<Light>, Arc<[f32]>) {
         let Stage { view, place, eye, structures, .. } = *stage;
         let entities = &view.entities;
-        let mut lights = Vec::new();
-        for (on, frame) in structures {
-            let power = match entities.ships.has(*on) {
-                true => room_light(view, *on),
-                false => 1.0,
-            };
-            for (deck, floor) in entities.structures[*on].layout.decks.iter().enumerate() {
-                for (index, light) in floor.lights.iter().enumerate() {
-                    let height = Layout::deck_z(deck) + CEILING_LIGHT_HEIGHT;
-                    let pos = frame.to_world(light.extend(height));
-                    let kind = floor.room_at(*light).map(|room| room.finish.light);
-                    let color = light_color(kind.unwrap_or_default()) * power;
-                    let light = Light { pos, range: 8.5, color, turn: frame.heading };
-                    lights.push((DeckLight { on: *on, deck, index }, light));
-                }
-            }
-        }
-        if lights.len() > MAX_LIGHTS {
-            lights.sort_by(|(_, a), (_, b)| a.pos.distance(eye).total_cmp(&b.pos.distance(eye)));
-            lights.truncate(MAX_LIGHTS);
-        }
-        let (names, mut lights): (Vec<_>, Vec<_>) = lights.into_iter().unzip();
-        let mut light_maps = self.light_maps.get(view, names);
+        let (mut lights, mut light_maps) = room_lights(view, structures, eye, &mut self.light_maps);
         // Shots light up the room, and throw shadows.
         let mut flashes = self.effects.flashes().filter_map(|(on, deck, at, strength)| {
             let there = Place { on, deck, pos: at.truncate() };
@@ -1161,13 +1106,6 @@ impl Stage<'_> {
     }
 }
 
-/// Seconds for decoration, `now` ticks after a tick. It starts again every four hours, as `f32` is
-/// not precise enough to count for as long as a server can run.
-pub fn clock(tick: u64, now: f32) -> f32 {
-    const PERIOD: u64 = 4 * 3600 * sim::TICK_RATE as u64;
-    ((tick % PERIOD) as f32 + now) * DT
-}
-
 /// Whose hands a gun is in. Turrets are in nobody's.
 fn holder(shooter: Entity, gun: Item) -> Option<Entity> {
     (gun != Item::Turret).then_some(shooter)
@@ -1373,7 +1311,8 @@ mod tests {
         input.key(KeyCode::KeyW, true);
         let mut steps = Vec::new();
         for _ in 0..90 {
-            steps.extend(game.frame(&mut input, screen, &mut settings, DT).noises);
+            game.frame(&mut input, screen, &mut settings, DT);
+            steps.extend(game.take_noises());
         }
         steps.retain(|playing| playing.sound == Sound::Step);
         assert!(steps.len() > 2 && steps.iter().all(|step| step.volume < 0.04), "{steps:?}");
@@ -1404,7 +1343,8 @@ mod tests {
         input.mouse_left(false);
         let mut heard = Vec::new();
         for _ in 0..60 {
-            heard.extend(game.frame(&mut input, screen, &mut settings, DT).noises);
+            game.frame(&mut input, screen, &mut settings, DT);
+            heard.extend(game.take_noises());
         }
         let heard: Vec<Sound> = heard.iter().map(|noise| noise.sound).collect();
         assert_eq!(heard, [Sound::Pistol, Sound::Metal]);

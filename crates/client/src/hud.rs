@@ -14,22 +14,13 @@ use crate::{
     decor::Detail,
     displays::{self, PanelId},
     game::{Crosshair, Game},
+    gpu::UiFrame,
     held::Model,
     look::{Choice, Look, Style},
-    renderer::UiFrame,
+    picture::Unseen,
     ship_file::ShipLoader,
     vision::Vision,
 };
-
-/// How to draw the parts of the outside that the player can't see. The colours depend on the biome.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Unseen {
-    /// One colour, close to the average of the biome.
-    Flat,
-    /// Dim and nearly grey, like the parts of the ship out of sight. Moving things are hidden.
-    #[default]
-    Dimmed,
-}
 
 /// Client-side preferences. These are not part of the game state.
 pub struct Settings {

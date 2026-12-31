@@ -13,6 +13,7 @@ use crate::{
     document::{self, Document},
     files::{Answer, Files},
     headless,
+    ship_view::Gpu,
 };
 
 const HELP: &str = "Edits the floorplans of ships.
@@ -55,7 +56,7 @@ fn run() -> Result<(), String> {
         Some(path) => open(path)?,
         None => Document::new(document::new_plan()),
     };
-    let editor = Editor::new(document, Box::new(Folders::default()));
+    let mut editor = Editor::new(document, Box::new(Folders::default()));
     if let Some(path) = screenshot {
         return headless::Stage::new(editor, [1400, 900]).picture(&path);
     }
@@ -69,8 +70,13 @@ fn run() -> Result<(), String> {
         })),
         ..Default::default()
     };
-    eframe::run_native("Floorplan editor", options, Box::new(|_| Ok(Box::new(editor))))
-        .map_err(|e| e.to_string())
+    let app: eframe::AppCreator = Box::new(|window| {
+        if let Some(state) = &window.wgpu_render_state {
+            editor.ship_view.connect(Gpu::of(state));
+        }
+        Ok(Box::new(editor))
+    });
+    eframe::run_native("Floorplan editor", options, app).map_err(|e| e.to_string())
 }
 
 pub fn open(path: &Path) -> Result<Document, String> {

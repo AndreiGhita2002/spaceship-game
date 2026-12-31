@@ -184,8 +184,9 @@ impl App {
         self.last_frame = now;
 
         let frame = self.game.frame(&mut self.input, gpu.size(), &mut self.settings, dt);
+        let noises = self.game.take_noises();
         if let Some(speaker) = &mut self.speaker {
-            for noise in &frame.noises {
+            for noise in &noises {
                 let volume = noise.volume * self.settings.volume / 100.0;
                 speaker.play(Playing { volume, ..*noise });
             }

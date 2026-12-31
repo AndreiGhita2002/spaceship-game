@@ -11,7 +11,7 @@ use sim::{
 };
 
 use crate::{
-    app::Editor,
+    app::{Editor, Mode},
     document::{self, CornerId, ObjectId, OutlineId, Selection},
     evaluation::State,
     geometry::{self, Edge, same},
@@ -85,7 +85,7 @@ impl Editor {
             }
             self.drawing.clear();
         }
-        if self.preview {
+        if self.mode != Mode::Plan {
             return;
         }
         if pressed(Key::Enter) {
@@ -122,6 +122,13 @@ impl Editor {
 
     pub fn canvas(&mut self, ui: &mut Ui) {
         let response = ui.allocate_rect(self.view.rect, Sense::click_and_drag());
+        if self.mode == Mode::Game {
+            if let Some(ship) = self.evaluation.ship() {
+                self.ship_view.show(ui, &response, ship, self.deck);
+            }
+            let painter = ui.painter_at(self.view.rect);
+            return self.show_state(&Brush { painter: &painter, view: &self.view });
+        }
         self.move_view(ui, &response);
         let painter = ui.painter_at(self.view.rect);
         painter.rect_filled(self.view.rect, 0.0, Color32::from_gray(24));
@@ -130,8 +137,11 @@ impl Editor {
         brush.grid(self.options.grid);
         brush.ruler();
 
-        if self.preview {
-            return self.show_ship(&brush);
+        if self.mode == Mode::Preview {
+            if let Some(ship) = self.evaluation.ship() {
+                preview::draw(&brush, ship, self.deck);
+            }
+            return self.show_state(&brush);
         }
         if self.document.plan.decks.is_empty() {
             return;
@@ -194,12 +204,8 @@ impl Editor {
         }
     }
 
-    /// The last one that worked, with what is wrong with it.
-    fn show_ship(&self, brush: &Brush) {
-        let ship = self.evaluation.ship();
-        if let Some(ship) = ship {
-            preview::draw(brush, ship, self.deck);
-        }
+    /// Over the last ship that worked: what is wrong with it.
+    fn show_state(&self, brush: &Brush) {
         let orange = Color32::from_rgb(255, 170, 110);
         let state = self.evaluation.state(self.options.automatic);
         let (text, color, old) = match (state, self.evaluation.problem()) {
@@ -214,7 +220,7 @@ impl Editor {
                 ("Evaluating...".into(), Color32::WHITE, self.evaluation.is_slow())
             }
         };
-        if old && ship.is_some() {
+        if old && self.evaluation.ship().is_some() {
             brush.painter.rect_filled(self.view.rect, 0.0, Color32::from_black_alpha(150));
         }
         let top = self.view.to_plan(self.view.rect.center_top() + eframe::egui::vec2(0.0, 24.0));

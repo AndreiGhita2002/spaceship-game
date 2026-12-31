@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 engine = { path = "../engine" }
+render = { path = "../render" }
 sim = { path = "../sim", features = ["files"] }
 # Asks for files, also in browsers.
 rfd = "0.18"

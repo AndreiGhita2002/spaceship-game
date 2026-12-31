@@ -16,6 +16,7 @@ use crate::{
     files::{self, Answer, Copy, Files, NoFiles, SaveError},
     materials::{self, Walls},
     problems::{Problem, problems},
+    ship_view::ShipView,
     view::View,
 };
 
@@ -36,8 +37,8 @@ pub struct Editor {
     pub drawing: Vec<glam::Vec2>,
     pub view: View,
     pub options: Options,
-    /// The canvas shows what the game would build, and not the floorplan.
-    pub preview: bool,
+    pub mode: Mode,
+    pub ship_view: ShipView,
     pub evaluation: Evaluation,
     /// What the paint tool paints with. `None` takes the paint away.
     pub material: Option<Material>,
@@ -53,6 +54,17 @@ pub struct Editor {
     /// The user has decided to close the window.
     closing: bool,
     title: String,
+}
+
+/// What the canvas shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    /// The floorplan, which can be edited.
+    Plan,
+    /// What the game would build from it.
+    Preview,
+    /// The same, as it looks in the game.
+    Game,
 }
 
 pub struct Options {
@@ -141,7 +153,8 @@ impl Editor {
                 show_below: true,
                 automatic: true,
             },
-            preview: false,
+            mode: Mode::Plan,
+            ship_view: ShipView::default(),
             evaluation: Evaluation::default(),
             material: Some(Material::WornMetal),
             walls: Walls::default(),
@@ -259,6 +272,7 @@ impl Editor {
     /// Shows the whole ship from the next frame on.
     pub fn fit(&mut self) {
         self.fitted = false;
+        self.ship_view.fit();
     }
 
     /// Walls that changed are cut into other segments, and these get what was there before. This is a
@@ -295,7 +309,7 @@ impl Editor {
             Some(Selection::Object(id)) => document::camera_of(plan, id).is_some(),
             _ => false,
         };
-        self.binding &= screen && self.tool == Tool::Select && !self.preview;
+        self.binding &= screen && self.tool == Tool::Select && self.mode == Mode::Plan;
     }
 
     pub fn show_deck(&mut self, deck: usize) {
@@ -392,16 +406,20 @@ impl Editor {
             if ui.button("Fit").on_hover_text("Shows the whole ship").clicked() {
                 self.fit();
             }
-            let mut on = self.preview;
-            if ui
-                .toggle_value(&mut on, "Preview")
-                .on_hover_text("What the game makes of it")
-                .changed()
-            {
-                self.drawing.clear();
-                self.preview = on;
+            for (mode, name, hint) in [
+                (Mode::Preview, "Preview", "What the game makes of it"),
+                (Mode::Game, "In game", "What it looks like. The right mouse button turns it."),
+            ] {
+                let on = self.mode == mode;
+                if ui.selectable_label(on, name).on_hover_text(hint).clicked() {
+                    self.drawing.clear();
+                    self.mode = if on { Mode::Plan } else { mode };
+                }
             }
-            if self.preview {
+            if self.mode == Mode::Game {
+                ui.checkbox(&mut self.ship_view.roof, "Roof");
+            }
+            if self.mode != Mode::Plan {
                 let seed = &mut self.evaluation.seed;
                 ui.label("Seed");
                 ui.add(eframe::egui::DragValue::new(seed).speed(0.1));
@@ -455,6 +473,9 @@ impl Editor {
     fn replace_document(&mut self, document: Document) {
         let mut new = Self::empty(document, std::mem::replace(&mut self.files, Box::new(NoFiles)));
         std::mem::swap(&mut new.options, &mut self.options);
+        // It is connected to the GPU.
+        std::mem::swap(&mut new.ship_view, &mut self.ship_view);
+        new.ship_view.fit();
         new.kept = self.kept.take();
         *self = new;
     }

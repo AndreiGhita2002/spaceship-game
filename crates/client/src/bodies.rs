@@ -7,8 +7,8 @@ use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{Anatomy, BodyPlan, Entity, Limb, Parts, Pose, Role, World};
 
 use crate::{
-    game::clock,
     held::{Held, Holding},
+    picture::clock,
     scene::{Instance, Layer, tumbling},
 };
 

@@ -401,6 +401,7 @@ dependencies = [
  "log",
  "png",
  "pollster 0.4.0",
+ "render",
  "rfd",
  "serde_json",
  "sim",
@@ -710,6 +711,7 @@ dependencies = [
  "js-sys",
  "png",
  "pollster 0.4.0",
+ "render",
  "rfd",
  "sim",
  "wasm-bindgen-futures",
@@ -730,7 +732,6 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_glow",
- "glow",
  "glutin",
  "glutin-winit",
  "image",
@@ -2535,6 +2536,16 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "sim",
+ "wgpu",
+]
 
 [[package]]
 name = "renderdoc-sys"
