@@ -249,7 +249,13 @@ pub(crate) fn walk(
     let (surge, grip) = if input.noclip { (1.0, 1.0) } else { world.footing(person) };
     let wanted = input.movement.clamp_length_max(1.0) * world.speed(person) * quicker * surge;
     let change = world.entities.anatomies[person].accel * quicker * grip * DT;
-    let step = (vel + (wanted - vel).clamp_length_max(change)) * DT;
+    let mut step = (vel + (wanted - vel).clamp_length_max(change)) * DT;
+    let on = &world.entities.structures[from.on].layout;
+    if let Some(stairs) = on.stairs_at(from.deck, from.pos)
+        && !world.entities.bodies[person].in_air()
+    {
+        step = step.clamp_length_max(stairs.fastest() * DT);
+    }
     if input.noclip {
         let mut to = Place { pos: from.pos + step, ..from };
         // Stairs and stepping onto other things still work.

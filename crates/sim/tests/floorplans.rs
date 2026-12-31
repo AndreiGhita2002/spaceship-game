@@ -1,5 +1,8 @@
 use glam::{Vec2, vec2};
-use sim::{BlockKind, Floorplan, MachineKind, NavPoint, OpeningKind, RoomKind, StationKind, World};
+use sim::{
+    BlockKind, Floorplan, MachineKind, NavPoint, OpeningKind, RoomKind, Simulation, StationKind,
+    World,
+};
 
 /// In several threads, as building takes a while.
 fn for_seeds<T: Send>(count: u64, check: impl Fn(u64) -> T + Sync) -> Vec<T> {
@@ -115,7 +118,7 @@ fn floorplans_survive_being_saved() {
         assert!(text.contains(from));
         Floorplan::from_file(&text.replacen(from, to, 1)).unwrap_err()
     };
-    assert!(error("\"version\": 1", "\"version\": 999").contains("newer version"));
+    assert!(error("\"version\": 2", "\"version\": 999").contains("newer version"));
     assert!(error("\"version\"", "\"other\"").contains("which version"));
     // Rather than ignoring something that it doesn't know.
     assert!(error("\"hull\"", "\"hulll\"").contains("hulll"));
@@ -200,4 +203,93 @@ fn walls_and_openings_on_curves_are_not_lost() {
     let curve: Vec<_> = curve.collect();
     assert!(curve.len() > 3 && curve.iter().all(|s| s.wall == sim::WallKind::Partition));
     assert_eq!(curve.iter().filter(|s| s.kind == BlockKind::Window).count(), 1);
+}
+
+#[test]
+fn files_of_older_versions_can_still_be_read() {
+    let mut plan = Floorplan::from_file(include_str!("files/floorplan-1.json")).unwrap();
+    assert_eq!(plan.decks[0].rooms[0].floor, None);
+    // Nothing else has changed since then.
+    let now = Floorplan::demo();
+    for (deck, now) in plan.decks.iter_mut().zip(&now.decks) {
+        deck.materials.clone_from(&now.materials);
+        for (room, now) in deck.rooms.iter_mut().zip(&now.rooms) {
+            room.floor = now.floor;
+        }
+    }
+    assert_eq!(plan.stairs, now.stairs[..1]);
+    plan.stairs.clone_from(&now.stairs);
+    assert_eq!(plan, now);
+}
+
+#[test]
+fn each_side_of_a_segment_can_have_a_material() {
+    use sim::Material::*;
+    let mut plan = Floorplan::demo();
+    let plain = plan.build(1).unwrap();
+    // One straight and one curved.
+    let deck = &plain.decks[1];
+    let is_wall = |s: &&sim::Segment| s.kind == BlockKind::Wall;
+    let straight = deck.segments.iter().filter(is_wall).position(|s| s.bend == 0.0).unwrap();
+    let curved = deck.segments.iter().filter(is_wall).position(|s| s.bend != 0.0).unwrap();
+    for i in [straight, curved] {
+        let segment = deck.segments.iter().filter(is_wall).nth(i).unwrap();
+        let (at, left) = (segment.middle(), segment.shape().along.perp());
+        for (facing, material) in [(left, Brass), (left, Moss), (-left, Bone)] {
+            plan.decks[1].materials.push(sim::WallMaterial { at, facing, material });
+        }
+    }
+    plan.decks[1].rooms[0].floor = Some(Rug);
+    let ship = plan.build(1).unwrap();
+    assert_eq!(ship.decks[1].rooms[0].floor, Some(Rug));
+    let mut painted = 0;
+    for (new, old) in ship.decks[1].segments.iter().zip(&deck.segments) {
+        painted += usize::from(new.materials == [Some(Moss), Some(Bone)]);
+        // It is only visual.
+        assert_eq!(sim::Segment { materials: old.materials, ..*new }, *old);
+    }
+    assert_eq!(painted, 2);
+    plan.decks[1].materials[0].at = vec2(40.0, 0.0);
+    assert!(plan.build(1).err().unwrap().contains("no wall"));
+}
+
+#[test]
+fn ladders_are_climbed_slowly_from_their_ends() {
+    let layout = Floorplan::demo().build(1).unwrap();
+    let ladder = *layout.stairs.iter().find(|s| s.kind == sim::StairsKind::Ladder).unwrap();
+    let mut world = World::with_ship(1, layout);
+    let player = sim::PlayerId(0);
+    world.join(player);
+    let me = world.player(player).unwrap();
+    let middle = ladder.rect.center();
+    world.entities.places[me].pos = middle - ladder.down * 0.8;
+    let floor = |w: &World| w.floor_z(w.entities.places[me]);
+    let mut climb = |way: Vec2, goal: f32| {
+        let input = sim::PlayerInput { movement: way, ..Default::default() };
+        let mut last = floor(&world);
+        for tick in 0..400 {
+            world.step(&std::collections::BTreeMap::from([(player, input)]));
+            let z = floor(&world);
+            assert!((z - last).abs() < 0.35, "jumped from {last} to {z}");
+            last = z;
+            if (z - goal).abs() < 1e-4 {
+                return tick as f32 * sim::DT;
+            }
+        }
+        panic!("stuck at {last} on the way to {goal}");
+    };
+    for (way, goal) in [(ladder.down, -sim::DECK_HEIGHT), (-ladder.down, 0.0)] {
+        let time = climb(way, goal);
+        assert!((1.0..3.0).contains(&time), "it took {time} s to {goal}");
+    }
+    // Nobody gets in from the side below.
+    let side = ladder.down.perp();
+    world.entities.places[me].pos = middle + side * 1.2;
+    world.entities.places[me].deck = 1;
+    let input = sim::PlayerInput { movement: -side, ..Default::default() };
+    for _ in 0..60 {
+        world.step(&std::collections::BTreeMap::from([(player, input)]));
+    }
+    assert!(!ladder.rect.contains(world.entities.places[me].pos));
+    assert_eq!(floor(&world), -sim::DECK_HEIGHT);
 }

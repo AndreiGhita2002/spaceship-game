@@ -118,7 +118,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   wall is one, which opens when it is destroyed (`World::gates`).
   Sight, shots and what the radar sees use `Block`s, which are rectangles turned any way (`Slat`). Get them with `World::blocks`:
   those of the `Layout` don't know about damage.
-- `Stairs` are a slope covering the same area on two decks. Height comes from the navmesh, never from
+- `Stairs` are a slope covering the same area on two decks. Ladders are `Stairs` too (`StairsKind`): very steep, and climbed slowly (`Stairs::fastest`). Height comes from the navmesh, never from
   stored state, and the deck changes at the halfway point. There are no railings:
   from below nobody gets in at the side, and from above people fall in.
 - `NavMesh::ledges` are where a floor ends with nothing in the way: holes, and all around the outside. Whoever moves over one falls
@@ -164,6 +164,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   A new kind of room needs an entry there, in `RoomKind::finish` and in `recipe` in `decor.rs`.
 - `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
 - Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
+- Any side of any segment of wall, and the floor of any room, can have a `Material` (`DeckPlan::materials`, `RoomPlan::floor`). That is only how it
+  looks: how strong a wall is comes from its `WallKind`. Without one it is worn metal.
 - Camera screens are an `OpeningKind::Screen`, bound to a camera among the mounts by its number. Several can show the same one.
 - Files (`floorplan_file.rs`, feature `files`, not in browsers) have a version. **After changing what is saved, raise `VERSION` and add an upgrade.**
 - Decorations (`decor.rs` in the client) are pipes, vents and so on. The sim doesn't know them: every client makes the same ones from
@@ -353,14 +355,15 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Look at both when changing effects.
 - `Game::danger` goes from 0 to 1 when the player leaves a ship, over `DANGER_TIME`. Effects are weaker where it is safe
   (`Look::aboard`), and there is no fringe or contrast at all. Only ships are safe for now; other safe places belong in `danger` in `game.rs`.
-- `Material` (`scene.rs`, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a
+- `Material` (`floorplan.rs` in the sim, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a
   function that takes a `Spot` or parts of it and returns a `Surface`: colour, normal, reflection and glow. Add new ones to `SAMPLES`
   too: debug mode shows a sphere of each to port of the ship, all in the same light in every biome
   (`sample_light`). They are only visual. Look at them with `--debug --look -19,-1 --run 'zoom:-10'`. Reflections of a room only
   exist in that light, so metals look duller on the ship.
-- `fs_scene` only has the worn metal, as the game uses nothing else yet. The spheres have `fs_sample`, with all of the materials. In Chrome each
+- `fs_scene` only has the worn metal. Walls and floors of other materials are apart (`Scene::material_walls`) and use `fs_material`, which has
+  all of them, like `fs_sample` for the spheres. In Chrome each
   material in a shader makes every pixel slower, even where it isn't used: with all of them in `fs_scene`, a frame took 29 ms instead of 5. So
-  materials that the game starts to use should get pipelines of their own, or be few. Firefox was fine, so measure it in Chrome.
+  ships only pay for it where they use other materials. Firefox was fine, so measure it in Chrome.
 - TODO: the game will use a lot of materials, so find a better solution for Chrome. Iulia wants to solve this later.
 - `walls.wgsl` has the materials from Iulia's board of inspiration, shown in the four rows closest to the ship.
   Many are laid out on `Spot::at` (metres sideways and up). `spot_on_ball` provides that for the spheres; their

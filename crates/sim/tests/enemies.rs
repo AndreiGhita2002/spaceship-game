@@ -33,6 +33,7 @@ impl Arena {
                 hull: false,
                 wall: sim::WallKind::Standard,
                 wear: 0.5,
+                materials: [None; 2],
             };
             deck.segments.push(segment);
         }

@@ -5,7 +5,7 @@
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{MachineKind, Rect, Slat, Stairs};
+use crate::{MachineKind, Rect, Slat, Stairs, StairsKind};
 
 /// What a room is for. That decides what is put into it, and how it is decorated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -66,6 +66,75 @@ pub enum FloorKind {
 
 impl FloorKind {
     pub const ALL: [Self; 4] = [Self::Plates, Self::Grating, Self::Tiles, Self::Carpet];
+}
+
+/// What a surface looks like. Only visual. The client draws them, by these numbers: `materials.wgsl`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Material {
+    /// Just a colour.
+    Plain = 0,
+    /// Painted plates, in the colour of what they are on and as worn as that is.
+    WornMetal = 1,
+    /// Some of the paint is left.
+    Rust = 2,
+    Steel = 3,
+    Verdigris = 4,
+    Brass = 5,
+    Bone = 6,
+    Flesh = 7,
+    Chitin = 8,
+    StainedGlass = 9,
+    Wax = 10,
+    Ember = 11,
+    Concrete = 12,
+    GlassBlocks = 13,
+    Planks = 14,
+    Graffiti = 15,
+    Moss = 16,
+    Rug = 17,
+    Mosaic = 18,
+    TreadPlate = 19,
+    ScrapedPaint = 20,
+    PeelingPlaster = 21,
+    Mould = 22,
+    CrackedPaint = 23,
+    StationTiles = 24,
+    RustSheet = 25,
+    MetalStrips = 26,
+    PinkPlaster = 27,
+}
+
+impl Material {
+    pub const ALL: [Self; 28] = [
+        Self::Plain,
+        Self::WornMetal,
+        Self::Rust,
+        Self::Steel,
+        Self::Verdigris,
+        Self::Brass,
+        Self::Bone,
+        Self::Flesh,
+        Self::Chitin,
+        Self::StainedGlass,
+        Self::Wax,
+        Self::Ember,
+        Self::Concrete,
+        Self::GlassBlocks,
+        Self::Planks,
+        Self::Graffiti,
+        Self::Moss,
+        Self::Rug,
+        Self::Mosaic,
+        Self::TreadPlate,
+        Self::ScrapedPaint,
+        Self::PeelingPlaster,
+        Self::Mould,
+        Self::CrackedPaint,
+        Self::StationTiles,
+        Self::RustSheet,
+        Self::MetalStrips,
+        Self::PinkPlaster,
+    ];
 }
 
 /// The colour of the ceiling lights.
@@ -168,6 +237,8 @@ pub struct DeckPlan {
     pub openings: Vec<Opening>,
     /// Walls that are something else than the rooms next to them say.
     pub walls: Vec<WallChoice>,
+    /// Segments of wall that look different. It doesn't change how strong they are.
+    pub materials: Vec<WallMaterial>,
     /// On the outside of the hull.
     pub mounts: Vec<Mount>,
     /// Placed by hand. What rooms get because of their kind is put around them.
@@ -183,6 +254,8 @@ pub struct RoomPlan {
     pub can_be: Vec<Choice>,
     /// `None` is what is usual for the kind of room that it becomes.
     pub finish: Option<Finish>,
+    /// `None` looks like its `FloorKind` usually does.
+    pub floor: Option<Material>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -191,6 +264,18 @@ pub struct WallChoice {
     /// It belongs to the closest wall, between the two closest places where that meets others.
     pub at: Vec2,
     pub kind: WallKind,
+}
+
+/// For one side of a single segment of wall, as each side belongs to another room. Later ones replace
+/// earlier ones.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallMaterial {
+    /// It belongs to the closest segment. Where those are can be seen in the `Layout`.
+    pub at: Vec2,
+    /// Any direction that is on the side that gets it.
+    pub facing: Vec2,
+    pub material: Material,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -263,6 +348,7 @@ impl Floorplan {
                 .map(|(kind, weight)| Choice { kind: *kind, weight: *weight })
                 .collect(),
             finish: None,
+            floor: None,
         };
         let open = |kind, x, y, width| Opening { kind, at: vec2(x, y), width };
         let mount = |kind, x, y| Mount { kind, at: vec2(x, y) };
@@ -279,7 +365,7 @@ impl Floorplan {
             [port, starboard]
         };
         let [port, starboard] = sterns(1.8);
-        let upper = DeckPlan {
+        let mut upper = DeckPlan {
             rooms: vec![
                 room(
                     &[(Bridge, 1.0)],
@@ -339,6 +425,7 @@ impl Floorplan {
                 open(Window, 7.0, -3.0, 3.0),
             ],
             walls: vec![],
+            materials: vec![],
             mounts: vec![
                 mount(Turret(0), -7.0, -3.5),
                 mount(Turret(1), 7.0, 3.4),
@@ -346,6 +433,12 @@ impl Floorplan {
             ],
             props: vec![],
         };
+        // Examples: the floors of the bridge and the hall, and the bow end of the hall.
+        upper.rooms[0].floor = Some(Material::Planks);
+        upper.rooms[1].floor = Some(Material::TreadPlate);
+        for (x, material) in [(1.7, Material::RustSheet), (6.0, Material::StationTiles)] {
+            upper.materials.push(WallMaterial { at: vec2(x, 0.5), facing: Vec2::NEG_Y, material });
+        }
         let [port, starboard] = sterns(0.7);
         let lower = DeckPlan {
             rooms: vec![
@@ -385,6 +478,7 @@ impl Floorplan {
                 open(Window, -7.0, -2.5, 3.0),
             ],
             walls: vec![],
+            materials: vec![],
             mounts: vec![mount(Engine, -3.0, -12.0), mount(Engine, 3.0, -12.0)],
             props: vec![],
         };
@@ -403,7 +497,11 @@ impl Floorplan {
             ],
             hull: WallKind::Reinforced,
             decks: vec![upper, lower],
-            stairs: vec![Stairs { upper_deck: 0, rect, down: Vec2::NEG_Y }],
+            stairs: vec![
+                Stairs { kind: StairsKind::Stairs, upper_deck: 0, rect, down: Vec2::NEG_Y },
+                // A shortcut from the bridge into the hold.
+                Stairs::ladder(0, vec2(-4.9, 5.6), Vec2::Y),
+            ],
             needs: vec![Bridge, Engineering, LifeSupport, Medbay, Quarters, Gunnery, Gunnery],
         }
     }

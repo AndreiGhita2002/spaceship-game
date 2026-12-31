@@ -52,8 +52,8 @@ pub use debris::{Debris, DebrisPart};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
 pub use floorplan::{
-    Choice, Corner, DeckPlan, Finish, FloorKind, Floorplan, LightKind, Mount, Opening, OpeningKind,
-    Prop, PropKind, RoomKind, RoomPlan, WallChoice, WallKind,
+    Choice, Corner, DeckPlan, Finish, FloorKind, Floorplan, LightKind, Material, Mount, Opening,
+    OpeningKind, Prop, PropKind, RoomKind, RoomPlan, WallChoice, WallKind, WallMaterial,
 };
 pub use frame::Frame;
 pub use geom::{Rect, Slat};
@@ -61,8 +61,8 @@ pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
 pub use input::{Event, GunNoise, PlayerInput};
 pub use layout::{
     Block, BlockKind, COVER_HEIGHT, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout,
-    MachineKind, MachineSpot, Panel, Room, Screen, Segment, Stairs, StationKind, StationSpot,
-    WALL_THICKNESS,
+    MachineKind, MachineSpot, Panel, Room, Screen, Segment, Stairs, StairsKind, StationKind,
+    StationSpot, WALL_THICKNESS,
 };
 pub use megastructure::{Biome, Column, Obstacle};
 pub use minds::{Mind, Mood, Senses};

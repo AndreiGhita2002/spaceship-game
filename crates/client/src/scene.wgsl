@@ -27,6 +27,19 @@ struct VsOut {
     @location(9) on_wall: vec4<f32>,
 }
 
+// Walls can have two materials: the left one is added to 64 times the right one, which starts at 1.
+// The narrow sides are always metal.
+fn side_material(both: f32, normal: vec3<f32>) -> f32 {
+    if both < 64.0 {
+        return both;
+    }
+    if abs(normal.y) < 0.5 {
+        return f32(WORN_METAL);
+    }
+    let right = floor(both / 64.0);
+    return select(right - 1.0, both - right * 64.0, normal.y > 0.0);
+}
+
 @vertex
 fn vs_scene(
     @location(0) pos: vec3<f32>,
@@ -59,7 +72,7 @@ fn vs_scene(
     out.clip = globals.view_proj * vec4<f32>(out.world, 1.0);
     out.color = vec4<f32>(decode(color), size_opacity.w);
     out.layer = i32(pos_layer.w);
-    out.material = material.xy;
+    out.material = vec2<f32>(side_material(material.x, normal), material.y);
     out.attached = local;
     out.turn = frame.turn;
     // Flat surfaces that line up share their plates, even if they are different boxes.
@@ -583,8 +596,44 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
     return Pixel(vec4<f32>(encode(outside_color(color, visible)), 1.0), about(visible, vec3<f32>(0.0), FAR));
 }
 
+// The only material that most of the game uses, see `fs_sample`.
 @fragment
 fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
+    let edge = cut_out(in);
+    let outer = normalize(select(-in.normal, in.normal, front));
+    var normal = outer;
+    var surface = Surface(in.color.rgb, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    if front && in.material.x > 0.0 {
+        // Into the space of the material and back.
+        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+        let far = distance(in.world, globals.camera.xyz);
+        surface = worn_metal(in.attached, in.surface, rotate(back, outer), in.color.rgb, in.material.y, far);
+        normal = rotate(in.turn, surface.normal);
+    }
+    return shade(in, front, edge, outer, normal, surface);
+}
+
+// Walls and floors that can be made of anything. TODO: too slow in Chrome once there are many.
+@fragment
+fn fs_material(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
+    let edge = cut_out(in);
+    let outer = normalize(select(-in.normal, in.normal, front));
+    var normal = outer;
+    var surface = Surface(in.color.rgb, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    if front {
+        let camera = globals.camera.xyz;
+        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+        let far = distance(in.world, camera);
+        let view = rotate(back, normalize(camera - in.world));
+        let spot = spot_at(in.attached, in.surface, rotate(back, outer), far);
+        surface = material_surface(i32(in.material.x), spot, view, in.color.rgb, in.material.y, far);
+        normal = rotate(in.turn, surface.normal);
+    }
+    return shade(in, front, edge, outer, normal, surface);
+}
+
+// Leaves out what isn't there, and returns how far it is to the edge of what is.
+fn cut_out(in: VsOut) -> f32 {
     var edge = 1.0;
     if in.layer != HEARD {
         edge = tear(in.torn, in.on_wall);
@@ -599,29 +648,24 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
         discard;
     }
+    return edge;
+}
+
+// `outer` is the way that the surface itself faces, and `normal` has the bumps of its material.
+fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>, made_of: Surface) -> Pixel {
     let camera = globals.camera.xyz;
-    // Lights the port and stern sides differently, as those are the ones the camera sees.
-    // Walls are hollow, which shows where they are torn.
-    let outer = normalize(select(-in.normal, in.normal, front));
-    var normal = outer;
     var paint = in.color.rgb;
-    var surface = Surface(paint, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    var surface = made_of;
     if !front {
+        // Walls are hollow, which shows where they are torn.
         paint = vec3<f32>(0.022, 0.019, 0.017);
         surface.color = paint;
-    } else if in.material.x > 0.0 {
-        // Into the space of the material and back.
-        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
-        let own_normal = rotate(back, normal);
-        let far = distance(in.world, camera);
-        // The only material that the game uses so far, see `fs_sample`.
-        surface = worn_metal(in.attached, in.surface, own_normal, paint, in.material.y, far);
-        normal = rotate(in.turn, surface.normal);
     }
     // Bare metal right at the edge, and soot around it.
     let soot = smoothstep(0.0, 0.16, edge - 0.02);
     surface.color = mix(paint * 0.18, surface.color, soot);
     surface.color = mix(vec3<f32>(0.42, 0.38, 0.33), surface.color, select(1.0, smoothstep(0.012, 0.03, edge), front));
+    // Lights the port and stern sides differently, as those are the ones the camera sees.
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = surface.color;
     let outdoors = in.layer == OUTSIDE || in.layer == HULL || in.layer == DRIFTING || in.layer == PLATFORM;

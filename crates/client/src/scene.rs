@@ -11,9 +11,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use sim::{
     Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Finish, FloorKind, Frame, Hatch, Join,
-    Layout, LightKind, Machine, MachineKind, Mood, NavMesh, NavPoint, Rect, Rng, Segment, Ship,
-    Slat, Stairs, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, WallKind, World,
-    megastructure,
+    Layout, LightKind, Machine, MachineKind, Material, Mood, NavMesh, NavPoint, Rect, Rng, Segment,
+    Ship, Slat, Stairs, StairsKind, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS,
+    WallKind, World, megastructure,
 };
 
 use crate::displays::{self, PanelId};
@@ -56,43 +56,6 @@ pub enum Layer {
     Overlay = 14,
     /// Ships that the player isn't on, for those who are outside too: see `Scene::add_hull`.
     Hull = 15,
-}
-
-/// What a surface is made of. The shader draws them: values match `materials.wgsl`.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Material {
-    /// Just a colour.
-    Plain = 0,
-    /// Painted plates. Uses the colour of the instance and how worn it is.
-    WornMetal = 1,
-    /// Some of the paint, in the colour of the instance, is left.
-    Rust = 2,
-    Steel = 3,
-    Verdigris = 4,
-    Brass = 5,
-    Bone = 6,
-    Flesh = 7,
-    Chitin = 8,
-    StainedGlass = 9,
-    Wax = 10,
-    Ember = 11,
-    // In `walls.wgsl`.
-    Concrete = 12,
-    GlassBlocks = 13,
-    Planks = 14,
-    Graffiti = 15,
-    Moss = 16,
-    Rug = 17,
-    Mosaic = 18,
-    TreadPlate = 19,
-    ScrapedPaint = 20,
-    PeelingPlaster = 21,
-    Mould = 22,
-    CrackedPaint = 23,
-    StationTiles = 24,
-    RustSheet = 25,
-    MetalStrips = 26,
-    PinkPlaster = 27,
 }
 
 /// The ones on show in debug mode, in rows of `PER_ROW`.
@@ -180,10 +143,13 @@ pub struct Scene {
     pub spheres: Vec<Instance>,
     /// Can be bent and have holes.
     pub walls: Vec<Instance>,
+    /// Those made of more than worn metal, which are slower to draw. See `fs_material`.
+    pub material_walls: Vec<Instance>,
     /// What the player sees through screens.
     pub feeds: Vec<Feed>,
     /// Halves of boxes, for floors of any shape.
     pub wedges: Vec<Instance>,
+    pub material_wedges: Vec<Instance>,
     /// On the megastructure.
     pub lamps: Vec<Light>,
     /// On the ship's ceilings, in the same order as `vision::light_maps`.
@@ -197,6 +163,8 @@ pub const CEILING_LIGHT_HEIGHT: f32 = 2.15;
 const FLOOR_DEPTH: f32 = 0.25;
 const WALL_COLOR: Vec3 = vec3(0.42, 0.45, 0.5);
 const WALL_WEAR: f32 = 0.65;
+/// More than there are materials, to fit two into one number. Must match `scene.wgsl`.
+const SIDES: f32 = 64.0;
 /// Of ceiling lights and lamp posts.
 /// Between lamps on long obstacles, in metres.
 const LAMP_SPACING: f32 = 60.0;
@@ -350,7 +318,7 @@ impl Scene {
         }
     }
 
-    fn instances(&mut self) -> [&mut Vec<Instance>; 7] {
+    fn instances(&mut self) -> [&mut Vec<Instance>; 9] {
         [
             &mut self.solid_cubes,
             &mut self.cubes,
@@ -358,7 +326,9 @@ impl Scene {
             &mut self.screens,
             &mut self.spheres,
             &mut self.walls,
+            &mut self.material_walls,
             &mut self.wedges,
+            &mut self.material_wedges,
         ]
     }
 
@@ -390,7 +360,7 @@ impl Scene {
             let z = Layout::deck_z(index);
             // Only seen through open hatches and holes, so not what rooms there are.
             for (shape, _) in &entities.structures[ship].floors[index] {
-                self.add_floor(shape, z, Finish::default(), layer);
+                self.add_floor(shape, z, Finish::default(), None, layer);
             }
             self.add_walls(world, ship, index, layer, Some(top), &[]);
             for (entity, (machine, place)) in (&entities.machines, &entities.places).join() {
@@ -412,7 +382,7 @@ impl Scene {
             }
         }
         // Placeholder.
-        self.add_floor(&layout.outline, DECK_HEIGHT, Finish::default(), layer);
+        self.add_floor(&layout.outline, DECK_HEIGHT, Finish::default(), None, layer);
         let edge = layout.decks.first().into_iter().flat_map(|deck| &deck.segments);
         for segment in edge.filter(|segment| segment.hull) {
             self.walls.push(wall(segment, top, FLOOR_DEPTH, WALL_COLOR, WALL_WEAR, layer));
@@ -484,8 +454,9 @@ impl Scene {
         let layer = if index == viewer.deck { Layer::Ship } else { Layer::OtherDeck };
 
         for (shape, room) in &world.entities.structures[ship].floors[index] {
-            let finish = room.map(|room| deck.rooms[room].finish).unwrap_or_default();
-            self.add_floor(shape, z, finish, layer);
+            let room = room.map(|room| &deck.rooms[room]);
+            let finish = room.map(|room| room.finish).unwrap_or_default();
+            self.add_floor(shape, z, finish, room.and_then(|room| room.floor), layer);
         }
         // Seen from above, a deck is closed off by the ceiling its walls reach up to.
         let closed = (index > viewer.deck).then_some(DECK_HEIGHT - FLOOR_DEPTH);
@@ -590,7 +561,14 @@ impl Scene {
     }
 
     /// A convex piece of the floor.
-    fn add_floor(&mut self, shape: &[Vec2], z: f32, finish: Finish, layer: Layer) {
+    fn add_floor(
+        &mut self,
+        shape: &[Vec2],
+        z: f32,
+        finish: Finish,
+        material: Option<Material>,
+        layer: Layer,
+    ) {
         /// They overlap a bit, so that no gaps show between them.
         const OVERLAP: f32 = 0.004;
         // Placeholders.
@@ -600,6 +578,7 @@ impl Scene {
             FloorKind::Tiles => vec3(0.4, 0.43, 0.43),
             FloorKind::Carpet => vec3(0.3, 0.16, 0.14),
         };
+        let wedges = if material.is_some() { &mut self.material_wedges } else { &mut self.wedges };
         let mut add = |corner: Vec2, a: Vec2, b: Vec2| {
             // Along x and y of the wedge.
             let (x, y) = (a - corner, b - corner);
@@ -611,8 +590,11 @@ impl Scene {
             let corner = corner - (along + along.perp()) * OVERLAP;
             let size = (size + OVERLAP * 4.0).extend(FLOOR_DEPTH);
             let pos = corner.extend(z - FLOOR_DEPTH);
-            self.wedges
-                .push(worn(finish.wear, instance(pos, size, along.to_angle(), color, layer)));
+            let mut wedge = worn(finish.wear, instance(pos, size, along.to_angle(), color, layer));
+            if let Some(material) = material {
+                wedge.material = material as u8 as f32;
+            }
+            wedges.push(wedge);
         };
         for pair in shape[1..].windows(2) {
             // Two triangles with a right angle, on both sides of the height of this one.
@@ -690,14 +672,26 @@ impl Scene {
                 }
             };
             if torn != [0.0, -1.0, 0.0, 0.0] {
-                self.walls.push(Instance { torn, ..wall(segment, z, size, color, wear, layer) });
+                let wall = Instance { torn, ..wall(segment, z, size, color, wear, layer) };
+                self.add_segment(segment, wall);
             }
             // The hull sticks out past the floor, so it needs something to join it to the deck below.
             if segment.hull && world.entities.ships.has(on) {
                 let below = z - FLOOR_DEPTH;
-                self.walls.push(wall(segment, below, FLOOR_DEPTH, WALL_COLOR, WALL_WEAR, layer));
+                let wall = wall(segment, below, FLOOR_DEPTH, WALL_COLOR, WALL_WEAR, layer);
+                self.add_segment(segment, wall);
             }
         }
+    }
+
+    fn add_segment(&mut self, segment: &Segment, wall: Instance) {
+        if segment.kind != BlockKind::Wall || segment.materials == [None; 2] {
+            return self.walls.push(wall);
+        }
+        let [left, right] = segment.materials.map(|m| m.unwrap_or(Material::WornMetal) as u8);
+        // See `side_material` in the shader.
+        let material = f32::from(left) + SIDES * (f32::from(right) + 1.0);
+        self.material_walls.push(Instance { material, ..wall });
     }
 
     /// Placeholders.
@@ -801,6 +795,9 @@ impl Scene {
         }
         let connected = [stairs.upper_deck, stairs.upper_deck + 1].contains(&viewer.deck);
         let layer = if connected { Layer::Ship } else { Layer::OtherDeck };
+        if stairs.kind == StairsKind::Ladder {
+            return self.add_ladder(stairs, layer);
+        }
         const STEPS: usize = 10;
         // Full width across, one step long.
         let size = stairs.rect.size() * (1.0 - stairs.down.abs() * (1.0 - 1.0 / STEPS as f32));
@@ -812,6 +809,35 @@ impl Scene {
             let tread = Rect::new(center - size * 0.5, center + size * 0.5);
             let color = vec3(0.5, 0.45, 0.32);
             self.solid_cubes.push(worn(0.45, on_deck(tread, top - 0.12, 0.12, color, layer)));
+        }
+    }
+
+    fn add_ladder(&mut self, ladder: &Stairs, layer: Layer) {
+        const RUNGS: usize = 9;
+        const THICK: f32 = 0.06;
+        let color = vec3(0.5, 0.45, 0.32);
+        let top = Layout::deck_z(ladder.upper_deck);
+        let side = ladder.down.perp();
+        let width = ladder.rect.size().dot(side.abs());
+        // At the slope that people climb.
+        let at = |progress: f32, aside: f32| {
+            let along = ladder.down * ladder.rect.size() * (progress - 0.5);
+            let pos = ladder.rect.center() + along + side * aside;
+            pos.extend(top - progress * DECK_HEIGHT - THICK)
+        };
+        let mut add = |a: Vec3, b: Vec3| {
+            let rotation = Quat::from_rotation_arc(Vec3::Z, (b - a).normalize());
+            let size = vec3(THICK, THICK, a.distance(b));
+            let bar = tumbling(a.midpoint(b), size, rotation, color, layer);
+            self.solid_cubes.push(worn(0.45, bar));
+        };
+        let half = width * 0.5 - THICK;
+        for aside in [-half, half] {
+            add(at(1.0, aside), at(0.0, aside));
+        }
+        for i in 0..RUNGS {
+            let progress = (i as f32 + 0.5) / RUNGS as f32;
+            add(at(progress, -half), at(progress, half));
         }
     }
 
@@ -1252,7 +1278,7 @@ mod tests {
         let mut scene = Scene::default();
         let shape =
             [vec2(0.0, 0.0), vec2(5.0, 0.0), vec2(6.0, 2.0), vec2(3.0, 4.0), vec2(0.0, 3.0)];
-        scene.add_floor(&shape, 0.0, Finish::default(), Layer::Ship);
+        scene.add_floor(&shape, 0.0, Finish::default(), None, Layer::Ship);
         // By how much they overlap, twice.
         let size = |i: &Instance| (i.size.x - 0.016) * (i.size.y - 0.016) * 0.5;
         let area: f32 = scene.wedges.iter().map(size).sum();

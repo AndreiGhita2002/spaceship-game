@@ -10,12 +10,30 @@ use serde_json::Value;
 
 use crate::Floorplan;
 
-const VERSION: usize = 1;
+const VERSION: usize = 2;
 
 type Upgrade = fn(&mut Value) -> Result<(), String>;
 
 /// The first one goes from version 1 to 2, and so on. They get the floorplan without the version.
-const UPGRADES: [Upgrade; VERSION - 1] = [];
+const UPGRADES: [Upgrade; VERSION - 1] = [add_materials_and_ladders];
+
+fn add_materials_and_ladders(plan: &mut Value) -> Result<(), String> {
+    for deck in list(plan, "decks")? {
+        for room in list(deck, "rooms")? {
+            room["floor"] = Value::Null;
+        }
+        deck["materials"] = Value::Array(Vec::new());
+    }
+    for stairs in list(plan, "stairs")? {
+        stairs["kind"] = "Stairs".into();
+    }
+    Ok(())
+}
+
+fn list<'a>(value: &'a mut Value, name: &str) -> Result<&'a mut Vec<Value>, String> {
+    let list = value.get_mut(name).and_then(Value::as_array_mut);
+    list.ok_or(format!("it has no list of {name}"))
+}
 
 #[derive(Serialize)]
 struct File<'a> {

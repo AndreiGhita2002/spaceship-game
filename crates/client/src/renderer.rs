@@ -479,6 +479,9 @@ pub struct Renderer {
     feed_pipelines: [wgpu::RenderPipeline; 2],
     feeds: [FeedGlobals; MAX_FEEDS],
     walls_pipeline: wgpu::RenderPipeline,
+    /// For what is made of other materials: solid things, and those with holes.
+    material_pipelines: [wgpu::RenderPipeline; 2],
+    material_feed_pipelines: [wgpu::RenderPipeline; 2],
     screens_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
     post_layout: wgpu::BindGroupLayout,
@@ -500,6 +503,8 @@ pub struct Renderer {
     spheres: DynamicBuffer,
     walls: DynamicBuffer,
     wedges: DynamicBuffer,
+    material_walls: DynamicBuffer,
+    material_wedges: DynamicBuffer,
     egui: egui_wgpu::Renderer,
 }
 
@@ -656,22 +661,28 @@ impl Renderer {
         }
         .create(&device);
 
-        let feed_pipelines = [false, true].map(|hollow| {
-            Pipeline {
-                label: "feed",
-                layouts: &main_layouts,
-                shader: &scene_shader,
-                vertex: "vs_scene",
-                fragment: "fs_scene",
-                meshes: true,
-                hollow,
-                depth: true,
-                formats: &[SCENE_FORMAT; 2],
-                blend: None,
-                samples: SAMPLES,
-            }
-            .create(&device)
-        });
+        let both = |label, fragment, blend| {
+            [false, true].map(|hollow| {
+                Pipeline {
+                    label,
+                    layouts: &main_layouts,
+                    shader: &scene_shader,
+                    vertex: "vs_scene",
+                    fragment,
+                    meshes: true,
+                    hollow,
+                    depth: true,
+                    formats: &[SCENE_FORMAT; 2],
+                    blend,
+                    samples: SAMPLES,
+                }
+                .create(&device)
+            })
+        };
+        let feed_pipelines = both("feed", "fs_scene", None);
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        let material_pipelines = both("materials", "fs_material", blend);
+        let material_feed_pipelines = both("materials in feed", "fs_material", None);
 
         let screens_pipeline = Pipeline {
             label: "screens",
@@ -734,6 +745,8 @@ impl Renderer {
             spheres: DynamicBuffer::new(&device),
             walls: DynamicBuffer::new(&device),
             wedges: DynamicBuffer::new(&device),
+            material_walls: DynamicBuffer::new(&device),
+            material_wedges: DynamicBuffer::new(&device),
             egui: egui_wgpu::Renderer::new(&device, format, Default::default()),
             device,
             queue,
@@ -749,6 +762,8 @@ impl Renderer {
             scene_pipeline,
             samples_pipeline,
             feed_pipelines,
+            material_pipelines,
+            material_feed_pipelines,
             feeds,
             walls_pipeline,
             screens_pipeline,
@@ -815,6 +830,8 @@ impl Renderer {
                 draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
                 draw_mesh(&mut pass, &self.wall, &self.walls);
                 draw_mesh(&mut pass, &self.wedge, &self.wedges);
+                draw_mesh(&mut pass, &self.wall, &self.material_walls);
+                draw_mesh(&mut pass, &self.wedge, &self.material_wedges);
                 draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
             }
         }
@@ -840,6 +857,14 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.walls_pipeline);
             draw_mesh(&mut pass, &self.wall, &self.walls);
+            let draw_materials = |pass: &mut wgpu::RenderPass, pipelines: &[_; 2]| {
+                let [solid, hollow] = pipelines;
+                pass.set_pipeline(hollow);
+                draw_mesh(pass, &self.wall, &self.material_walls);
+                pass.set_pipeline(solid);
+                draw_mesh(pass, &self.wedge, &self.material_wedges);
+            };
+            draw_materials(&mut pass, &self.material_pipelines);
             pass.set_pipeline(&self.scene_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
             // Not in the other passes: they are in front of walls and floors, and people hardly
@@ -860,6 +885,7 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
                 pass.set_pipeline(hollow);
                 draw_mesh(&mut pass, &self.wall, &self.walls);
+                draw_materials(&mut pass, &self.material_feed_pipelines);
                 pass.set_pipeline(solid);
                 draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
                 draw_mesh(&mut pass, &self.wedge, &self.wedges);
@@ -1021,6 +1047,8 @@ impl Renderer {
         self.spheres.write(device, queue, &frame.scene.spheres);
         self.walls.write(device, queue, &frame.scene.walls);
         self.wedges.write(device, queue, &frame.scene.wedges);
+        self.material_walls.write(device, queue, &frame.scene.material_walls);
+        self.material_wedges.write(device, queue, &frame.scene.material_wedges);
     }
 
     /// The style, by how dangerous it is here.

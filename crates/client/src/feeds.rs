@@ -291,6 +291,7 @@ mod tests {
                     kind: sim::BlockKind::Screen,
                     wall: Default::default(),
                     wear: 0.5,
+                    materials: [None; 2],
                     hull: false,
                 };
                 let screen = Screen { first: 0, count: 1, left, camera: 0 };

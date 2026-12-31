@@ -2,8 +2,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AGENT_RADIUS, Condition, Finish, Gates, Ledge, NavMesh, NavPolygon, Prop, PropKind, Rect, Rng,
-    RoomKind, Slat, Toughness, WallKind,
+    AGENT_RADIUS, Condition, Finish, Gates, Ledge, Material, NavMesh, NavPolygon, Prop, PropKind,
+    Rect, Rng, RoomKind, Slat, Toughness, WallKind,
     maze::{Maze, Run},
     shapes::{self, Shape},
 };
@@ -78,6 +78,9 @@ pub struct Segment {
     pub wall: WallKind,
     /// 0..1. Only visual.
     pub wear: f32,
+    /// How its left and right sides look, on the way from the first end to the second. Only visual.
+    /// `None` is what is usual for its kind.
+    pub materials: [Option<Material>; 2],
     /// Is the outside on the other side?
     pub hull: bool,
 }
@@ -318,6 +321,8 @@ impl Panel {
 pub struct Room {
     pub kind: RoomKind,
     pub finish: Finish,
+    /// See `RoomPlan::floor`.
+    pub floor: Option<Material>,
     /// The middles of the walls around it, counter-clockwise. Not always convex.
     pub outline: Vec<Vec2>,
 }
@@ -341,10 +346,24 @@ pub struct Deck {
     pub lights: Vec<Vec2>,
 }
 
+/// How people get from one deck to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StairsKind {
+    #[default]
+    Stairs,
+    /// So steep that it needs little space, but people climb it slowly.
+    Ladder,
+}
+
+impl StairsKind {
+    pub const ALL: [Self; 2] = [Self::Stairs, Self::Ladder];
+}
+
 /// A sloped walkway between a deck and the one below it. It covers the same area on both, and is
 /// a hole in the upper deck's floor.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stairs {
+    pub kind: StairsKind,
     pub upper_deck: usize,
     pub rect: Rect,
     /// Unit vector pointing downstairs, along X or Y.
@@ -352,6 +371,24 @@ pub struct Stairs {
 }
 
 impl Stairs {
+    /// Sideways, and along `down`.
+    pub const LADDER: Vec2 = vec2(0.9, 0.6);
+
+    pub fn ladder(upper_deck: usize, middle: Vec2, down: Vec2) -> Self {
+        let half = (down.perp().abs() * Self::LADDER.x + down.abs() * Self::LADDER.y) * 0.5;
+        let rect = Rect::new(middle - half, middle + half);
+        Self { kind: StairsKind::Ladder, upper_deck, rect, down }
+    }
+
+    /// How far people get in a second at most, seen from above.
+    pub(crate) fn fastest(&self) -> f32 {
+        let length = self.rect.size().dot(self.down.abs());
+        match self.kind {
+            StairsKind::Stairs => f32::INFINITY,
+            StairsKind::Ladder => CLIMBING * length / DECK_HEIGHT,
+        }
+    }
+
     /// 0 at the top of the stairs, 1 at the bottom.
     pub fn progress(&self, pos: Vec2) -> f32 {
         let length = self.rect.size().dot(self.down.abs());
@@ -379,6 +416,8 @@ pub struct Layout {
 
 /// Vertical distance between two decks.
 pub const DECK_HEIGHT: f32 = 2.5;
+/// How fast people get up and down ladders, in metres per second.
+const CLIMBING: f32 = 1.6;
 
 pub const WALL_THICKNESS: f32 = 0.3;
 /// Of walls that don't belong to a room.
@@ -439,7 +478,12 @@ impl Layout {
         let mut ship = Self::new(outline, vec![Deck::main(), Deck::lower()]);
         // Along the starboard side of the hall, going down towards the stern.
         let rect = Rect::new(vec2(4.4, -3.2), vec2(5.85, 0.8));
-        ship.stairs.push(Stairs { upper_deck: 0, rect, down: Vec2::NEG_Y });
+        ship.stairs.push(Stairs {
+            kind: StairsKind::Stairs,
+            upper_deck: 0,
+            rect,
+            down: Vec2::NEG_Y,
+        });
         ship
     }
 
@@ -911,6 +955,7 @@ impl Deck {
                     kind,
                     wall: WallKind::default(),
                     wear: WALL_WEAR,
+                    materials: [None; 2],
                     hull: false,
                 });
             }

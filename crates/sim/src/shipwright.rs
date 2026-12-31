@@ -5,8 +5,8 @@ use glam::Vec2;
 
 use crate::{
     Choice, Corner, Deck, DeckPlan, Finish, Floorplan, Gates, Hatch, Layout, MachineKind,
-    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, Room, RoomKind, Slat, WALL_THICKNESS,
-    WallChoice, WallKind,
+    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, Room, RoomKind, Segment, Slat,
+    WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
     furnish::furnish,
     layout::{Gap, SEGMENT},
     shapes,
@@ -186,7 +186,8 @@ impl Floorplan {
             let mut deck = Deck { props: plan.props.clone(), ..Deck::default() };
             for (room, kind) in plan.rooms.iter().zip(&mut kinds) {
                 let finish = room.finish.unwrap_or(kind.finish());
-                deck.rooms.push(Room { kind, finish, outline: points(&trace(&room.outline)) });
+                let outline = points(&trace(&room.outline));
+                deck.rooms.push(Room { kind, finish, floor: room.floor, outline });
             }
             build_walls(&mut deck, plan, &hull, self.hull)?;
             for mount in &plan.mounts {
@@ -443,6 +444,18 @@ fn build_walls(
         };
         deck.wall([0.0, length], [corner(0), corner(1)], 0.0, &gaps, |s| start + along * s);
         finish(deck);
+    }
+    for WallMaterial { at, facing, material } in &plan.materials {
+        let away =
+            |segment: &Segment| Edge { ends: segment.ends, bend: segment.bend }.distance(*at);
+        let closest = deck.segments.iter_mut().min_by(|a, b| away(a).total_cmp(&away(b)));
+        let segment = closest.filter(|segment| away(segment) < NEAR_WALL);
+        let segment = segment.ok_or(format!("there is no wall at {at} for {material:?}"))?;
+        let left = segment.shape().along.perp().dot(*facing);
+        if left.abs() < 0.1 * facing.length() || *facing == Vec2::ZERO {
+            return Err(format!("the {material:?} at {at} has to face one side of its wall"));
+        }
+        segment.materials[if left > 0.0 { 0 } else { 1 }] = Some(*material);
     }
     // On curves, each segment made its own.
     deck.screens.dedup_by(|next, screen| {
