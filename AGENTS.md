@@ -150,6 +150,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `only_the_pistol_is_safe_to_use_indoors` checks that. The rifle damages walls and the shotgun most.
 - `World::damage` is the only way to hurt walls and machines, and `World::crash` does it for collisions. The wrench repairs both, also
   what is destroyed, and through walls, so nobody has to go out to the engines.
+- TODO: find a good reason to go outside for repairs. Iulia wants repairs from inside to stay complete (100%), so it must be something else.
 - Torn walls are only drawn that way: `tear` in `scene.wgsl` cuts them along noise, and destroyed ones leave stubs on neighbours that still
   stand. Walls are hollow boxes, drawn from both sides (`walls_pipeline`). If there are real models later, they have to
   provide the same: metres along the wall and up (`on_wall`).
