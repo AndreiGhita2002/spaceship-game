@@ -371,6 +371,30 @@ fn thing_visibility(p: vec3<f32>) -> f32 {
     return seen(p.xy);
 }
 
+// Matches `STREETS` in passages.rs: how high the floors of streets are.
+const STREETS: f32 = -2.6;
+// Nobody sees streets that are further away.
+const OPENED_RANGE: f32 = 70.0;
+
+// Whatever streets are dug into covers them, except where someone on the same level has a street in sight
+// behind it. Also behind them, but not around corners.
+fn is_opened(p: vec3<f32>) -> bool {
+    if abs(globals.params.z - EYE_HEIGHT - STREETS) > 0.5 || p.z < STREETS || globals.feed.y >= 0.0
+        || distance(p.xy, globals.viewer.xy) > OPENED_RANGE {
+        return false;
+    }
+    let away = p - globals.camera.xyz;
+    // Down to the floor.
+    let reach = away.xy * ((p.z - STREETS) / max(-away.z, 0.01));
+    for (var i = 0; i <= 5; i++) {
+        let offset = p.xy + reach * (f32(i) / 5.0) - globals.viewer.xy;
+        if unblocked(offset, 0, 0.0, 0.06) > 0.5 {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The camera can look at the far side of a wall that the player can't.
 fn is_hidden_side(p: vec3<f32>, normal: vec3<f32>) -> bool {
     return normal.z < 0.5 && dot(normal.xy, globals.viewer.xy - p.xy) < 0.0 && globals.output.w < 0.5;
@@ -403,7 +427,7 @@ fn shows_through(layer: i32, wear: f32) -> bool {
 
 fn is_outside(layer: i32) -> bool {
     return layer == OUTSIDE || layer == OUTSIDE_GLOW || layer == GROUND || layer == DRIFTING
-        || layer == WALL || layer == PLATFORM;
+        || layer == WALL || layer == PLATFORM || layer == SOLID;
 }
 
 // Moving things would give away what is going on out of sight.
@@ -570,7 +594,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     if in.layer != HEARD {
         edge = tear(in.torn, in.on_wall);
     }
-    if edge < 0.0 || is_replaced(in.world, in.layer) {
+    if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && is_opened(in.world)) {
         discard;
     }
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
@@ -609,7 +633,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     surface.color = mix(vec3<f32>(0.42, 0.38, 0.33), surface.color, select(1.0, smoothstep(0.012, 0.03, edge), front));
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = surface.color;
-    let outdoors = in.layer == OUTSIDE || in.layer == DRIFTING || in.layer == PLATFORM;
+    let outdoors = in.layer == OUTSIDE || in.layer == DRIFTING || in.layer == PLATFORM || in.layer == SOLID;
     if in.layer == GROUND {
         color = concrete_ground(in.world, color, distance(in.world, camera));
     } else if in.layer == WALL {

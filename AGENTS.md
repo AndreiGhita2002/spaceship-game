@@ -365,18 +365,27 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Obstacle`s are solid boxes that cross the flight plane. Nobody can stand on them.
 - `cargo run -p sim --example mapgen -- --seeds 1-16` draws maps from above into `target/mapgen.png`, without the game, and lists those
   where ships can't get through. `--stages` shows each step, `--at dock --span 80` looks closer (or `opening`, `room`, `special`), and `--help` has the rest. Look at many seeds when changing how maps are made.
-- `Passages` (`biomes/passages.rs`) makes Maintenance Access. It decides where the void is, on a map of squares (`Cells`). The game has
-  only the void so far: `Sketch::fill_solid` turns everything else into `Obstacle`s that touch each other. Ships fit through
+- `Passages` (`biomes/passages.rs`) makes Maintenance Access. It decides where the void is, on a map of squares (`Cells`).
+  `Sketch::fill_solid` turns everything else into `Obstacle`s that touch each other. Ships fit through
   everywhere (`Cells::ways_for_ship`), but only have to be able to turn around at junctions, docks, exits and dead ends. `streets.rs` adds
   streets close to the void, in districts with their own angles, at multiples of how wide people are (`PERSON`). They are lines with a width, as
-  they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: ruins, and people can't walk there yet.
+  they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: ruins.
   What is between streets are blocks that nobody can enter, and will be indestructible.
 - `docks.rs` turns some openings into a `Dock`: a platform where a ship fits with its hatch, and can turn around. Every street can be reached from one.
   Its numbers for the hatch are those of the ship (`Deck::lower`), so change both together.
 - `rooms.rs` adds a `Room` beside some streets. `Room::from_dock` is how far people walk to it: far ones are more common and have more in them. A few are
   `special`, for things that aren't found everywhere. `Room::resources` are only places in corners; what is there is decided later.
+- `networks.rs` makes what people walk on from the same map: a `Network` is all streets, rooms and docks that people can walk to from each
+  other, and gets one surface. So far only the one closest to the entrance is in the world (`SectorNode::floors`), and only `--outside`
+  puts anyone there. Try `cargo run -- --biome maintenance_access --outside`.
+- Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
+  end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask the `Level`.
+  There can be very many, so both walls and large navmeshes are looked up with a `Grid` (`grid.rs`).
+  Ships bump into its platforms and the `Obstacle`s around it, but not into the area around all of it.
+- `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of the client), to look into streets from above. They cover all
+  streets, and are only left out where someone at that height has one in sight (`is_opened` in `scene.wgsl`), so nobody sees around corners.
 - `passages.rs` in the client lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
-  the map again from `World::sector`, so nothing of that is in the world. See a map from `mapgen` in the game with
+  the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.
 
 ### Git

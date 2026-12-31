@@ -667,7 +667,8 @@ impl Game {
         if let Some(look) = &self.passages {
             scene.add_void_edges(look, &base);
             if settings.debug {
-                scene.add_passage_plan(look, &base);
+                let on_foot = entities.structures[place.on].tunnels.is_some();
+                scene.add_passage_plan(look, &base, on_foot);
             }
         }
         scene.pick_lamps(eye);
