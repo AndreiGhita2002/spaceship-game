@@ -367,7 +367,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   where ships can't get through. `--stages` shows each step, `--at dock --span 80` looks closer (or `opening`, `room`, `special`), and `--help` has the rest. Look at many seeds when changing how maps are made.
 - `Passages` (`biomes/passages.rs`) makes Maintenance Access. It decides where the void is, on a map of squares (`Cells`). The game has
   only the void so far: `Sketch::fill_solid` turns everything else into `Obstacle`s that touch each other. Ships fit through
-  everywhere (`Cells::ways_for_ship`), but can only turn around where it is wide, like at docks, exits and dead ends. `streets.rs` adds
+  everywhere (`Cells::ways_for_ship`), but only have to be able to turn around at junctions, docks, exits and dead ends. `streets.rs` adds
   streets close to the void, in districts with their own angles, at multiples of how wide people are (`PERSON`). They are lines with a width, as
   they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: ruins, and people can't walk there yet.
   What is between streets are blocks that nobody can enter, and will be indestructible.

@@ -1,7 +1,10 @@
 //! Decides where the void is in Maintenance Access, step by step: large hollows, what they are linked with,
 //! crooked lines along those links, dead ends, the void around all of it, and then `streets.rs`, `docks.rs` and `rooms.rs`. Look at it with `examples/mapgen.rs`.
 
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
+};
 
 use glam::{IVec2, Vec2, ivec2, vec2};
 
@@ -145,6 +148,25 @@ impl Passages {
         };
         new.carve(&mut rng(FOR_WIDTHS));
         new
+    }
+
+    /// Where ways meet, so that ships have a choice.
+    pub fn junctions(&self) -> Vec<Vec2> {
+        // In half steps, because diagonal lines can cross between points.
+        let half = |pos: Vec2| (pos / (STEP * 0.5)).round().as_ivec2();
+        let mut beside: BTreeMap<[i32; 2], BTreeSet<[i32; 2]>> = BTreeMap::new();
+        for ends in self.lines.iter().flat_map(|line| line.windows(2)) {
+            let (from, to) = (half(ends[0]), half(ends[1]));
+            let way = (to - from).signum();
+            for i in 0..(to - from).abs().max_element() {
+                let [a, b] = [from + way * i, from + way * (i + 1)].map(|pos| pos.to_array());
+                beside.entry(a).or_default().insert(b);
+                beside.entry(b).or_default().insert(a);
+            }
+        }
+        let meet = beside.iter().filter(|(_, others)| others.len() > 2);
+        let meet = meet.map(|(pos, _)| IVec2::from(*pos).as_vec2() * STEP * 0.5);
+        meet.chain(self.dead_ends.iter().filter_map(|line| line.first()).copied()).collect()
     }
 
     fn carve(&mut self, rng: &mut Rng) {
@@ -403,6 +425,33 @@ mod tests {
     fn all() -> impl Iterator<Item = (u64, Passages)> {
         let node = |seed| SectorNode { seed, biome: Biome::MaintenanceAccess, depth: 2 };
         (0..150).map(move |seed| (seed, Passages::new(node(seed))))
+    }
+
+    /// Is there a circle that the longest diagonal of a ship fits in?
+    fn can_turn(cells: &Cells, pos: Vec2) -> bool {
+        (0..64).all(|i| {
+            let way = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 64.0);
+            (0..=8).all(|part| cells.at(pos + way * 11.7 * part as f32 / 8.0) == Cell::Void)
+        })
+    }
+
+    #[test]
+    fn ships_can_turn_around_at_junctions_and_docks() {
+        let (mut tight, mut junctions, mut docks, mut all_docks) = (0, 0, 0, 0);
+        for (_, map) in all() {
+            let found = map.junctions();
+            junctions += found.len();
+            tight += found.iter().filter(|pos| !can_turn(&map.cells, **pos)).count();
+            all_docks += map.streets.docks.len();
+            docks +=
+                map.streets.docks.iter().filter(|d| !can_turn(&map.cells, d.turning())).count();
+        }
+        assert!(junctions > 300, "{junctions}");
+        assert_eq!(
+            (tight, docks),
+            (0, 0),
+            "too tight, of {junctions} junctions and {all_docks} docks"
+        );
     }
 
     /// Nobody gets stuck, as they can also turn around there, and fly back the same way.
