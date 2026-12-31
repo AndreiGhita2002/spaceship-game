@@ -5,7 +5,9 @@ use engine::{Entity, Join};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Block, Layout, MachineKind, Place, Slat, World, input::Event};
+use crate::{
+    Block, DECK_HEIGHT, Layout, MachineKind, Place, Slat, World, climb::deck_at, input::Event,
+};
 
 /// What a crash as bad as possible does to what is right there, before armour.
 const CRASH: f32 = 320.0;
@@ -15,6 +17,8 @@ const CRASH_REACH: [f32; 2] = [1.2, 3.0];
 const TOUCHING: f32 = 0.05;
 /// How far wrenches reach from the middle of a body, in metres.
 const WRENCH_RANGE: f32 = 1.7;
+/// Of standing people, in metres.
+const SHOULDERS: f32 = 1.4;
 
 /// How much something takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,7 +107,9 @@ impl World {
     /// Everything solid on a deck right now, except for hatches.
     pub fn blocks(&self, on: Entity, deck: usize) -> Vec<Block> {
         let layout = &self.entities.structures[on].layout;
-        let (floor, first) = (&layout.decks[deck], layout.first_segment(deck));
+        // There are none on roofs, see `roof_blocks`.
+        let Some(floor) = layout.decks.get(deck) else { return Vec::new() };
+        let first = layout.first_segment(deck);
         let walls = self.entities.walls.get(on);
         let segments = floor.segments.iter().enumerate().flat_map(|(i, segment)| {
             let condition = |walls: &Walls| walls.of(first + i, segment.toughness());
@@ -270,10 +276,44 @@ impl World {
         let place = *self.entities.places.get(person)?;
         let frames = &self.entities.frames;
         let body = frames[place.on].to_world(place.pos.extend(0.0));
+        if self.is_on_roof(person) || self.is_climbing(person) || self.is_dangling(person) {
+            return self.repairable_outside(person, at);
+        }
         self.target_near(place, at, f32::INFINITY, |target, shape, on| {
             let from = frames[on].to_local(body).truncate();
             shape.distance(from) <= WRENCH_RANGE && self.state(target) < 1.0
         })
+    }
+
+    /// The same for those on the outside of a ship, who aren't really on a deck: whatever is close in any
+    /// direction. Through the roof, they only reach the hull and what is on it.
+    fn repairable_outside(&self, person: Entity, at: Vec2) -> Option<Target> {
+        let place = self.entities.places[person];
+        let feet = self.feet_z(person);
+        let layout = &self.entities.structures[place.on].layout;
+        let on_roof = self.is_on_roof(person);
+        let segments = layout.segments().enumerate();
+        let segments = segments.filter(|(_, (_, segment))| segment.hull || !on_roof);
+        let segments = segments
+            .map(|(i, (deck, segment))| (Target::Segment(place.on, i), deck, segment.shape()));
+        let machines = (&self.entities.machines, &self.entities.places).join();
+        let machines = machines
+            .filter(|(_, (_, there))| there.on == place.on)
+            .filter(|(_, (machine, _))| !on_roof || !layout.covers(machine.shape.middle))
+            .map(|(entity, (machine, there))| (Target::Machine(entity), there.deck, machine.shape));
+        let reached = segments.chain(machines).filter(|(target, deck, shape)| {
+            let floor = Layout::deck_z(*deck);
+            // From the feet to the shoulders.
+            let gap = (floor - (feet + SHOULDERS)).max(feet - (floor + DECK_HEIGHT)).max(0.0);
+            Vec2::new(shape.distance(place.pos), gap).length() <= WRENCH_RANGE
+                && self.state(*target) < 1.0
+        });
+        // Those further up or down are only for when there is nothing else.
+        let beside = deck_at(layout, feet);
+        let effort = |(_, deck, shape): &(Target, usize, Slat)| {
+            shape.distance(at) + if *deck == beside { 0.0 } else { 0.5 }
+        };
+        reached.min_by(|a, b| effort(a).total_cmp(&effort(b))).map(|(target, ..)| target)
     }
 
     /// Returns whether it is as good as new.

@@ -44,7 +44,7 @@ pub struct Climb {
     pub z: f32,
     /// Away from the hull.
     pub out: Vec2,
-    /// On the way back in, to this floor.
+    /// On the way back in, to this floor, or over something to this place on the roof.
     pub into: Option<Place>,
 }
 
@@ -66,11 +66,6 @@ fn faces(plan: &Plan, deck: usize) -> Vec<(Shape, f32)> {
 /// How far below z = 0 the hull goes.
 pub(crate) fn bottom(layout: &Layout) -> f32 {
     Layout::deck_z(layout.decks.len().saturating_sub(1))
-}
-
-/// How high the feet get on the wall. The roof starts at `DECK_HEIGHT`.
-fn top() -> f32 {
-    DECK_HEIGHT - BELOW_TOP
 }
 
 /// The deck beside the chest of someone.
@@ -168,7 +163,10 @@ impl World {
         let near = ships.filter_map(|(ship, (_, frame, structure))| {
             let local = frame.to_local(at);
             let layout = &structure.layout;
-            let height = bottom(layout) - LAST_CHANCE..DECK_HEIGHT - 0.4;
+            let (rim, _) = structure.way_up(local.truncate());
+            // Also from the roof.
+            let above = if structure.roof.is_some() { 0.3 } else { -0.4 };
+            let height = bottom(layout) - LAST_CHANCE..rim + above;
             let away = shapes::nearest(&layout.outline, local.truncate()).distance;
             // Those in a hole of the hull are just outside of its middle.
             let close = (-0.01..REACH + WALL_THICKNESS * 0.5).contains(&away);
@@ -185,7 +183,17 @@ impl World {
         let structure = &self.entities.structures[ship];
         let deck = deck_at(&structure.layout, at.z);
         let hold = hold(structure, deck, at.truncate(), None);
-        // That takes a hand.
+        self.free_a_hand(person);
+        let body = &mut self.entities.bodies[person];
+        body.climb = Some(Climb { z: at.z, out: hold.out, into: None });
+        (body.tumble, body.rise, body.cycle) = (None, 0.0, None);
+        self.hover(person, Place { on: ship, deck, pos: at.truncate() }, at.z);
+        self.entities.bodies[person].vel = Vec2::ZERO;
+        true
+    }
+
+    /// Puts away whatever keeps someone from holding on.
+    pub(crate) fn free_a_hand(&mut self, person: Entity) {
         self.drop_carried(person);
         if self.hands_full(person)
             && let Some(crew) = self.entities.crews.get_mut(person)
@@ -193,12 +201,6 @@ impl World {
             crew.selected = HANDS;
             crew.shooting.reloading = None;
         }
-        let body = &mut self.entities.bodies[person];
-        body.climb = Some(Climb { z: at.z, out: hold.out, into: None });
-        (body.tumble, body.rise, body.cycle) = (None, 0.0, None);
-        self.hover(person, Place { on: ship, deck, pos: at.truncate() }, at.z);
-        self.entities.bodies[person].vel = Vec2::ZERO;
-        true
     }
 
     /// Crouching people hold on to the hull instead of falling over the edge of a floor, and get on it
@@ -311,9 +313,14 @@ impl World {
         into.is_some()
     }
 
-    /// Gets someone over the edge at the top of the wall. TODO: there is no roof to stand on yet. Once there
-    /// is, `Climb::into` can be a place on it, with the height of its floor.
-    fn climb_over(&mut self, _person: Entity) {}
+    /// Gets someone over the edge at the top of the wall, onto the roof. Not where something on it is in the way.
+    fn climb_over(&mut self, person: Entity) {
+        let place = self.entities.places[person];
+        let (_, up) = self.entities.structures[place.on].way_up(place.pos);
+        if let (Some(point), Some(climb)) = (up, &mut self.entities.bodies[person].climb) {
+            climb.into = Some(place.at(point));
+        }
+    }
 }
 
 /// One tick of climbing.
@@ -337,7 +344,8 @@ pub(crate) fn step(world: &mut World, person: Entity, input: &PlayerInput) {
     let wanted = input.climb.clamp_length_max(1.0) * speed;
     let structure = &world.entities.structures[from.on];
     let layout = &structure.layout;
-    let (lowest, highest) = (bottom(layout), top());
+    // Feet stay below the edge that hands hold on to.
+    let (lowest, highest) = (bottom(layout), structure.way_up(from.pos).0 - BELOW_TOP);
     // Those who got hold of it further up or down pull themselves to where they can hang.
     let mut z = climb.z + wanted.y;
     let within = z.clamp(lowest.min(climb.z), highest.max(climb.z));
@@ -391,13 +399,15 @@ impl World {
         let layout = &self.entities.structures[ship].layout;
         let near = shapes::nearest(&layout.outline, pos);
         let (towards, size) = (near.normal, layout.hull.size().length());
+        let push_at = |at: Vec2| {
+            let far = (at.distance(pos) / size).min(1.0);
+            (THROW * severity).min(WORST_THROW) * (1.0 - (1.0 - FAR_THROW) * far)
+        };
         let holding = (&self.entities.bodies, &self.entities.places).join();
         let holding: Vec<(Entity, Climb, f32, bool)> = holding
             .filter(|(_, (_, place))| place.on == ship)
             .filter_map(|(person, (body, place))| {
-                let far = (place.pos.distance(pos) / size).min(1.0);
-                let push = (THROW * severity).min(WORST_THROW) * (1.0 - (1.0 - FAR_THROW) * far);
-                Some((person, body.climb?, push, body.crouching))
+                Some((person, body.climb?, push_at(place.pos), body.crouching))
             })
             .collect();
         // Those who hang on ropes swing.
@@ -407,6 +417,7 @@ impl World {
                 body.vel += towards * (THROW * severity).min(WORST_THROW) * SWUNG;
             }
         }
+        self.shake_roof(ship, |at| towards * push_at(at));
         for (person, climb, push, braced) in holding {
             let outwards = climb.out.dot(towards);
             let pull = push * outwards.max(SIDEWAYS * (1.0 - outwards.abs()));
@@ -429,6 +440,10 @@ const LETTING_GO: f32 = 2.2;
 /// Pulls someone through a hole.
 fn go_in(world: &mut World, person: Entity, climb: Climb, to: Place) {
     let from = world.entities.places[person];
+    if to.deck == Layout::ROOF {
+        world.go_over(person, climb, to, PULLING * DT);
+        return;
+    }
     // It could have closed in the meantime.
     let structure = &world.entities.structures[to.on];
     let floor = structure.nav.height(to.point());

@@ -1,12 +1,12 @@
 //! Roofs of ships: the hull, rounded or slanted along its edge, with raised parts and other things on
-//! it. For now nothing collides with them, but everyone knows their exact shape. What rooms became must
-//! never change it, as that would show from outside what is where.
+//! it. How people get around on them is in `roof_walk.rs`. What rooms became must never change them, as that
+//! would show from outside what is where.
 
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Corner, DECK_HEIGHT, Material,
+    Corner, DECK_HEIGHT, Material, Slat,
     shapes::{self, Shape},
     shipwright::{points, trace},
 };
@@ -148,7 +148,7 @@ impl RoofFace {
     }
 
     /// Of tops.
-    fn height(&self, at: Vec2) -> f32 {
+    pub(crate) fn height(&self, at: Vec2) -> f32 {
         let from = self.corners[0];
         from.z - (at - from.xy()).dot(self.normal.xy()) / self.normal.z
     }
@@ -172,6 +172,15 @@ impl RoofFace {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoofShape {
     faces: Vec<RoofFace>,
+    items: Vec<Standing>,
+}
+
+/// An item, as a box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Standing {
+    pub shape: Slat,
+    pub bottom: f32,
+    pub top: f32,
 }
 
 impl Roof {
@@ -220,7 +229,15 @@ impl Roof {
             left.extend(cover(&outline, &part.edge, rim, Some(number)));
             faces = left;
         }
-        RoofShape { faces }
+        let mut shape = RoofShape { faces, items: Vec::new() };
+        let items = self.items.iter().filter_map(|item| {
+            let (bottom, _) = shape.at(item.at)?;
+            let half = item.size.xy() * 0.5;
+            let slat = Slat { middle: item.at, along: Vec2::from_angle(item.turn), half };
+            Some(Standing { shape: slat, bottom, top: bottom + item.size.z })
+        });
+        shape.items = items.collect();
+        shape
     }
 }
 
@@ -349,6 +366,35 @@ impl RoofShape {
     /// How high it is at a place, in the space of the ship, and which way it faces there.
     pub fn at(&self, pos: Vec2) -> Option<(f32, Vec3)> {
         height_at(&self.faces, pos, 1e-3)
+    }
+
+    pub fn items(&self) -> &[Standing] {
+        &self.items
+    }
+
+    /// How high whatever is at a place reaches, items as well.
+    pub fn top_at(&self, pos: Vec2) -> Option<f32> {
+        let items = self.items.iter().filter(|item| item.shape.contains(pos));
+        Some(items.map(|item| item.top).fold(self.at(pos)?.0, f32::max))
+    }
+
+    /// Distance along a line from outside to its surface or to an item.
+    pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        let faces = self.faces.iter().filter_map(|RoofFace { corners, normal, .. }| {
+            let speed = -dir.dot(*normal);
+            let distance = (origin - corners[0]).dot(*normal) / speed;
+            if speed < 1e-6 || distance < 0.0 {
+                return None;
+            }
+            let at = origin + dir * distance;
+            let next = corners.iter().cycle().skip(1);
+            let mut edges = corners.iter().zip(next);
+            edges.all(|(a, b)| (b - a).cross(at - a).dot(*normal) >= -1e-4).then_some(distance)
+        });
+        let items = self.items.iter().filter_map(|Standing { shape, bottom, top }| {
+            shape.raycast_box(origin, dir, *bottom - 1.0, *top)
+        });
+        faces.chain(items).min_by(f32::total_cmp)
     }
 
     /// Of its highest place, without items.

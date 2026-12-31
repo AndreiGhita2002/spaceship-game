@@ -6,8 +6,8 @@ use engine::{Entity, Join, PlayerId};
 use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, Mood, Place, RadarMode, StationKind, Usable, World,
-    guns,
+    DT, Debris, FlightMode, INVENTORY_SLOTS, Layout, Mood, Place, RadarMode, StationKind, Usable,
+    World, climb, guns,
     input::{Event, PlayerInput},
     limbs, minds, rope,
     ship::Hull,
@@ -27,6 +27,9 @@ const KNOCK_SPEED: f32 = 4.0;
 const HATCH_TIME: f32 = 1.2;
 
 /// What the pilots want, for each ship with one.
+/// How far to the side those get at once who are thrown off something on a roof, in metres.
+const ROOF_DROP: f32 = 1.2;
+
 type Controls = BTreeMap<Entity, Steering>;
 
 pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -139,7 +142,7 @@ fn players(
             world.entities.bodies[person].crouching = false;
             continue;
         }
-        if input.jump {
+        if input.jump && !world.climb_up(person, input.movement) {
             world.jump(person);
         }
         let crouched = &mut world.entities.bodies[person].crouching;
@@ -297,18 +300,46 @@ pub(crate) fn walk(
 /// Moves someone along the floor, or over its edge.
 fn go(world: &mut World, person: Entity, step: Vec2) {
     let from = world.entities.places[person];
-    let (to, fall) = world.advance(person, step);
+    let (mut to, mut fall) = world.advance(person, step);
+    // Whoever starts right at the edge of something has no speed yet to get over it.
+    let blocked = to.pos.distance(from.pos + step) > step.length() * 0.3 && step.length() > 1e-4;
+    let crouching = world.entities.bodies[person].crouching;
+    if blocked && fall == limbs::Fall::None && world.in_control(person) {
+        let further = world.advance(person, step.normalize() * 0.1);
+        let down = from.deck == Layout::ROOF && matches!(further.1, limbs::Fall::Onto(_));
+        if down || crouching && matches!(further.1, limbs::Fall::Out(_)) {
+            (to, fall) = further;
+        }
+    }
     if world.grab_from_floor(person, step, to, fall) {
         return;
     }
+    let on_roof = from.deck == Layout::ROOF && to.deck == Layout::ROOF;
+    if on_roof && matches!(fall, limbs::Fall::Onto(_)) {
+        if world.in_control(person) {
+            world.scramble(person, to);
+            return;
+        }
+        // Whoever is thrown stays above steep slopes.
+        if to.pos.distance(from.pos) > ROOF_DROP {
+            return;
+        }
+    }
     let before = world.floor_z(from);
     move_to(world, person, to);
+    if from.deck == Layout::ROOF && to.on == from.on {
+        // They got there at once, but aren't that fast.
+        let vel = &mut world.entities.bodies[person].vel;
+        *vel = vel.clamp_length_max(step.length() / DT);
+    }
     world.drop_off(person, fall);
     if to.on == from.on && matches!(fall, limbs::Fall::None) {
         // Sloping floors don't take those along who are in the air.
         let up = world.floor_z(to) - before;
         let body = &mut world.entities.bodies[person];
-        if body.in_air() && !body.is_lost() && up.abs() > 1e-4 {
+        if body.is_lost() {
+            body.height -= up;
+        } else if body.in_air() && up.abs() > 1e-4 {
             body.height -= up;
             if body.height <= 0.0 {
                 (body.height, body.rise) = (0.0, body.rise.max(0.0));

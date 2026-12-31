@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DECK_HEIGHT, DT, HANGING, Place, PlayerInput, Role, WALL_THICKNESS, World,
+    DECK_HEIGHT, DT, HANGING, Layout, Place, PlayerInput, Role, WALL_THICKNESS, World,
     climb::{self, deck_at},
 };
 
@@ -57,7 +57,7 @@ pub struct Rope {
 pub struct Hook {
     /// In the frame of `Rope::on`.
     pub at: Vec3,
-    /// Away from the wall.
+    /// Away from the wall. Zero for those on a roof.
     pub out: Vec2,
     /// Which segment of wall it is in, as in `Target::Segment`. It comes out when that is destroyed.
     pub segment: Option<usize>,
@@ -104,7 +104,9 @@ impl World {
 
     /// Away from the hull that someone climbs on, or hangs beside.
     pub fn wall_beside(&self, person: Entity) -> Option<Vec2> {
-        let climb = self.entities.bodies.get(person)?.climb.map(|climb| climb.out);
+        let body = self.entities.bodies.get(person)?;
+        // Not those who only climb over something on the roof.
+        let climb = body.climb.filter(|_| !self.is_on_roof(person)).map(|climb| climb.out);
         let rope = self.entities.ropes.get(person).filter(|rope| rope.caught.is_some());
         climb.or_else(|| Some(rope?.hooks.last()?.out))
     }
@@ -172,14 +174,18 @@ pub(crate) fn run(world: &mut World) {
             rope = Rope { on: place.on, hooks: Vec::new(), caught: None };
         }
         lose_hooks(world, &mut rope);
-        if body.climb.is_some() {
+        if body.climb.is_some() || place.deck == Layout::ROOF && !body.is_lost() {
             rope.caught = None;
             follow(world, person, &mut rope);
         } else if body.is_lost() {
             let falling = body.tumble.map_or(0, |tumble| world.tick.saturating_sub(tumble.since));
-            if rope.hooks.is_empty() && falling <= 1 {
+            // From the roof, the rope goes over its rim.
+            let from_roof = rope.hooks.last().is_none_or(|last| last.out == Vec2::ZERO);
+            if from_roof && falling <= 1 {
                 // The one at the edge that they fell from.
-                let hook = world.hook(rope.on, world.harness(person) - Vec3::Z * HARNESS * 0.9);
+                let feet = world.harness(person).z - HARNESS * 0.9;
+                let at = world.harness(person).with_z(feet.min(DECK_HEIGHT));
+                let hook = world.hook(rope.on, at);
                 rope.hooks.push(hook);
             }
             catch(world, person, &mut rope);
@@ -211,19 +217,26 @@ fn lose_hooks(world: &World, rope: &mut Rope) {
 /// Leaves hooks behind while someone climbs, and collects them on the way back.
 fn follow(world: &World, person: Entity, rope: &mut Rope) {
     let at = world.harness(person);
-    let here = || world.hook(rope.on, at + Vec3::Z * 0.3);
-    let Some(out) = world.wall_beside(person) else { return };
+    let on_roof = world.is_on_roof(person);
+    let here = || match on_roof {
+        true => Hook { at: at - Vec3::Z * HARNESS, out: Vec2::ZERO, segment: None },
+        false => world.hook(rope.on, at + Vec3::Z * 0.3),
+    };
+    let out = world.wall_beside(person).unwrap_or(Vec2::ZERO);
+    // Between the wall and the roof there is a corner, too.
+    let same_side = |other: Vec2| match on_roof {
+        true => other == Vec2::ZERO,
+        false => out.dot(other) >= CORNER,
+    };
     if let [.., before, last] = rope.hooks[..]
         && at.distance(before.at) < at.distance(last.at) - COLLECTING
-        && out.dot(before.out) > CORNER
+        && same_side(before.out)
     {
         rope.hooks.pop();
         return;
     }
-    let far = rope
-        .hooks
-        .last()
-        .is_none_or(|last| at.distance(last.at) > SPACING || out.dot(last.out) < CORNER);
+    let far =
+        rope.hooks.last().is_none_or(|last| at.distance(last.at) > SPACING || !same_side(last.out));
     if far {
         let hook = here();
         // Corners that are round need no more than one.
@@ -263,7 +276,7 @@ fn catch(world: &mut World, person: Entity, rope: &mut Rope) {
     let structure = &world.entities.structures[place.on];
     let layout = &structure.layout;
     let deck = deck_at(layout, feet);
-    let beside = feet < DECK_HEIGHT && at.z + 0.5 > climb::bottom(layout);
+    let beside = feet < structure.way_up(at.truncate()).0 && at.z + 0.5 > climb::bottom(layout);
     if let Some(hold) = climb::outside(structure, deck, at.truncate()).filter(|_| beside) {
         let push = (hold.pos - at.truncate()).clamp_length_max(CLEARING * DT);
         at += push.extend(0.0);

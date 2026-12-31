@@ -9,8 +9,8 @@ use engine::{Entity, Join};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    AGENT_RADIUS, Body, DT, Event, Feet, Foot, Frame, GRAVITY, Parts, Phase, Piece, Place, Role,
-    Tumble, World, after_armour, systems,
+    AGENT_RADIUS, Body, DT, Event, Feet, Foot, Frame, GRAVITY, Layout, Parts, Phase, Piece, Place,
+    Role, Tumble, World, after_armour, systems,
 };
 
 /// How quickly pieces on the floor stop sliding, in metres per second squared.
@@ -397,25 +397,33 @@ impl World {
     fn fall(&self, edge: Place, goal: Place) -> Option<(Place, Fall)> {
         let (frames, structures) = (&self.entities.frames, &self.entities.structures);
         let (frame, nav) = (&frames[edge.on], &structures[edge.on].nav);
-        let ledge = nav.ledge_at(goal.point(), nav.height(edge.point()), self.gates(edge.on))?;
         // Something else may be in the way, like the hull of a ship.
         let ahead = (goal.pos - edge.pos).normalize_or_zero();
         let room = AGENT_RADIUS * 0.95;
         if self.level(edge, frame).raycast(edge.pos, ahead, room, |_| true) < room {
             return None;
         }
+        let (outside, goal) = if edge.deck == Layout::ROOF {
+            match self.over_roof_edge(edge, goal.pos)? {
+                (rim, Fall::Out(_)) => (true, rim),
+                below => return Some(below),
+            }
+        } else {
+            let height = nav.height(edge.point());
+            (nav.ledge_at(goal.point(), height, self.gates(edge.on))?.outside, goal)
+        };
         let height = self.floor_z(edge);
         let at = frame.to_world(goal.pos.extend(0.0)).truncate().extend(height);
         let below = (frames, structures).join().filter_map(|(on, (frame, structure))| {
-            let (point, z) = structure.nav.floor_below(frame.to_local(at), self.gates(on))?;
+            let (point, z) = structure.floor_below(frame.to_local(at), self.gates(on))?;
             Some((Place { on, deck: point.deck, pos: point.pos }, height - z - frame.pos.z))
         });
         match below.min_by(|a, b| a.1.total_cmp(&b.1)) {
             // Outside they could still get past what is right below.
-            Some((place, drop)) if !ledge.outside || drop <= HARD_LANDING => {
+            Some((place, drop)) if !outside || drop <= HARD_LANDING => {
                 Some((place, Fall::Onto(drop)))
             }
-            _ => ledge.outside.then_some((goal, Fall::Out(ahead))),
+            _ => outside.then_some((goal, Fall::Out(ahead))),
         }
     }
 
@@ -429,7 +437,7 @@ impl World {
         let start = at.extend(floor + before + 0.1);
         let all = (&self.entities.frames, &self.entities.structures).join();
         let floors = all.filter_map(|(on, (frame, structure))| {
-            let below = structure.nav.floor_below(frame.to_local(start), self.gates(on));
+            let below = structure.floor_below(frame.to_local(start), self.gates(on));
             let (point, z) = below?;
             Some((Place { on, deck: point.deck, pos: point.pos }, z + frame.pos.z))
         });

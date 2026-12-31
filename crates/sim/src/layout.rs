@@ -452,6 +452,9 @@ use Gap::{Door, Low, Monitor, Window};
 const CURVE: f32 = 4.0;
 
 impl Layout {
+    /// The number of the roof, for a `Place` on it. It is above deck 0, but isn't one of `decks`.
+    pub const ROOF: usize = 255;
+
     pub(crate) fn new(outline: Vec<Vec2>, decks: Vec<Deck>) -> Self {
         let min = outline.iter().copied().reduce(Vec2::min).unwrap_or_default();
         let max = outline.iter().copied().reduce(Vec2::max).unwrap_or_default();
@@ -538,7 +541,7 @@ impl Layout {
     /// The number of the first segment of a deck, when counting those of all decks. That is also its
     /// place in `Walls`, and its gate in the navmesh.
     pub fn first_segment(&self, deck: usize) -> usize {
-        self.decks[..deck].iter().map(|deck| deck.segments.len()).sum()
+        self.decks.iter().take(deck).map(|deck| deck.segments.len()).sum()
     }
 
     /// All segments, and which deck they are on, in the order of their numbers.
@@ -596,11 +599,15 @@ impl Layout {
     }
 
     /// Height of a deck's floor.
+    /// Of the roof, that is its rim.
     pub fn deck_z(deck: usize) -> f32 {
+        if deck == Self::ROOF {
+            return DECK_HEIGHT;
+        }
         -(deck as f32) * DECK_HEIGHT
     }
 
-    /// The floor of this layout. Nothing else should care which shapes it was made from. Segments of
+    /// The floor of this layout, without the roof. Nothing else should care which shapes it was made from. Segments of
     /// walls are gates, with the number of the segment, and the hatches come after them.
     pub fn nav_mesh(&self) -> NavMesh {
         if let Some(burrow) = &self.burrow {

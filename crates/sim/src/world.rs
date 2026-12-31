@@ -371,15 +371,17 @@ impl World {
     /// The walls around a place that can stop sight or bullets, on everything at the same height.
     /// Positions are relative to `base`.
     pub fn level(&self, place: Place, base: &Frame) -> Level {
-        self.level_between(self.level_z(place.on, place.deck), SAME_LEVEL, base)
+        let eyes = self.entities.frames[place.on].pos.z + self.eyes_at(place);
+        self.level_between(self.level_z(place.on, place.deck), SAME_LEVEL, eyes, base)
     }
 
     /// Like `level`, for someone who is falling past decks, by the height of their feet in the world.
     pub fn level_at(&self, height: f32, base: &Frame) -> Level {
-        self.level_between(height, DECK_HEIGHT * 0.5, base)
+        self.level_between(height, DECK_HEIGHT * 0.5, height + 1.2, base)
     }
 
-    fn level_between(&self, height: f32, reach: f32, base: &Frame) -> Level {
+    /// `eyes` is how high those are who look over what is on roofs.
+    fn level_between(&self, height: f32, reach: f32, eyes: f32, base: &Frame) -> Level {
         let mut pieces = Vec::new();
         for (on, (frame, structure)) in (&self.entities.frames, &self.entities.structures).join() {
             for index in 0..structure.layout.decks.len() {
@@ -390,9 +392,17 @@ impl World {
                         frame: frame.seen_from(base),
                         floor: Layout::deck_z(index),
                         blocks,
-                        tunnels: structure.tunnels.is_some().then(|| structure.clone()),
+                        roof: None,
                     });
                 }
+            }
+            if structure.roof.is_some() && (self.level_z(on, Layout::ROOF) - height).abs() < reach {
+                pieces.push(LevelPiece {
+                    frame: frame.seen_from(base),
+                    floor: Layout::deck_z(Layout::ROOF),
+                    blocks: self.roof_blocks(on, eyes - frame.pos.z),
+                    roof: Some(structure.clone()),
+                });
             }
         }
         Level { pieces }
@@ -403,9 +413,7 @@ impl World {
         let mut blocks = self.blocks(on, deck);
         blocks.extend(self.closed_doors(on, deck));
         let floor = Layout::deck_z(deck);
-        let structure = &self.entities.structures[on];
-        let tunnels = structure.tunnels.is_some().then(|| structure.clone());
-        Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks, tunnels }] }
+        Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks, roof: None }] }
     }
 
     fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Block> + '_ {
@@ -576,14 +584,8 @@ struct LevelPiece {
     /// Height of the floor in that frame.
     floor: f32,
     blocks: Vec<Block>,
-    /// With more walls, if it has `Tunnels`.
-    tunnels: Option<Structure>,
-}
-
-impl LevelPiece {
-    fn tunnels(&self) -> Option<&Tunnels> {
-        self.tunnels.as_ref()?.tunnels.as_ref()
-    }
+    /// For the roof of this, whose exact shape stops bullets.
+    roof: Option<Structure>,
 }
 
 impl Level {
@@ -614,14 +616,15 @@ impl Level {
         max: f32,
         height: impl Fn(BlockKind) -> f32,
     ) -> f32 {
-        self.pieces.iter().fold(max, |max, piece| {
-            let LevelPiece { frame, floor, blocks, .. } = piece;
+        self.pieces.iter().fold(max, |max, LevelPiece { frame, floor, blocks, roof }| {
             let origin = frame.to_local(origin);
             let dir = frame.turn_to_local(dir.truncate()).extend(dir.z);
-            let max = piece.tunnels().map_or(max, |tunnels| {
-                let origin = origin - Vec3::Z * floor;
-                tunnels.raycast_box(origin, dir, max, height(BlockKind::Wall))
-            });
+            if let Some(roof) = roof {
+                let shape = roof.roof.as_ref();
+                return shape
+                    .and_then(|shape| shape.raycast(origin, dir))
+                    .map_or(max, |d| d.min(max));
+            }
             blocks
                 .iter()
                 .filter_map(|block| {

@@ -12,7 +12,9 @@ use std::{
 
 use engine::net::{Client, Listener, Server, Socket, memory_pair};
 use glam::{Vec2, vec2};
-use sim::{Biome, BodyPlan, DT, Floorplan, Frame, Place, TICK_RATE, World, creatures};
+use sim::{
+    Biome, BodyPlan, DT, FlightMode, Floorplan, Frame, Layout, Place, TICK_RATE, World, creatures,
+};
 use winit::keyboard::KeyCode;
 
 use crate::{
@@ -34,7 +36,7 @@ const HELP: &str = "\
 Usage: spaceship [options]
 
 Starting point:
-  --deck N            start on this deck (0 is the top one)
+  --deck N            start on this deck (0 is the top one, or `roof`)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --outside           start on the platform outside; --pos is then relative to it
   --floorplan NAME    fly a ship built from this floorplan: freighter, or a file from the editor
@@ -255,7 +257,7 @@ fn world(options: &Options) -> Result<World, String> {
     }
     spawn.pos = options.pos.unwrap_or(spawn.pos);
     let layout = &world.entities.structures[spawn.on].layout;
-    if spawn.deck >= layout.decks.len() {
+    if spawn.deck >= layout.decks.len() && spawn.deck != Layout::ROOF {
         return Err(format!("there are only {} decks, counted from 0", layout.decks.len()));
     }
     if !layout.covers(spawn.pos) {
@@ -375,7 +377,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--connect" => options.connect = Some(value()?),
             "--heading" => options.heading = number::<f32>(&value()?)?.to_radians(),
             "--debug" => options.debug = true,
-            "--deck" => options.deck = Some(number(&value()?)?),
+            "--deck" => {
+                let deck = value()?;
+                options.deck = Some(if deck == "roof" { Layout::ROOF } else { number(&deck)? });
+            }
             "--pos" => {
                 let [x, y] = pair(&value()?, ',')?;
                 options.pos = Some(vec2(x, y));

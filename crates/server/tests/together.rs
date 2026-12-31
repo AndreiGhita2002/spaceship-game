@@ -10,7 +10,7 @@ use std::{
 };
 
 use engine::net::{Client, Connection, Listener, Server, Socket, Status, memory_pair};
-use glam::vec2;
+use glam::{Vec2, vec2};
 use sim::{Biome, DT, Entity, Event, Place, PlayerInput, World};
 
 /// Starts a server that ends with the test program, and returns its address.
@@ -188,14 +188,14 @@ fn climbing_is_predicted_too() {
     let mut client = Client::<World>::new(ours);
     server.tick();
     client.receive();
-    let (mut climbed, mut dangled) = (0, 0);
-    for tick in 0..1100 {
+    let (mut climbed, mut dangled, mut walked) = (0, 0, 0);
+    for tick in 0..1800 {
         let input = match tick {
             0..18 => PlayerInput { movement: vec2(1.0, 0.0), ..Default::default() },
             18..100 => {
                 PlayerInput { movement: vec2(0.0, -1.0), crouch: true, ..Default::default() }
             }
-            100..400 => PlayerInput { climb: vec2(-0.6, 0.8), ..Default::default() },
+            100..400 => PlayerInput { climb: vec2(-0.6, 0.3), ..Default::default() },
             400..405 => PlayerInput { jump: true, ..Default::default() },
             405..500 => PlayerInput { crouch: tick > 415, ..Default::default() },
             // Then the same with a rope.
@@ -203,7 +203,13 @@ fn climbing_is_predicted_too() {
             501..700 => PlayerInput { climb: vec2(-0.9, -0.1), ..Default::default() },
             700..702 => PlayerInput { jump: true, ..Default::default() },
             702..850 => PlayerInput::default(),
-            _ => PlayerInput { climb: vec2(0.3, 1.0), ..Default::default() },
+            850..1500 => PlayerInput { climb: vec2(0.3, 1.0), ..Default::default() },
+            // Around on the roof.
+            _ => PlayerInput {
+                movement: Vec2::from_angle(tick as f32 * 0.02),
+                jump: tick % 50 == 0,
+                ..Default::default()
+            },
         };
         client.send(input);
         server.tick();
@@ -214,8 +220,9 @@ fn climbing_is_predicted_too() {
         let me = predicted.player(client.me().unwrap()).unwrap();
         dangled += u32::from(predicted.is_dangling(me));
         climbed += u32::from(predicted.is_climbing(me));
+        walked += u32::from(predicted.is_on_roof(me) && predicted.in_control(me));
     }
-    assert!(climbed > 700 && dangled > 140, "{climbed} {dangled}");
+    assert!(climbed > 700 && dangled > 140 && walked > 250, "{climbed} {dangled} {walked}");
 }
 
 #[cfg(unix)]

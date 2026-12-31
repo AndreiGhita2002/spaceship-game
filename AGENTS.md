@@ -203,20 +203,27 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   oldest ones come out, so that it moves along. Nobody can untie while they hang on it. Try crashes with `--cruise 45`. Those who
   fall hang on the last one (`Rope::caught`), and winch themselves up. A hook comes out when its segment is destroyed. All of it is in the
   space of the ship, so flying doesn't swing anyone.
-- There is no roof to stand on yet: `World::climb_over` is where getting onto it belongs.
+- People get onto the roof at the top of the wall (`World::climb_over`), and back by crouching at the rim. See Roofs.
 - `hanging.rs` has the poses, also for hanging on a rope, from `BodyPlan::climbing`. Ropes are drawn by `ropes.rs`. Climbers have a lamp, as it is dark outside (`LAMP` in `game.rs`).
 
 ### Roofs
 - `Layout::roof` (`roof.rs` in the sim) describes the roof of a ship: how the hull goes on inwards from its rim (`RoofEdge`), raised parts and
   items. The rim is the outline of the hull at `DECK_HEIGHT`. Surfaces outside have none.
 - `Structure::roof` is its shape on that hull: flat, convex faces, and `RoofShape::at` for the height and direction of any place. The faces of one part
-  share their corners. All but upright ones are gentle enough to walk on by default (`RoofFace::is_walkable`), but so far nothing collides with roofs,
-  and whoever falls onto a ship still lands inside it.
+  share their corners. All but upright ones are gentle enough to walk on by default (`RoofFace::is_walkable`), but but nothing but people and shots collides with roofs.
 - They come from the `Floorplan`. `Roof::problems` finds what is wrong with them and where, also for the editor.
 - Items on roofs are placeholders in `roof.rs` of the renderer (`Scene::add_roof_item`), and so are the thin plates all over them, which are
   decorations.
 - `Roof::idea` makes one up from the hull and a seed. The editor suggests those.
 - `roof_handles.rs` has the arrows in the picture of the game.
+- People walk on it (`roof_walk.rs`). It is a level of its own: `Place::deck` is `Layout::ROOF`, which is no index into `Layout::decks`, so use
+  `get`. Its floor is in the navmesh, apart from `is_connected`, and stays `AGENT_RADIUS` away from what is higher. It has no
+  `NavMesh::ledges`: `World::over_roof_edge` finds the edges, because people can stand right at them.
+- Jumping against something on it climbs onto or over it (`World::climb_up`), so nobody gets stuck. Walking off a raised part climbs down
+  by itself (`World::scramble`), and over the rim people fall. Nobody falls through a roof (`Plan::floor_below`).
+- To those on it, the ship is closed, and it is as dangerous as the rest of the outside. People on the roof and those inside, or on the
+  walls below, neither see nor shoot each other (`same_level`), and enemies don't get up there. Low things on it hide nobody (`World::roof_blocks`).
+  Try it with `--deck roof`.
 - In the editor the roof is open while `ShipView::roof` is set. Its tools are in `roof.rs` of the editor, and the changes in `roof_plan.rs`,
   which also makes them on the other side of the ship.
 - Roofs must never depend on what rooms became, or they would show it from outside. They have no damage.

@@ -90,7 +90,11 @@ impl World {
     pub(crate) fn breath(&self, person: Entity) -> f32 {
         let entities = &self.entities;
         let on = entities.places.get(person).and_then(|place| entities.ships.get(place.on));
-        let Some(ship) = on.filter(|_| !entities.bodies[person].is_overboard()) else { return 1.0 };
+        let Some(ship) =
+            on.filter(|_| !entities.bodies[person].is_overboard() && !self.is_on_roof(person))
+        else {
+            return 1.0;
+        };
         BREATHLESS + (1.0 - BREATHLESS) * (ship.air / THIN_AIR).clamp(0.0, 1.0)
     }
 

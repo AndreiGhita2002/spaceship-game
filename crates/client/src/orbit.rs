@@ -43,8 +43,9 @@ fn wrap(angle: f32) -> f32 {
 }
 
 impl Orbit {
-    /// `wall` is the way to the wall that the player holds on to, as an angle.
-    pub fn update(&mut self, turning: Turning, wall: Option<f32>, dt: f32) {
+    /// `wall` is the way to the wall that the player holds on to, as an angle, and `climbing` is whether they still
+    /// need to see it from low down.
+    pub fn update(&mut self, turning: Turning, wall: Option<f32>, climbing: bool, dt: f32) {
         self.stepped *= (-dt * 4.0).exp();
         if wall.is_none() || self.wall.is_none() {
             self.aside = 0.0;
@@ -59,7 +60,7 @@ impl Orbit {
         let speed = if self.low > 0.0 && !turning.back { TO_WALL } else { BACK };
         self.now += wrap(goal - self.now) * (1.0 - (-dt * speed).exp());
         self.now = wrap(self.now);
-        let low = if wall.is_some() { 1.0 } else { 0.0 };
+        let low = if wall.is_some() && climbing { 1.0 } else { 0.0 };
         self.low += (low - self.low).clamp(-dt / LOWER_TIME, dt / LOWER_TIME);
     }
 
@@ -92,18 +93,18 @@ mod tests {
     fn it_stays_where_it_was_turned_until_it_is_turned_back() {
         let mut orbit = Orbit::default();
         for _ in 0..10 {
-            orbit.update(Turning { by: 0.4, back: false }, None, 0.01);
+            orbit.update(Turning { by: 0.4, back: false }, None, false, 0.01);
         }
         for _ in 0..100 {
-            orbit.update(Turning::default(), None, 0.1);
+            orbit.update(Turning::default(), None, false, 0.1);
         }
         assert!((wrap(orbit.yaw() - CAMERA_YAW + 4.0)).abs() < 1e-3, "{}", orbit.yaw());
         let mut last = orbit.yaw();
-        orbit.update(Turning { by: 0.0, back: true }, None, 0.01);
+        orbit.update(Turning { by: 0.0, back: true }, None, false, 0.01);
         for _ in 0..200 {
             assert!(wrap(orbit.yaw() - last).abs() < 0.3, "without jumps");
             last = orbit.yaw();
-            orbit.update(Turning::default(), None, 0.01);
+            orbit.update(Turning::default(), None, false, 0.01);
         }
         assert!((orbit.yaw() - CAMERA_YAW).abs() < 1e-3);
     }
@@ -111,13 +112,13 @@ mod tests {
     #[test]
     fn it_faces_the_wall_while_climbing_and_then_goes_back() {
         let mut orbit = Orbit::default();
-        orbit.update(Turning { by: 0.3, back: false }, None, 0.01);
+        orbit.update(Turning { by: 0.3, back: false }, None, false, 0.01);
         let (before, usual) = (orbit.yaw(), 0.9);
         let mut last = (before, usual);
         let mut run = |orbit: &mut Orbit, turning: Turning, wall: Option<f32>| {
-            orbit.update(turning, wall, 0.01);
+            orbit.update(turning, wall, true, 0.01);
             for _ in 0..400 {
-                orbit.update(Turning::default(), wall, 0.01);
+                orbit.update(Turning::default(), wall, true, 0.01);
                 let now = (orbit.yaw(), orbit.elevation(usual, 0.5));
                 assert!(wrap(now.0 - last.0).abs() < 0.3 && (now.1 - last.1).abs() < 0.03);
                 last = now;

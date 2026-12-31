@@ -45,13 +45,20 @@ const DARK: f32 = 25.0;
 const DANGER_TIME: f32 = 1.5;
 /// Where the lamps of climbers are: away from the hull, and above their feet, in metres.
 const LAMP: Vec2 = vec2(0.9, 1.9);
+/// The range and power of those on roofs, where there is more to light up.
+const ROOF_LAMP: (f32, f32) = (-15.0, 1.3);
 /// Seconds for the roof of a ship to appear after leaving it, or to disappear.
 const ROOF_TIME: f32 = 0.35;
+
+/// Whether someone is on one of the decks of what they are on, and not on its outside.
+fn on_a_deck(world: &World, who: Entity) -> bool {
+    !world.entities.bodies[who].is_overboard() && !world.is_on_roof(who)
+}
 
 /// How dangerous it is where someone is, 0 or 1. For now only ships are safe.
 fn danger(world: &World, who: Entity) -> f32 {
     let on = world.entities.places[who].on;
-    let aboard = world.entities.ships.has(on) && !world.entities.bodies[who].is_overboard();
+    let aboard = world.entities.ships.has(on) && on_a_deck(world, who);
     if aboard { 0.0 } else { 1.0 }
 }
 
@@ -337,7 +344,12 @@ impl Game {
             *time_left > 0.0
         });
         self.shake *= (-dt * 6.0).exp();
-        self.orbit.update(input.take_turning(screen.y), self.wall_ahead(), dt);
+        // Whoever falls off still sees the wall, to get hold of it again. And up on the roof, the view doesn't
+        // turn, so that the same key leads further away from the rim.
+        let falling = self.world().entities.bodies[self.me()].is_lost();
+        let on_roof = self.world().is_on_roof(self.me());
+        self.wall = self.wall_ahead().or(self.wall.filter(|_| falling || on_roof));
+        self.orbit.update(input.take_turning(screen.y), self.wall, !on_roof || falling, dt);
         self.elevation = {
             let [usual, low] = [settings.camera_angle, settings.climb_angle].map(f32::to_radians);
             self.orbit.elevation(usual, low)
@@ -671,8 +683,8 @@ impl Game {
         let mut shown = Vec::new();
         for (i, (on, frame)) in structures.iter().enumerate() {
             let layout = &entities.structures[*on].layout;
-            // Those who climb outside or fell off aren't really on a deck.
-            let on_deck = *on == place.on && !entities.bodies[me].is_overboard();
+            // Those who climb outside, stand on the roof or fell off aren't really on a deck.
+            let on_deck = *on == place.on && on_a_deck(view, me);
             let looks = [eye, self.camera(eye, screen).eye];
             let viewer = viewer(
                 layout,
@@ -690,7 +702,7 @@ impl Game {
             let roof = self.roofs.entry(*on).or_insert(goal);
             *roof += (goal - *roof).clamp(-dt / ROOF_TIME, dt / ROOF_TIME);
             let roof = *roof;
-            let aboard = entities.ships.has(place.on) && !entities.bodies[me].is_overboard();
+            let aboard = entities.ships.has(place.on) && on_a_deck(view, me);
             let hull = if aboard { Layer::Outside } else { Layer::Hull };
             shown.push(Shown {
                 on: *on,
@@ -892,10 +904,12 @@ impl Game {
         });
         // It is dark outside, so climbers have lamps.
         let lamps = entities.places.iter().filter_map(|(who, there)| {
-            let out = view.wall_beside(who)?;
+            let out = view.wall_beside(who).or(view.is_on_roof(who).then_some(Vec2::ZERO))?;
             let there = Place { pos: there.pos + out * LAMP.x, ..*there };
             let at = there.pos.extend(view.feet_z(who) + LAMP.y);
-            shows(view, place, there, at).then_some((there, at, -8.0, Vec3::new(0.8, 0.7, 0.52)))
+            let (range, power) = if view.is_on_roof(who) { ROOF_LAMP } else { (-8.0, 0.8) };
+            let color = Vec3::new(1.0, 0.88, 0.65) * power;
+            shows(view, place, there, at).then_some((there, at, range, color))
         });
         for (there, at, range, color) in flashes.take(1).chain(lamps.take(2)) {
             let Some((_, frame)) = structures.iter().find(|(other, _)| *other == there.on) else {
@@ -1093,7 +1107,8 @@ impl Game {
     /// Those on the deck of the player.
     fn panels_nearby(&self, view: &World) -> impl Iterator<Item = PanelId> + use<> {
         let place = view.entities.places[self.me()];
-        let count = view.entities.structures[place.on].layout.decks[place.deck].panels.len();
+        let deck = view.entities.structures[place.on].layout.decks.get(place.deck);
+        let count = deck.map_or(0, |deck| deck.panels.len());
         (0..count).map(move |index| PanelId { on: place.on, deck: place.deck, index })
     }
 
@@ -1285,7 +1300,7 @@ mod tests {
             let platform = world.surfaces().next().unwrap();
             world.spawn = Place { on: platform, deck: 0, pos: vec2(-2.0, 0.0) };
             let mut game = Game::alone(world);
-            game.orbit.update(Turning { by: turn, back: false }, None, 0.0);
+            game.orbit.update(Turning { by: turn, back: false }, None, false, 0.0);
             let (mut input, mut settings) = (Input::default(), Settings::default());
             input.cursor = screen * vec2(0.5, 0.2);
             input.key(KeyCode::KeyW, true);
@@ -1332,7 +1347,7 @@ mod tests {
         assert!(game.world().is_climbing(game.me()));
         for behind in [false, true] {
             if behind {
-                game.orbit.update(Turning { by: PI, back: false }, game.wall_ahead(), 0.0);
+                game.orbit.update(Turning { by: PI, back: false }, game.wall_ahead(), true, 0.0);
             }
             let screen = Vec2::from_angle(game.orbit.yaw());
             let before = game.my_place().pos;

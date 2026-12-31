@@ -41,7 +41,7 @@ pub fn prompt(world: &World, me: Entity) -> Option<String> {
     if !world.alive(me) {
         return None;
     }
-    if body.climb.is_some() {
+    if body.climb.is_some() && !world.is_on_roof(me) {
         if world.way_in(me).is_some() {
             return Some(format!("[{INTERACT_NAME}] Climb in"));
         }
@@ -62,5 +62,9 @@ pub fn prompt(world: &World, me: Entity) -> Option<String> {
     if body.is_lost() {
         return world.can_grab(me).then(|| format!("[{CROUCH_NAME}] Grab the hull!"));
     }
-    world.can_climb_out(me).then(|| format!("Hold [{CROUCH_NAME}] to climb out over the edge"))
+    if world.can_climb_up(me) {
+        return Some(keybinds.prompt(Action::Jump, "Climb over"));
+    }
+    let crouch = keybinds.name(Action::Crouch);
+    world.can_climb_out(me).then(|| format!("Hold [{crouch}] to climb out over the edge"))
 }

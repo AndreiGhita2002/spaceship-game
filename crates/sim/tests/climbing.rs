@@ -43,6 +43,17 @@ fn on_hull() -> (World, Entity) {
     (world, me)
 }
 
+/// As far up the wall as they get without going over its edge.
+fn to_the_top(world: &mut World, me: Entity) {
+    for _ in 0..12 * TICK_RATE {
+        if world.is_climbing(me) && world.feet_z(me) > 1.1 {
+            return;
+        }
+        run(world, 0.02, &climb(0.0, 1.0));
+    }
+    panic!("stuck at {}, climbing: {}", world.feet_z(me), world.is_climbing(me));
+}
+
 fn away(world: &World, me: Entity) -> f32 {
     let place = world.entities.places[me];
     let outline = &world.entities.structures[place.on].layout.outline;
@@ -105,14 +116,14 @@ fn people_climb_out_of_a_hatch_and_all_around_the_ship() {
 #[test]
 fn walls_end_and_bodies_stay_off_the_engines() {
     let (mut world, me) = on_hull();
-    run(&mut world, 6.0, &climb(0.0, 1.0));
+    to_the_top(&mut world, me);
     let high = world.feet_z(me);
     assert!((0.8..1.4).contains(&high), "{high}");
     assert_eq!(world.entities.places[me].deck, 0, "beside the upper deck");
     run(&mut world, 6.0, &climb(0.0, -1.0));
     assert!((world.feet_z(me) + 2.5).abs() < 0.01 && world.is_climbing(me));
     // Above the engines, and then down.
-    run(&mut world, 6.0, &climb(0.0, 1.0));
+    to_the_top(&mut world, me);
     while world.entities.places[me].pos.y > -10.4 || world.entities.places[me].pos.x > 3.2 {
         run(&mut world, 0.05, &climb(-1.0, 0.0));
     }
@@ -410,10 +421,32 @@ fn nobody_unties_themselves_while_hanging() {
         run(&mut world, 0.02, &tie());
         assert!(world.is_dangling(me));
     }
-    run(&mut world, 5.0, &climb(0.0, 1.0));
-    assert!(world.is_climbing(me));
+    to_the_top(&mut world, me);
     run(&mut world, 0.02, &tie());
     assert_eq!(world.rope_left(me), None, "but it works on the wall");
+}
+
+#[test]
+fn climbers_get_over_and_past_thrusters() {
+    // Next to the one at the stern, and then the one at the bow.
+    for (way, target) in [(-1.0, vec2(6.0, -8.5)), (1.0, vec2(5.9, 6.8))] {
+        let (mut world, me) = on_hull();
+        to_the_top(&mut world, me);
+        while (world.entities.places[me].pos.y - target.y) * way < -0.05 {
+            run(&mut world, 0.02, &climb(way, 0.0));
+        }
+        // Down over it.
+        run(&mut world, 5.0, &climb(0.0, -1.0));
+        assert_eq!(world.entities.places[me].deck, 1);
+        assert!(away(&world, me) > 0.9, "in front of it: {}", away(&world, me));
+        // Past it.
+        run(&mut world, 2.0, &climb(way, 0.0));
+        assert!((away(&world, me) - 0.5).abs() < 0.03 && world.is_climbing(me));
+        // And over it, back up.
+        run(&mut world, 2.0, &climb(-way, 0.0));
+        to_the_top(&mut world, me);
+        assert_eq!(world.entities.places[me].deck, 0);
+    }
 }
 
 /// Whether they are in the hull.
@@ -443,8 +476,7 @@ fn the_rope_catches_people_who_can_climb_back() {
         let hook = world.entities.ropes[me].hooks.last().unwrap().at;
         assert!(world.harness(me).z < hook.z && hook.z - world.harness(me).z < 4.0, "{place:?}");
 
-        run(&mut world, 8.0, &climb(0.0, 1.0));
-        assert!(world.is_climbing(me), "{:?} {}", world.entities.places[me], world.feet_z(me));
+        to_the_top(&mut world, me);
     }
 }
 
@@ -460,8 +492,7 @@ fn people_who_step_over_an_edge_are_caught_there() {
     let before = world.feet_z(me);
     run(&mut world, 1.0, &climb(0.0, -1.0));
     assert!(world.feet_z(me) < before - 0.7);
-    run(&mut world, 10.0, &climb(0.0, 1.0));
-    assert!(world.is_climbing(me));
+    to_the_top(&mut world, me);
 }
 
 #[test]

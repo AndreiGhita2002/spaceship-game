@@ -66,7 +66,7 @@ whole_components!(
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub on: Entity,
-    /// Index into `Layout::decks`.
+    /// Index into `Layout::decks`, or `Layout::ROOF`.
     pub deck: usize,
     pub pos: Vec2,
 }
@@ -95,7 +95,7 @@ pub struct Plan {
     pub nav: NavMesh,
     /// The floor of each deck in convex pieces, for drawing it, and which room each is in.
     pub floors: Vec<Vec<(Shape, Option<usize>)>>,
-    /// Only visual so far.
+    /// What it is like up there, for walking, shooting and drawing.
     pub roof: Option<RoofShape>,
     /// What others bump into, in convex pieces.
     pub(crate) shell: Vec<Shape>,
@@ -128,8 +128,9 @@ impl Structure {
 
     pub fn new(layout: Layout) -> Self {
         let floors = (0..layout.decks.len()).map(|deck| layout.floor(deck)).collect();
-        let (nav, shell) = (layout.nav_mesh(), layout.shell());
+        let (mut nav, shell) = (layout.nav_mesh(), layout.shell());
         let roof = layout.roof.as_ref().map(|roof| roof.shape(&layout.outline));
+        nav.add(roof.as_ref().map(RoofShape::floor).unwrap_or_default());
         Self(Arc::new(Plan { layout, nav, floors, roof, shell }))
     }
 
@@ -138,7 +139,8 @@ impl Structure {
         let Plan { layout, nav, floors, shell, .. } = &**self;
         let shape = roof.as_ref().map(|roof| roof.shape(&layout.outline));
         let layout = Layout { roof, ..layout.clone() };
-        let (nav, floors, shell) = (nav.clone(), floors.clone(), shell.clone());
+        let (mut nav, floors, shell) = (nav.without_roof(), floors.clone(), shell.clone());
+        nav.add(shape.as_ref().map(RoofShape::floor).unwrap_or_default());
         Self(Arc::new(Plan { layout, nav, floors, roof: shape, shell }))
     }
 }

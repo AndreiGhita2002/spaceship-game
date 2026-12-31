@@ -390,6 +390,10 @@ fn thing_visibility(p: vec3<f32>) -> f32 {
 
 // Ships from outside are tall, so there is a hole in them around players who are behind them.
 fn hides_player(p: vec3<f32>, pixel: vec2<f32>) -> bool {
+    // The camera is above them, so nothing lower than their feet is in the way, like the roof that they stand on.
+    if p.z < globals.params.z + 0.1 {
+        return false;
+    }
     let to_player = vec3<f32>(globals.viewer.xy, globals.params.z + 0.7) - globals.camera.xyz;
     let to_pixel = p - globals.camera.xyz;
     let ahead = normalize(to_player);

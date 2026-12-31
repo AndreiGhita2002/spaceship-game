@@ -29,6 +29,8 @@ mod radar;
 mod rng;
 mod roof;
 mod roof_ideas;
+mod roof_walk;
+mod rope;
 mod sector;
 mod sector_plan;
 mod shapes;
@@ -73,7 +75,10 @@ pub use noises::{Noise, NoiseKind};
 pub use pose::{Limb, Pose};
 pub use radar::{Blip, Radar, RadarMode};
 pub use rng::Rng;
-pub use roof::{Roof, RoofEdge, RoofFace, RoofItem, RoofItemKind, RoofPart, RoofPlace, RoofShape};
+pub use roof::{
+    Roof, RoofEdge, RoofFace, RoofItem, RoofItemKind, RoofPart, RoofPlace, RoofShape, Standing,
+};
+pub use rope::{Caught, Hook, Rope};
 pub use sector::SectorNode;
 pub use sector_plan::{Exit, SectorPlan};
 pub use ship::{FlightMode, Ship};

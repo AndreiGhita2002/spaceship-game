@@ -9,12 +9,12 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
-use crate::{Rect, burrow::Grounds, grid::Grid};
+use crate::Layout;
 
 /// The widest body that fits everywhere on the mesh.
 pub const AGENT_RADIUS: f32 = 0.4;
 /// Floors that meet with a bigger difference in height than this are not connected.
-const MAX_STEP: f32 = 0.1;
+pub(crate) const MAX_STEP: f32 = 0.1;
 /// Distances smaller than this, in metres, are rounding errors.
 const TOLERANCE: f32 = 1e-3;
 /// Meshes with more polygons than this have a `Grid`.
@@ -107,6 +107,14 @@ impl NavPolygon {
         self.corners.iter().zip(next).map(|(a, b)| (a.xy(), b.xy()))
     }
 
+    /// With a margin for rounding errors.
+    fn bounds(&self) -> (Vec2, Vec2) {
+        let corners = || self.corners.iter().map(|corner| corner.xy());
+        let min = corners().fold(Vec2::INFINITY, Vec2::min);
+        let max = corners().fold(Vec2::NEG_INFINITY, Vec2::max);
+        (min - TOLERANCE * 2.0, max + TOLERANCE * 2.0)
+    }
+
     fn contains(&self, p: Vec2) -> bool {
         self.edges().all(|(a, b)| (b - a).perp_dot(p - a) >= 0.0)
     }
@@ -132,27 +140,43 @@ impl NavPolygon {
 impl NavMesh {
     /// Connects polygons wherever their edges touch, even if only partly.
     pub fn new(polygons: Vec<NavPolygon>) -> Self {
-        let areas = || polygons.iter().map(NavPolygon::around).collect::<Vec<_>>();
-        let grid = (polygons.len() > LARGE).then(|| Grid::new(&areas()));
-        let links = (0..polygons.len())
-            .map(|from| {
-                let near = near(&grid, polygons.len(), polygons[from].around().grow(TOLERANCE));
-                let others = near.filter(|to| *to != from);
-                others.flat_map(|to| find_links(&polygons, from, to)).collect()
-            })
-            .collect();
-        Self { polygons, links, ledges: Vec::new(), grid, grounds: None }
+        let mut mesh = Self::default();
+        mesh.add(polygons);
+        mesh
     }
 
-    /// The polygons that could be at this place.
-    fn at(&self, pos: Vec2) -> impl Iterator<Item = &NavPolygon> {
-        let area = Rect { min: pos, max: pos };
-        near(&self.grid, self.polygons.len(), area).map(|i| &self.polygons[i])
+    /// Connects more of them to each other, and to those that are already there.
+    pub(crate) fn add(&mut self, polygons: Vec<NavPolygon>) {
+        let old = self.polygons.len();
+        self.polygons.extend(polygons);
+        self.links.resize(self.polygons.len(), Vec::new());
+        // Most are nowhere near each other.
+        let boxes: Vec<(Vec2, Vec2)> = self.polygons.iter().map(NavPolygon::bounds).collect();
+        for new in old..self.polygons.len() {
+            let (min, max) = boxes[new];
+            for other in 0..new {
+                let (low, high) = boxes[other];
+                if max.cmplt(low).any() || high.cmplt(min).any() {
+                    continue;
+                }
+                self.links[new].extend(find_links(&self.polygons, new, other));
+                self.links[other].extend(find_links(&self.polygons, other, new));
+            }
+        }
     }
 
-    #[cfg(test)]
-    pub fn polygon_at(&self, at: NavPoint) -> Option<usize> {
-        self.locate(at, Gates::CLOSED).map(|(i, _)| i)
+    /// Without the roof, which has to be what was added last.
+    pub(crate) fn without_roof(&self) -> Self {
+        let inside = self.polygons.iter().position(|polygon| polygon.deck == Layout::ROOF);
+        let count = inside.unwrap_or(self.polygons.len());
+        let keep = |links: &Vec<NavLink>| {
+            links.iter().filter(|link| link.to < count).copied().collect::<Vec<_>>()
+        };
+        Self {
+            polygons: self.polygons[..count].to_vec(),
+            links: self.links[..count].iter().map(keep).collect(),
+            ledges: self.ledges.clone(),
+        }
     }
 
     /// The polygon under a place, or else the closest one on that deck, and the closest point on it.
@@ -210,6 +234,19 @@ impl NavMesh {
                 && (polygon.height(pos.xy()) - pos.z).abs() <= tolerance
         })?;
         Some(NavPoint { deck: found.deck, pos: pos.xy() })
+    }
+
+    /// The closest place to a point on a deck that isn't higher than it, and its height.
+    pub(crate) fn nearest_below(&self, pos: Vec3, deck: usize) -> Option<(NavPoint, f32)> {
+        let polygons = self.polygons.iter().filter(|polygon| polygon.deck == deck);
+        let places = polygons.map(|polygon| {
+            let at = polygon.closest(pos.xy());
+            (NavPoint { deck, pos: at }, polygon.height(at))
+        });
+        let effort = |(at, height): &(NavPoint, f32)| {
+            at.pos.distance(pos.xy()) + if *height > pos.z + MAX_STEP { 100.0 } else { 0.0 }
+        };
+        places.min_by(|a, b| effort(a).total_cmp(&effort(b)))
     }
 
     /// The ledge at this place, for someone at this height.
@@ -412,10 +449,12 @@ impl NavMesh {
         path
     }
 
-    /// Are all parts of the floor connected, without opening anything?
+    /// Are all parts of the floor connected, without opening anything? It doesn't matter for the roof, as people
+    /// climb there.
     pub fn is_connected(&self) -> bool {
         // Those behind gates count as found.
-        let mut found: Vec<bool> = self.polygons.iter().map(|p| !p.gates.is_empty()).collect();
+        let found = self.polygons.iter().map(|p| !p.gates.is_empty() || p.deck == Layout::ROOF);
+        let mut found: Vec<bool> = found.collect();
         let mut open = Vec::from_iter(found.iter().position(|found| !found));
         while let Some(i) = open.pop() {
             if i < found.len() && !std::mem::replace(&mut found[i], true) {
@@ -452,11 +491,8 @@ fn find_links(polygons: &[NavPolygon], from: usize, to: usize) -> Vec<NavLink> {
             let near = (other_end - start).dot(along).max(0.0);
             let far = (other_start - start).dot(along).min(start.distance(end));
             let ends = [start + along * near, start + along * far];
-            // Only where they are beside each other: rounding errors turn short edges a bit, so further
-            // away they can be apart.
-            let touch = |p: Vec2| other_along.perp_dot(p - other_start).abs() <= TOLERANCE;
-            let level = |p: Vec2| (a.height(p) - b.height(p)).abs() <= MAX_STEP;
-            if far - near > TOLERANCE && ends.into_iter().all(|p| touch(p) && level(p)) {
+            let level = |p: Vec2| (a.height(p) - b.height(p)).abs() <= MAX_STEP + TOLERANCE;
+            if far - near > TOLERANCE && ends.into_iter().all(level) {
                 links.push(NavLink { to, edge, ends });
             }
         }
@@ -471,7 +507,7 @@ mod tests {
     use glam::vec2;
 
     use super::*;
-    use crate::{Layout, Rng};
+    use crate::Rng;
 
     /// A ring shaped corridor, that climbs along one half of it and drops along the other.
     fn ring() -> NavMesh {
