@@ -2,7 +2,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AGENT_RADIUS, Condition, Gates, Ledge, NavMesh, NavPolygon, Rect, Rng, Slat, Toughness,
+    AGENT_RADIUS, Burrow, Condition, Gates, Ledge, NavMesh, NavPolygon, Rect, Rng, Slat, Toughness,
+    burrow,
     maze::{Maze, Run},
     shapes::{self, Shape},
 };
@@ -349,6 +350,8 @@ pub struct Layout {
     /// From the top down: deck 0 has its floor at z = 0.
     pub decks: Vec<Deck>,
     pub stairs: Vec<Stairs>,
+    /// If it is dug into something. Then the floors are only there, and there is one deck, with nothing but lights.
+    pub burrow: Option<Burrow>,
 }
 
 /// Vertical distance between two decks.
@@ -383,13 +386,21 @@ impl Layout {
     fn new(outline: Vec<Vec2>, decks: Vec<Deck>) -> Self {
         let min = outline.iter().copied().reduce(Vec2::min).unwrap_or_default();
         let max = outline.iter().copied().reduce(Vec2::max).unwrap_or_default();
-        let mut layout = Self { outline, hull: Rect { min, max }, decks, stairs: Vec::new() };
+        let hull = Rect { min, max };
+        let mut layout = Self { outline, hull, decks, stairs: Vec::new(), burrow: None };
         let outline = &layout.outline;
         for segment in layout.decks.iter_mut().flat_map(|deck| &mut deck.segments) {
             let at_edge = |p: &Vec2| shapes::nearest(outline, *p).distance.abs() < 0.01;
             segment.hull = segment.ends.iter().all(at_edge);
         }
         layout
+    }
+
+    pub(crate) fn dug(burrow: Burrow, deck: Deck) -> Self {
+        let areas = burrow.all_floors().map(burrow::around);
+        let hull = areas.reduce(|a, b| Rect { min: a.min.min(b.min), max: a.max.max(b.max) });
+        let outline = hull.expect("there are floors").corners().to_vec();
+        Self { burrow: Some(burrow), ..Self::new(outline, vec![deck]) }
     }
 
     pub fn demo() -> Self {
@@ -502,6 +513,9 @@ impl Layout {
     /// The floor of this layout. Nothing else should care which shapes it was made from. Segments of
     /// walls are gates, with the number of the segment, and the hatches come after them.
     pub fn nav_mesh(&self) -> NavMesh {
+        if let Some(burrow) = &self.burrow {
+            return burrow.nav_mesh();
+        }
         let (mut polygons, mut ledges) = (Vec::new(), Vec::new());
         let mut hatches = self.segments().count()..;
         debug_assert!(hatches.start < Gates::MAX - 32, "too many walls");

@@ -8,7 +8,7 @@ use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
     Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc,
     Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind, Structure,
-    TICK_RATE, Turret, Walls, creatures, debris,
+    TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
     maze::Maze,
@@ -167,6 +167,12 @@ impl World {
             let entity = self.entities.spawn();
             self.entities.insert(entity, obstacle);
         }
+        for (frame, layout) in self.sector().floors() {
+            let floor = self.entities.spawn();
+            self.entities.insert(floor, frame);
+            self.entities.insert(floor, Walls::whole(&layout));
+            self.entities.insert(floor, Structure::new(layout));
+        }
         let Some(frame) = self.biome.landing() else { return };
         let landing = self.entities.spawn();
         self.entities.insert(landing, frame);
@@ -301,6 +307,7 @@ impl World {
                         frame: frame.seen_from(base),
                         floor: Layout::deck_z(index),
                         blocks,
+                        tunnels: structure.tunnels.is_some().then(|| structure.clone()),
                     });
                 }
             }
@@ -313,7 +320,9 @@ impl World {
         let mut blocks = self.blocks(on, deck);
         blocks.extend(self.closed_doors(on, deck));
         let floor = Layout::deck_z(deck);
-        Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks }] }
+        let structure = &self.entities.structures[on];
+        let tunnels = structure.tunnels.is_some().then(|| structure.clone());
+        Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks, tunnels }] }
     }
 
     fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Block> + '_ {
@@ -405,6 +414,14 @@ impl World {
             let layout = &self.entities.structures[on].layout;
             let frame = self.entities.frames[on];
             let top = frame.pos.z;
+            if let Some(burrow) = &layout.burrow {
+                // The obstacles are what it is dug into.
+                let bottom = top - SURFACE_DEPTH;
+                let platforms = burrow.platforms.iter();
+                let slabs = platforms.map(|shape| Slab { frame, shape: *shape, bottom, top });
+                surroundings.slabs.extend(slabs);
+                continue;
+            }
             surroundings.slabs.push(Slab {
                 frame,
                 shape: layout.hull.into(),
@@ -474,6 +491,14 @@ struct LevelPiece {
     /// Height of the floor in that frame.
     floor: f32,
     blocks: Vec<Block>,
+    /// With more walls, if it has `Tunnels`.
+    tunnels: Option<Structure>,
+}
+
+impl LevelPiece {
+    fn tunnels(&self) -> Option<&Tunnels> {
+        self.tunnels.as_ref()?.tunnels.as_ref()
+    }
 }
 
 impl Level {
@@ -485,9 +510,13 @@ impl Level {
         max: f32,
         stops: impl Fn(BlockKind) -> bool,
     ) -> f32 {
-        self.pieces.iter().fold(max, |max, LevelPiece { frame, blocks, .. }| {
+        self.pieces.iter().fold(max, |max, piece| {
+            let LevelPiece { frame, blocks, .. } = piece;
             let origin = frame.to_local(origin.extend(0.0)).truncate();
-            raycast(blocks, origin, frame.turn_to_local(dir), max, &stops)
+            let dir = frame.turn_to_local(dir);
+            let max = raycast(blocks, origin, dir, max, &stops);
+            let tunnels = piece.tunnels().filter(|_| stops(BlockKind::Wall));
+            tunnels.map_or(max, |tunnels| tunnels.raycast(origin, dir, max))
         })
     }
 
@@ -500,9 +529,14 @@ impl Level {
         max: f32,
         height: impl Fn(BlockKind) -> f32,
     ) -> f32 {
-        self.pieces.iter().fold(max, |max, LevelPiece { frame, floor, blocks }| {
+        self.pieces.iter().fold(max, |max, piece| {
+            let LevelPiece { frame, floor, blocks, .. } = piece;
             let origin = frame.to_local(origin);
             let dir = frame.turn_to_local(dir.truncate()).extend(dir.z);
+            let max = piece.tunnels().map_or(max, |tunnels| {
+                let origin = origin - Vec3::Z * floor;
+                tunnels.raycast_box(origin, dir, max, height(BlockKind::Wall))
+            });
             blocks
                 .iter()
                 .filter_map(|block| {
@@ -529,7 +563,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 8;
+    const PROTOCOL: u32 = 9;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
