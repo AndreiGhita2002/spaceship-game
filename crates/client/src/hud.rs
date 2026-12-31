@@ -11,6 +11,7 @@ use sim::{
 use crate::input::CTRL_CROUCHES;
 use crate::{
     bodies,
+    decor::Detail,
     displays::{self, PanelId},
     game::{Crosshair, Game},
     held::Model,
@@ -39,6 +40,8 @@ pub struct Settings {
     pub background_light: f32,
     /// Percent of the pixels of the screen, each way. The HUD and screens in the game stay sharp.
     pub render_scale: f32,
+    /// How many decorations there are on ships.
+    pub detail: Detail,
     /// For looking at the different biomes.
     pub biome: Biome,
     pub unseen: Unseen,
@@ -75,6 +78,7 @@ impl Default for Settings {
             camera_angle: 50.0,
             background_light: 10.0,
             render_scale: 100.0,
+            detail: Detail::default(),
             biome: Biome::default(),
             unseen: Unseen::default(),
             vision: Vision::default(),
@@ -214,6 +218,15 @@ fn settings_window(
                     .integer()
                     .suffix("%"),
             );
+            egui::ComboBox::from_label("Decorations")
+                .selected_text(settings.detail.name())
+                .show_ui(ui, |ui| {
+                    for detail in Detail::ALL {
+                        ui.selectable_value(&mut settings.detail, detail, detail.name());
+                    }
+                })
+                .response
+                .on_hover_text("Fewer are faster. They are only visual");
             ui.label("Render scale").on_hover_text("Lower is faster, but less sharp");
             ui.add(
                 egui::Slider::new(&mut settings.render_scale, 25.0..=100.0)

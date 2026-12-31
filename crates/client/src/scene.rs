@@ -2,7 +2,10 @@
 //! as `Scene::within` says. Outside of that, it is the one of whatever the local player stands on, but
 //! with the heights of the megastructure.
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::{
+    f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU},
+    sync::Arc,
+};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
@@ -167,6 +170,8 @@ pub struct Instance {
 
 #[derive(Default)]
 pub struct Scene {
+    /// See `decor.rs`. Only sent to the graphics card when this is another `Arc`.
+    pub decorations: Arc<[Instance]>,
     /// Drawn first.
     pub solid_cubes: Vec<Instance>,
     /// Drawn after everything solid, because creatures fade at the edge of vision.
@@ -229,7 +234,7 @@ fn on_deck(rect: Rect, z: f32, height: f32, color: Vec3, layer: Layer) -> Instan
     instance(rect.center().extend(z), rect.size().extend(height), 0.0, color, layer)
 }
 
-fn worn(wear: f32, instance: Instance) -> Instance {
+pub fn worn(wear: f32, instance: Instance) -> Instance {
     let material = if wear > 0.0 { Material::WornMetal } else { Material::Plain };
     Instance { material: material as u8 as f32, wear, ..instance }
 }
@@ -248,7 +253,7 @@ pub struct Viewer {
 
 impl Viewer {
     /// 0..1. Decks above dissolve as the viewer goes down the stairs.
-    fn deck_opacity(&self, deck: usize) -> f32 {
+    pub fn deck_opacity(&self, deck: usize) -> f32 {
         let decks_below = (Layout::deck_z(deck) - self.floor_z) / DECK_HEIGHT;
         let t = ((decks_below - 0.25) / 0.4).clamp(0.0, 1.0);
         1.0 - t * t * (3.0 - 2.0 * t)

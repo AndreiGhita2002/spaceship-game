@@ -5,6 +5,7 @@ mod biomes;
 mod bodies;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
+mod decor;
 mod displays;
 mod effects;
 mod feeds;

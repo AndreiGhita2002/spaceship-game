@@ -153,6 +153,23 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   provide the same: metres along the wall and up (`on_wall`).
 - Try it with `wreck:100` in a script, or in the settings in debug mode.
 
+### Floorplans and decorations
+- A `Floorplan` (`floorplan.rs`) is what people write, in code or with the editor: the hull, rooms, openings, mounts on the hull and stairs.
+  `Floorplan::build(seed)` makes a `Layout` from it. The walls are always the same, but the seed decides what the rooms are, from their weighted
+  `Choice`s, and where things in them go. Ships always get what they `needs`. It is meant for ships of enemies as well, and the player's ship
+  should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
+- `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
+  the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
+- `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.
+  A new kind of room needs an entry there, in `RoomKind::finish` and in `recipe` in `decor.rs`.
+- `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
+- Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
+- Files (`floorplan_file.rs`, feature `files`, not in browsers) have a version. **After changing what is saved, raise `VERSION` and add an upgrade.**
+- Decorations (`decor.rs` in the client) are pipes, vents and so on. The sim doesn't know them: every client makes the same ones from
+  `Layout::seed`, and shows as many as the `Detail` setting says (`--detail high`). Less detail is always a part of more. They must stay thin and never
+  look like cover, so that nobody gets an advantage by switching them off. Those on damaged walls disappear.
+  They have a buffer of their own, which is only sent when something changes, and are not drawn through screens.
+
 ### Bodies
 - A `BodyPlan` (`body.rs`) describes a kind of body as data: a tree of parts with joints, bones, health and a
   `Role`, and `Stance`s: how it moves with so many legs left. `creatures.rs` has the plans. A new creature is a new

@@ -11,6 +11,7 @@ use sim::{
 
 use crate::{
     bodies::{self, Look, Motions},
+    decor::{Decorator, Shown},
     displays::{Hanging, PanelId},
     effects::{self, Effects},
     heard::{Heard, Voice},
@@ -196,6 +197,7 @@ pub struct Game {
     zoom: Zoom,
     shake: f32,
     light_maps: LightMaps,
+    decorator: Decorator,
     effects: Effects,
     heard: Heard,
     held: Held,
@@ -252,6 +254,7 @@ impl Game {
             zoom: Zoom { target: 7.5, current: 7.5 },
             shake: 0.0,
             light_maps: LightMaps::default(),
+            decorator: Decorator::default(),
             effects: Effects::default(),
             heard: Heard::default(),
             held: Held::default(),
@@ -658,17 +661,25 @@ impl Game {
         let frames: Vec<Frame> = frames.collect();
 
         let mut scene = Scene::default();
+        let mut shown = Vec::new();
         for (i, (on, frame)) in structures.iter().enumerate() {
             let layout = &entities.structures[*on].layout;
             // Those who fell off aren't really on a deck.
             let on_deck = *on == place.on && !entities.bodies[me].is_lost();
             let looks = [eye, self.camera(eye, screen).eye];
             let viewer = viewer(layout, on_deck.then_some(place.deck), frame, floor_z, looks);
+            shown.push(Shown {
+                on: *on,
+                frame: i + 1,
+                viewer,
+                structure: &entities.structures[*on],
+            });
             scene.within(i + 1, |scene| match entities.ships.has(*on) {
                 true => scene.add_ship(view, *on, viewer),
                 false => scene.add_platform(view, *on, viewer),
             });
         }
+        scene.decorations = self.decorator.get(view, &shown, settings.detail);
         scene.add_outside(view, &base, self.camera(eye, screen).eye);
         scene.add_columns(view, &base);
         scene.add_obstacles(view, &base);

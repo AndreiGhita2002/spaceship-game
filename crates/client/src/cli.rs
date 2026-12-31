@@ -17,6 +17,7 @@ use winit::keyboard::KeyCode;
 
 use crate::{
     app,
+    decor::Detail,
     game::{Game, Picture, SEED},
     gpu::request_device,
     hud::{self, Settings, Unseen},
@@ -45,6 +46,7 @@ Starting point:
                       as in `mapgen`
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
+  --detail LEVEL      decorations on ships: off, low, medium or high
   --scale PERCENT     render the scene with fewer pixels, 25 to 100
   --vision WHERE      around: see in every direction; cone: only in a cone; outside: only in a
                       cone when not on a ship
@@ -125,6 +127,7 @@ struct Options {
     look: Option<Vec2>,
     light: Option<f32>,
     scale: Option<f32>,
+    detail: Detail,
     biome: Biome,
     seed: u64,
     unseen: Unseen,
@@ -165,6 +168,7 @@ pub fn run() {
         unseen: options.unseen,
         vision: options.vision,
         look: options.style,
+        detail: options.detail,
         show_nav: options.nav,
         show_senses: options.senses,
         ..Default::default()
@@ -292,6 +296,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         look: None,
         light: None,
         scale: None,
+        detail: Detail::default(),
         biome: Biome::default(),
         seed: SEED,
         unseen: Unseen::default(),
@@ -349,6 +354,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 let name = value()?;
                 let plan = creatures::ALL.iter().map(|plan| plan()).find(|plan| plan.name == name);
                 options.body = Some(plan.ok_or(format!("there is no creature called {name}"))?);
+            }
+            "--detail" => {
+                let name = value()?.to_ascii_lowercase();
+                let found = Detail::ALL.into_iter().find(|detail| detail.name() == name);
+                options.detail = found.ok_or_else(|| format!("unknown detail '{name}'"))?;
             }
             "--floorplan" => options.floorplan = Some(value()?),
             "--ship-seed" => options.ship_seed = number(&value()?)?,

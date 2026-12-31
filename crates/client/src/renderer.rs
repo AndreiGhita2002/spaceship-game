@@ -491,6 +491,9 @@ pub struct Renderer {
     wall: Mesh,
     wedge: Mesh,
     solid_cubes: DynamicBuffer,
+    decorations: DynamicBuffer,
+    /// What is in there.
+    shown_decorations: Arc<[Instance]>,
     cubes: DynamicBuffer,
     cylinders: DynamicBuffer,
     screens: DynamicBuffer,
@@ -723,6 +726,8 @@ impl Renderer {
             wall: Mesh::new(&device, mesh::wall()),
             wedge: Mesh::new(&device, mesh::wedge()),
             solid_cubes: DynamicBuffer::new(&device),
+            decorations: DynamicBuffer::new(&device),
+            shown_decorations: Arc::default(),
             cubes: DynamicBuffer::new(&device),
             cylinders: DynamicBuffer::new(&device),
             screens: DynamicBuffer::new(&device),
@@ -837,6 +842,9 @@ impl Renderer {
             draw_mesh(&mut pass, &self.wall, &self.walls);
             pass.set_pipeline(&self.scene_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
+            // Not in the other passes: they are in front of walls and floors, and people hardly
+            // see them through screens.
+            draw_mesh(&mut pass, &self.cube, &self.decorations);
             draw_mesh(&mut pass, &self.wedge, &self.wedges);
             if targets.screens.is_none() {
                 draw_mesh(&mut pass, &self.cube, &self.screens);
@@ -1003,6 +1011,10 @@ impl Renderer {
         }
         let (device, queue) = (&self.device, &self.queue);
         self.solid_cubes.write(device, queue, &frame.scene.solid_cubes);
+        if !Arc::ptr_eq(&self.shown_decorations, &frame.scene.decorations) {
+            self.decorations.write(device, queue, &frame.scene.decorations);
+            self.shown_decorations = frame.scene.decorations.clone();
+        }
         self.cubes.write(device, queue, &frame.scene.cubes);
         self.cylinders.write(device, queue, &frame.scene.cylinders);
         self.screens.write(device, queue, &frame.scene.screens);
