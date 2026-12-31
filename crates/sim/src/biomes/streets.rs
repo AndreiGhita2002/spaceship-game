@@ -455,7 +455,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::{Biome, Passages, SectorNode};
+    use crate::{Biome, Passages, SectorNode, biomes::passages::ENTRANCE_HALF};
 
     fn all() -> impl Iterator<Item = (u64, Passages)> {
         let node = |seed| SectorNode { seed, biome: Biome::MaintenanceAccess, depth: 2 };
@@ -513,7 +513,7 @@ mod tests {
         for (seed, map) in all() {
             for dock in &map.streets.docks {
                 for part in [dock.platform, dock.hull()] {
-                    assert!(part.distance(map.entrance) > 30.0, "{seed}: {part:?}");
+                    assert!(part.distance(map.entrance) > ENTRANCE_HALF, "{seed}: {part:?}");
                     for exit in &map.exits {
                         // In both directions, as either can be inside of the other.
                         let exit = Slat::from(*exit);

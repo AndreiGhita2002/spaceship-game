@@ -1,5 +1,5 @@
 //! Passages for whoever kept the megastructure running. Everything is solid apart from the void of `Passages`. Its streets
-//! and rooms aren't there yet.
+//! and rooms are made in `networks.rs`.
 
 use glam::vec2;
 
