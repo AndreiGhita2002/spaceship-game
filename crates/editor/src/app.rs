@@ -126,6 +126,11 @@ impl Editor {
         &self.problems.1
     }
 
+    #[cfg(test)]
+    pub fn is_asking(&self) -> bool {
+        self.question.is_some()
+    }
+
     fn check(&mut self) {
         if self.problems.0 != self.document.plan {
             self.problems = (self.document.plan.clone(), problems(&self.document.plan));

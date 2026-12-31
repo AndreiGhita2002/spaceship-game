@@ -236,6 +236,15 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `sounds.rs` makes all sounds from code when the game starts. They are placeholders. `Game` decides what is heard (`Playing`),
   and `Speaker` plays it: with `cpal`, or with Web Audio in browsers. Save them with `--sounds FOLDER`; `--video` records them too.
 
+### The floorplan editor
+- `cargo run -p editor -- FILE` (`crates/editor`, native only) edits `Floorplan` files. `freighter` as the file is the example. Look at
+  it without a window with `--screenshot PNG`, or `PICTURES=folder cargo test -p editor -- --ignored pictures`.
+- `document.rs` has everything that changes a floorplan, `geometry.rs` the bent edges, and `problems.rs` finds all mistakes, where the
+  game only finds the first. None of them know about egui. `tests.rs` uses the whole editor with a pretended mouse (`headless.rs`).
+- Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
+- A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
+- The preview is `Floorplan::build`. The editor has no rules of its own about what ships are like.
+
 ### Stations, displays and flight
 - A `Station` is used with E, by one person at a time (`Station::user`). While using it, number
   keys pick its mode instead of an item, and the user can't walk, jump or shoot.

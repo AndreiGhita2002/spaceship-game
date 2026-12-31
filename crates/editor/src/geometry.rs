@@ -172,12 +172,12 @@ pub fn overlap(a: &[Vec2], b: &[Vec2]) -> f32 {
 
 /// A place well inside, for a label.
 pub fn label_spot(polygon: &[Vec2]) -> Vec2 {
-    let middle = polygon.iter().sum::<Vec2>() / polygon.len().max(1) as f32;
-    let mut best = (0.0, middle);
+    let middle = bounds(polygon.iter().copied()).map_or(Vec2::ZERO, |b| b.center());
+    let mut best = (f32::NEG_INFINITY, middle);
     for y in heights(polygon, 0.25) {
         for span in spans(polygon, y) {
             // Rather in the middle, if several are as wide.
-            let score = span[1] - span[0] - (y - middle.y).abs() * 0.5;
+            let score = span[1] - span[0] - (y - middle.y).abs() * 1.5;
             if score > best.0 {
                 best = (score, Vec2::new(span[0].midpoint(span[1]), y));
             }

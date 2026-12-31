@@ -37,6 +37,11 @@ impl Stage {
     }
 
     pub fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+        self.frame_with(events, false)
+    }
+
+    /// `closing` is a click on the button that closes the window.
+    pub fn frame_with(&mut self, events: Vec<Event>, closing: bool) -> egui::FullOutput {
         self.time += 0.05;
         let size = vec2(self.size[0] as f32, self.size[1] as f32);
         let modifiers = events.iter().rev().find_map(|e| match e {
@@ -52,6 +57,10 @@ impl Stage {
             events,
             ..Default::default()
         };
+        if closing {
+            let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            window.events.push(egui::ViewportEvent::Close);
+        }
         if let Some(modifiers) = modifiers {
             input.events.insert(0, Event::ModifiersChanged(modifiers));
         }

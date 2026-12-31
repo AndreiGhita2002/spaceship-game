@@ -1,6 +1,6 @@
 //! Uses the whole editor with a pretended mouse and keyboard.
 
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, ViewportCommand, ViewportId};
 use glam::{Vec2, vec2};
 use sim::{MachineKind, OpeningKind, RoomKind};
 
@@ -179,6 +179,88 @@ fn unsaved_changes_are_not_lost_without_asking() {
     assert!(stage.editor.document.is_saved());
     stage.key(Key::N, Modifiers::COMMAND);
     assert_eq!(stage.editor.document.plan, crate::document::new_plan());
+}
+
+#[test]
+fn the_window_only_closes_when_nothing_gets_lost() {
+    let commands = |stage: &mut Stage, closing: bool| {
+        let output = stage.frame_with(Vec::new(), closing);
+        output.viewport_output[&ViewportId::ROOT].commands.clone()
+    };
+    let mut stage = Stage::small();
+    // It stops the first one, but then closes by itself.
+    assert!(commands(&mut stage, true).contains(&ViewportCommand::Close));
+    let mut stage = Stage::small();
+    stage.editor.document.plan.name = "Changed".into();
+    let found = commands(&mut stage, true);
+    assert!(found.contains(&ViewportCommand::CancelClose), "{found:?}");
+    assert!(!found.contains(&ViewportCommand::Close));
+}
+
+#[test]
+fn files_are_saved_by_typing_where() {
+    let folder = std::env::temp_dir().join(format!("editor-saving-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("ship.json");
+    let save_as = |stage: &mut Stage| {
+        stage.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
+        stage.key(Key::A, Modifiers::COMMAND);
+        // The ending is added.
+        stage.frame(vec![Event::Text(folder.join("ship").display().to_string())]);
+        stage.key(Key::Enter, Modifiers::NONE);
+    };
+    let mut stage = Stage::small();
+    save_as(&mut stage);
+    assert_eq!(stage.editor.document.path.as_ref(), Some(&path));
+    assert_eq!(Document::open(&path).unwrap().plan, small_ship());
+
+    // Another ship doesn't replace it without a question.
+    let mut other = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
+    save_as(&mut other);
+    assert_eq!(Document::open(&path).unwrap().plan, small_ship());
+    assert!(other.editor.is_asking());
+    other.key(Key::Escape, Modifiers::NONE);
+    assert!(!other.editor.is_asking());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Clicks, drags and presses keys everywhere, to see that nothing breaks.
+#[test]
+fn random_input_breaks_nothing() {
+    const KEYS: [Key; 6] =
+        [Key::Delete, Key::R, Key::Enter, Key::Escape, Key::Backspace, Key::Delete];
+    for seed in 0..8 {
+        let mut rng = sim::Rng::of(seed, 0);
+        let mut stage = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
+        for _ in 0..150 {
+            // In the middle, where there are only the canvas and questions.
+            let mut at = || vec2(rng.range(-8.0, 8.0), rng.range(-13.0, 13.0));
+            let (from, to) = (at(), at());
+            match rng.below(10) {
+                0..=3 => stage.drag(from, to),
+                4..=5 => stage.click(from),
+                6 => stage.key(KEYS[rng.below(6) as usize], Modifiers::NONE),
+                7 => stage.key(Key::Z, Modifiers::COMMAND),
+                8 => stage.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+                _ => {
+                    let deck = rng.below(2) as usize;
+                    stage.editor.show_deck(deck);
+                    stage.editor.tool = [
+                        Tool::Select,
+                        Tool::Room,
+                        Tool::Opening(OpeningKind::Hatch),
+                        Tool::Wall(sim::WallKind::Partition),
+                        Tool::Mount(MachineKind::Camera(0)),
+                        Tool::Stairs,
+                    ][rng.below(6) as usize];
+                }
+            }
+        }
+        while stage.editor.document.can_undo() {
+            stage.editor.document.undo();
+        }
+        assert_eq!(stage.editor.document.plan, sim::Floorplan::demo());
+    }
 }
 
 /// Saves pictures to look at: `PICTURES=folder cargo test -p editor -- --ignored pictures`.
