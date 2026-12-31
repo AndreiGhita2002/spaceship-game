@@ -82,6 +82,7 @@ const HEARD: i32 = 12;
 const OVERLAY: i32 = 14;
 const SCREEN: i32 = 13;
 const SOLID: i32 = 15;
+const STREET_WALL: i32 = 16;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
@@ -115,15 +116,20 @@ fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
-// 0..1: is there nothing in the way between two points on a deck? `row` is the map of the first,
-// which is turned by `turn`.
-fn unblocked(offset: vec2<f32>, row: i32, turn: f32, softness: f32) -> f32 {
+// How far it is to the first wall in the direction of `offset`. `row` and `turn` are as in `unblocked`.
+fn sight_reach(offset: vec2<f32>, row: i32, turn: f32) -> f32 {
     let rays = i32(textureDimensions(visibility).x);
     let angle = fract((atan2(offset.y, offset.x) - turn + PI) / (2.0 * PI));
     let first = i32(floor(angle * f32(rays) - 0.5));
     let a = textureLoad(visibility, vec2<i32>((first + rays) % rays, row), 0).r;
     let b = textureLoad(visibility, vec2<i32>((first + 1) % rays, row), 0).r;
-    let reach = max(a, b) + WALL_DEPTH;
+    return max(a, b);
+}
+
+// 0..1: is there nothing in the way between two points on a deck? `row` is the map of the first,
+// which is turned by `turn`.
+fn unblocked(offset: vec2<f32>, row: i32, turn: f32, softness: f32) -> f32 {
+    let reach = sight_reach(offset, row, turn) + WALL_DEPTH;
     return 1.0 - smoothstep(reach, reach + softness, length(offset));
 }
 
