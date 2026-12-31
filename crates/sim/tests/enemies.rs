@@ -225,7 +225,7 @@ fn enemies_wander_while_they_search_and_then_return_to_their_posts() {
                 if mind.mood == Mood::Searching && mind.tries > 0 {
                     walked[i] += now.distance(before[i]);
                 }
-                let post = |post: &NavPoint| post.pos.distance(now) < 0.3;
+                let post = |post: &Place| post.pos.distance(now) < 0.3;
                 back[i] |= mind.mood == Mood::Calm && npc.patrol.iter().any(post);
                 assert!(mind.mood == Mood::Calm || tick < 60 * 50, "seed {seed}: still searching");
             }
@@ -360,5 +360,40 @@ fn how_long_players_survive() {
                 );
             }
         }
+    }
+}
+
+/// Prints the slowest of all ticks, in the fastest of some tries, as computers do other things too.
+#[test]
+#[ignore = "prints how long ticks take"]
+fn how_long_ticks_take() {
+    let start = |suspect: Vec2| {
+        let mut world = World::demo(3);
+        world.entities.debris = Store::default();
+        let on = world.surfaces().next().unwrap();
+        let suspect = Some(Place { on, deck: 0, pos: suspect });
+        for mind in world.entities.minds.values_mut() {
+            *mind = Mind { mood: Mood::Searching, suspect, ..Default::default() };
+        }
+        world
+    };
+    for (name, suspect) in [("at the entrance", vec2(-4.75, -18.5)), ("far away", vec2(8.0, 16.0))]
+    {
+        let mut times = vec![f32::INFINITY; 60 * 40];
+        for _ in 0..9 {
+            let mut world = start(suspect);
+            for time in &mut times {
+                let begin = std::time::Instant::now();
+                world.step(&BTreeMap::new());
+                *time = time.min(begin.elapsed().as_secs_f32() * 1000.0);
+            }
+        }
+        let mean = times.iter().sum::<f32>() / times.len() as f32;
+        times.sort_by(f32::total_cmp);
+        let slow = times[times.len() * 99 / 100];
+        println!(
+            "{name}: {mean:.3} ms, 1 of 100 {slow:.3} ms, slowest {:.3} ms",
+            times.last().unwrap()
+        );
     }
 }

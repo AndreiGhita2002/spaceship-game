@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind, NavMesh,
-    NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof, RoofShape, Rope, Ship, Shooting,
-    StationKind, Turret, Walls,
+    NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof, RoofShape, Rope, Route, Ship,
+    Shooting, StationKind, Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
     space::Solids,
@@ -221,13 +221,14 @@ impl Crew {
     }
 }
 
-/// Walks back and forth between two places, wherever they are on what it stands on. See `Mind` for enemies.
+/// Walks back and forth between two places, which can be on different things. While it can't get there, it walks
+/// around where it is. See `Mind` for enemies.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Npc {
-    pub patrol: [NavPoint; 2],
+    pub patrol: [Place; 2],
     pub target: usize,
-    /// Corners left on the way to the target. Empty before setting off.
-    pub path: Vec<NavPoint>,
+    /// To the target, usually.
+    pub route: Route,
     /// Compared to how fast its body can go.
     pub pace: f32,
     /// How many seconds they stay at each end and look around, and until which tick.

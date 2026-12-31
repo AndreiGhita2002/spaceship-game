@@ -63,7 +63,7 @@ impl Gates {
         }
     }
 
-    fn lets_into(&self, polygon: &NavPolygon) -> bool {
+    pub(crate) fn lets_into(&self, polygon: &NavPolygon) -> bool {
         polygon.gates.iter().all(|gate| {
             self.0.get(usize::from(*gate) / 64).is_some_and(|some| some >> (gate % 64) & 1 == 1)
         })
@@ -115,7 +115,7 @@ impl NavPolygon {
         (min - TOLERANCE * 2.0, max + TOLERANCE * 2.0)
     }
 
-    fn contains(&self, p: Vec2) -> bool {
+    pub(crate) fn contains(&self, p: Vec2) -> bool {
         self.edges().all(|(a, b)| (b - a).perp_dot(p - a) >= 0.0)
     }
 
@@ -128,7 +128,7 @@ impl NavPolygon {
         on_edges.min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap_or(p)
     }
 
-    fn height(&self, p: Vec2) -> f32 {
+    pub(crate) fn height(&self, p: Vec2) -> f32 {
         let first = self.corners[0];
         // Summed over the whole polygon, as some corners may be in a straight line.
         let normal: Vec3 =
@@ -180,27 +180,8 @@ impl NavMesh {
     }
 
     /// The polygon under a place, or else the closest one on that deck, and the closest point on it.
-    fn locate(&self, at: NavPoint, gates: Gates) -> Option<(usize, Vec2)> {
-        if self.grid.is_some() {
-            for reach in [0.5, 4.0, 32.0] {
-                let area = Rect { min: at.pos, max: at.pos }.grow(reach);
-                let found = self.closest(at, gates, near(&self.grid, 0, area));
-                // Anything closer would have been in the area too.
-                if let Some((i, pos)) = found.filter(|(_, pos)| pos.distance(at.pos) <= reach) {
-                    return Some((i, pos));
-                }
-            }
-        }
-        self.closest(at, gates, 0..self.polygons.len())
-    }
-
-    fn closest(
-        &self,
-        at: NavPoint,
-        gates: Gates,
-        among: impl Iterator<Item = usize>,
-    ) -> Option<(usize, Vec2)> {
-        let polygons = among.map(|i| (i, &self.polygons[i]));
+    pub(crate) fn locate(&self, at: NavPoint, gates: Gates) -> Option<(usize, Vec2)> {
+        let polygons = self.polygons.iter().enumerate();
         let on_deck = polygons.filter(|(_, p)| p.deck == at.deck && gates.lets_into(p));
         let mut closest: Option<(usize, Vec2, f32)> = None;
         for (i, polygon) in on_deck {
@@ -268,6 +249,68 @@ impl NavMesh {
             })
             .filter(|(_, height)| *height < pos.z - MAX_STEP)
             .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Around all of it, also what is behind gates.
+    pub(crate) fn bounds(&self) -> (Vec3, Vec3) {
+        let corners = || self.polygons.iter().flat_map(|polygon| &polygon.corners);
+        let min = corners().fold(Vec3::INFINITY, |min, corner| min.min(*corner));
+        (min, corners().fold(Vec3::NEG_INFINITY, |max, corner| max.max(*corner)))
+    }
+
+    /// The numbers of those polygons that are at least partly in a box.
+    pub(crate) fn within(&self, (min, max): (Vec3, Vec3), gates: Gates) -> Vec<usize> {
+        let near = |polygon: &NavPolygon| {
+            let corners = || polygon.corners.iter().copied();
+            let low = corners().fold(Vec3::INFINITY, Vec3::min);
+            let high = corners().fold(Vec3::NEG_INFINITY, Vec3::max);
+            gates.lets_into(polygon) && low.cmple(max).all() && high.cmpge(min).all()
+        };
+        (0..self.polygons.len()).filter(|i| near(&self.polygons[*i])).collect()
+    }
+
+    /// Goes along the edges in a box where one can't walk on. `found` gets a polygon, a place on its edge, the
+    /// direction out of it and the height, and says whether that is of any use. Then it isn't asked about those right beside it.
+    pub(crate) fn rim(
+        &self,
+        area: (Vec3, Vec3),
+        gates: Gates,
+        mut found: impl FnMut(usize, Vec2, Vec2, f32) -> bool,
+    ) {
+        /// Between places, and between those that are of use, in metres.
+        const STEP: f32 = 0.2;
+        const APART: f32 = 1.2;
+        for number in self.within(area, gates) {
+            let polygon = &self.polygons[number];
+            for (edge, (a, b)) in polygon.edges().enumerate() {
+                let length = a.distance(b);
+                if length < STEP * 0.5 {
+                    continue;
+                }
+                let along = (b - a) / length;
+                let count = (length / STEP).ceil();
+                let place = |i: f32| a + along * length * (i + 0.5) / count;
+                let within = |at: Vec2| at.cmpge(area.0.xy()).all() && at.cmple(area.1.xy()).all();
+                let links = || self.links[number].iter().filter(|link| link.edge == edge);
+                let goes_on = |at: Vec2| {
+                    links().any(|link| {
+                        let [from, to] = link.ends.map(|end| (end - a).dot(along));
+                        (from..=to).contains(&(at - a).dot(along))
+                            && gates.lets_into(&self.polygons[link.to])
+                    })
+                };
+                let mut next = 0.0;
+                for i in 0..count as usize {
+                    let at = place(i as f32);
+                    if i as f32 * STEP < next || !within(at) || goes_on(at) {
+                        continue;
+                    }
+                    if found(number, at, -along.perp(), polygon.height(at)) {
+                        next = i as f32 * STEP + APART;
+                    }
+                }
+            }
+        }
     }
 
     /// Moves along the floor, sliding along its edges. Anyone not on the floor is first put back.
@@ -403,7 +446,7 @@ impl NavMesh {
 
     /// Pulls a route tight like a string, leaving only the corners it bends around. This is the
     /// "simple stupid funnel algorithm".
-    fn pull_tight(&self, from: Vec2, route: &[NavLink], to: NavPoint) -> Vec<NavPoint> {
+    pub(crate) fn pull_tight(&self, from: Vec2, route: &[NavLink], to: NavPoint) -> Vec<NavPoint> {
         // Going out through an edge, its second end is on the left.
         let mut gates: Vec<_> = route
             .iter()

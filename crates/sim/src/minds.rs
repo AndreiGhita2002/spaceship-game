@@ -9,9 +9,10 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    COVER_HEIGHT, Cover, DT, Line, NavPoint, NoiseKind, Place, Rng, Space, TICK_RATE, World,
+    BlockKind, COVER_HEIGHT, DT, Level, NoiseKind, Place, Rng, Route, TICK_RATE, World,
     input::{Event, PlayerInput},
     systems,
+    ways::{Otherwise, Ways},
 };
 
 // How dangerous they are. Also see `Gun::comfort` in `guns.rs`, `Senses` in `creatures.rs`, and how
@@ -79,8 +80,6 @@ const CHASE_PACE: f32 = 0.85;
 const STRAFE_PACE: f32 = 0.45;
 /// While they wander, they look this far to both sides, in radians, and so many times per second.
 const SWEEP: (f32, f32) = (0.7, 0.35);
-/// How close is close enough when they walk somewhere, in metres.
-const THERE: f32 = 0.6;
 
 /// What someone sees and hears with.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,14 +119,14 @@ pub struct Mind {
     pub tries: u8,
     /// The tick at which they got there.
     pub arrived: Option<u64>,
-    /// Corners left on the way there.
-    pub path: Vec<NavPoint>,
+    /// The way there.
+    pub route: Route,
 }
 
 impl Mind {
     fn change(&mut self, mood: Mood, tick: u64) {
         (self.mood, self.since, self.arrived) = (mood, tick, None);
-        self.path.clear();
+        self.route = Route::default();
     }
 
     fn learn(&mut self, place: Place, heading: Vec2, tick: u64) {
@@ -148,6 +147,7 @@ fn wrap(angle: f32) -> f32 {
 pub(crate) fn act(
     world: &mut World,
     speeds: &std::collections::BTreeMap<Entity, Vec2>,
+    ways: &Ways,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     let all: Vec<Entity> = world.entities.minds.entities().collect();
@@ -155,11 +155,11 @@ pub(crate) fn act(
         if !world.in_control(person) {
             continue;
         }
-        let (mind, input) = world.think(person);
+        let (mind, input) = world.think(person, ways);
         let calm = mind.mood == Mood::Calm;
         if world.entities.minds[person] != mind {
             if calm && let Some(npc) = world.entities.npcs.get_mut(person) {
-                npc.path.clear(); // it is somewhere else now
+                npc.route = Route::default(); // it is somewhere else now
             }
             world.entities.minds[person] = mind;
         }
@@ -346,7 +346,7 @@ impl World {
     }
 
     /// What someone makes of all that. The input doesn't matter for where they go if they are calm.
-    fn think(&self, person: Entity) -> (Mind, PlayerInput) {
+    fn think(&self, person: Entity, ways: &Ways) -> (Mind, PlayerInput) {
         let tick = self.tick;
         let mut mind = self.entities.minds[person].clone();
         let seen = self.look(person, &mut mind);
@@ -362,8 +362,8 @@ impl World {
         }
         match (mind.mood, target) {
             (Mood::Calm, _) => {}
-            (_, Some(target)) => self.fight(person, target, seen, &mut mind, &mut input),
-            _ => self.search(person, seen, &mut mind, &mut input),
+            (_, Some(target)) => self.fight(person, target, seen, &mut mind, &mut input, ways),
+            _ => self.search(person, seen, &mut mind, &mut input, ways),
         }
         if let Some((gun, slot)) = self.held_gun(person) {
             let loaded = self.entities.crews[person].shooting.loaded[slot];
@@ -417,9 +417,10 @@ impl World {
             mind.heading = Vec2::ZERO;
             return;
         }
-        let (nav, gates) = (&self.entities.structures[place.on].nav, self.gates(place.on));
-        let next = nav.walk(place.point(), mind.heading * DT, gates);
-        if next.pos.distance(place.pos) < speed * DT * 0.5 {
+        let next = self.walk(place, mind.heading * DT);
+        let went = self.position(next).distance(self.position(place));
+        if went < speed * DT * 0.5 {
+            let (nav, gates) = (&self.entities.structures[place.on].nav, self.gates(place.on));
             // The end of the way, so they went to one of the sides.
             let ahead = mind.heading / speed;
             let room =
@@ -431,15 +432,18 @@ impl World {
                 _ => -ahead.perp() * speed,
             };
         }
-        mind.suspect = Some(place.at(next));
+        // From then on they move with that.
+        let frames = &self.entities.frames;
+        mind.heading = frames[next.on].turn_to_local(frames[place.on].turn_to_world(mind.heading));
+        mind.suspect = Some(next);
     }
 
     /// Where else someone could be who isn't where they were expected: not far, and out of sight if
     /// there is such a place.
     fn hideout(&self, person: Entity, mind: &Mind) -> Option<Place> {
         let here = self.entities.places[person];
-        // They don't follow onto other things.
-        let from = mind.suspect.filter(|at| at.on == here.on).unwrap_or(here);
+        // Those who couldn't get there look around where they are.
+        let from = mind.suspect.filter(|_| mind.route.whole).unwrap_or(here);
         let (nav, gates) = (&self.entities.structures[from.on].nav, self.gates(from.on));
         let seed =
             self.seed ^ mind.news ^ (u64::from(person.0) << 32) ^ (u64::from(mind.tries) << 24);
@@ -463,40 +467,20 @@ impl World {
         hidden.or(open)
     }
 
-    /// Which way to walk to get to a place, or as close as possible. `None` once they are there.
-    fn way(&self, person: Entity, to: Place, mind: &mut Mind) -> Option<Vec2> {
-        let here = self.entities.places[person];
-        let nav = &self.entities.structures[here.on].nav;
-        // They don't know the way to other ships and surfaces.
-        let deck = if to.on == here.on { to.deck } else { here.deck };
-        let goal = nav.nearest(NavPoint { deck, pos: self.beside(person, to) });
-        let near =
-            |a: NavPoint, b: NavPoint, by: f32| a.deck == b.deck && a.pos.distance(b.pos) < by;
-        if near(here.point(), goal, THERE) {
-            return None;
-        }
-        if mind.path.last().is_none_or(|end| !near(*end, goal, 1.0)) {
-            mind.path = nav.path(here.point(), goal, self.gates(here.on)).unwrap_or_default();
-        }
-        // Not before the next corner can be reached in a straight line, or they get stuck at this one.
-        while let [corner, next, ..] = mind.path[..]
-            && near(here.point(), corner, 0.3)
-            && near(nav.walk(here.point(), next.pos - here.pos, self.gates(here.on)), next, 0.02)
-        {
-            mind.path.remove(0);
-        }
-        let corner = mind.path.first()?;
-        // Slower right before it, to not miss it.
-        Some(((corner.pos - here.pos) / 0.15).clamp_length_max(1.0))
-    }
-
     fn turned(&self, person: Entity, towards: f32, speed: f32) -> f32 {
         let facing = self.entities.bodies[person].facing;
         facing + wrap(towards - facing).clamp(-speed * DT, speed * DT)
     }
 
     /// Goes to where something was, and then wanders around for a while.
-    fn search(&self, person: Entity, seen: bool, mind: &mut Mind, input: &mut PlayerInput) {
+    fn search(
+        &self,
+        person: Entity,
+        seen: bool,
+        mind: &mut Mind,
+        input: &mut PlayerInput,
+        ways: &Ways,
+    ) {
         let tick = self.tick;
         let here = self.entities.places[person];
         let suspect = mind.suspect.filter(|place| self.entities.structures.has(place.on));
@@ -510,6 +494,10 @@ impl World {
             // Not all of them turn the same way.
             let side = if person.0.is_multiple_of(2) { 1.0 } else { -1.0 };
             input.aim += side * TURNING[0] * DT;
+            if mind.tries == 0 && !mind.route.whole {
+                // They only came to look from here.
+                input.aim = self.turned(person, to.to_angle(), TURNING[1]);
+            }
             if seen {
                 mind.arrived = None;
             } else if seconds(arrived, tick) > GLANCE {
@@ -522,14 +510,18 @@ impl World {
         } else if seen || seconds(mind.since, tick) < LISTEN {
             input.aim = self.turned(person, to.to_angle(), TURNING[1]);
         } else {
-            let way = self.way(person, suspect, mind);
+            let way =
+                self.way(person, suspect, &mut mind.route, SEARCH_PACE, Otherwise::Look, ways);
             let patience = GIVE_UP * (1 + mind.tries) as f32;
-            match way.filter(|_| seconds(mind.news, tick) < patience) {
+            let on_time = seconds(mind.news, tick) < patience || tick < mind.route.end_by;
+            match way.filter(|_| on_time) {
                 Some(way) => {
                     input.movement = way * SEARCH_PACE;
                     let sweep = (seconds(mind.since, tick) * SWEEP.1 * TAU).sin() * SWEEP.0;
                     let aside = if mind.tries > 0 { sweep } else { 0.0 };
-                    input.aim = self.turned(person, way.to_angle() + aside, TURNING[1]);
+                    if way != Vec2::ZERO {
+                        input.aim = self.turned(person, way.to_angle() + aside, TURNING[1]);
+                    }
                 }
                 None => mind.arrived = Some(tick),
             }
@@ -543,17 +535,21 @@ impl World {
         seen: bool,
         mind: &mut Mind,
         input: &mut PlayerInput,
+        ways: &Ways,
     ) {
         let tick = self.tick;
         let Some(suspect) = mind.suspect.filter(|at| self.entities.structures.has(at.on)) else {
             return mind.change(Mood::Searching, tick);
         };
         if !seen && seconds(mind.news, tick) > FOLLOW {
-            let way = self.way(person, suspect, mind);
-            match way.filter(|_| seconds(mind.news, tick) < GIVE_UP) {
+            let way = self.way(person, suspect, &mut mind.route, CHASE_PACE, Otherwise::Look, ways);
+            let on_time = seconds(mind.news, tick) < GIVE_UP || tick < mind.route.end_by;
+            match way.filter(|_| on_time) {
                 Some(way) => {
                     input.movement = way * CHASE_PACE;
-                    input.aim = self.turned(person, way.to_angle(), TURNING[2]);
+                    if way != Vec2::ZERO {
+                        input.aim = self.turned(person, way.to_angle(), TURNING[2]);
+                    }
                 }
                 None => {
                     mind.change(Mood::Searching, tick);
@@ -622,8 +618,12 @@ impl World {
         let mut dice = Rng(self.seed ^ (beat / ticks(STRAFE_TIME)) ^ (u64::from(person.0) << 32));
         let aside = [-1.0, 1.0, 0.0][(dice.unit() * 3.0) as usize % 3];
         let towards = to.truncate() / distance;
-        input.movement = if distance > far {
-            self.way(person, suspect, mind).unwrap_or_default() * CHASE_PACE
+        let closer = (distance > far)
+            .then(|| self.way(person, suspect, &mut mind.route, CHASE_PACE, Otherwise::Look, ways))
+            // Those who can't get there already see them from here.
+            .filter(|_| mind.route.whole);
+        input.movement = if let Some(way) = closer {
+            way.unwrap_or_default() * CHASE_PACE
         } else {
             let back = if distance < near { -towards } else { Vec2::ZERO };
             (back + towards.perp() * aside).clamp_length_max(1.0) * STRAFE_PACE

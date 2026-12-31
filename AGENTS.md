@@ -224,7 +224,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Jumping against something on it climbs onto or over it (`World::climb_up`), so nobody gets stuck. Walking off a raised part climbs down
   by itself (`World::scramble`), and over the rim people fall. Nobody falls through a roof (`Plan::floor_below`).
 - To those on it, the ship is closed, and it is as dangerous as the rest of the outside. People on the roof and those inside, or on the
-  walls below, neither see nor shoot each other (`same_level`), and enemies don't get up there. Low things on it hide nobody (`World::roof_blocks`).
+  walls below, neither see nor shoot each other (`same_level`). Low things on it hide nobody (`World::roof_blocks`).
   Try it with `--deck roof`.
 - In the editor the roof is open while `ShipView::roof` is set. Its tools are in `roof.rs` of the editor, and the changes in `roof_plan.rs`,
   which also makes them on the other side of the ship.
@@ -276,7 +276,14 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 ### Enemies
 - An enemy is a person with `Crew` (without a player, for the gun), `Npc` (where it patrols) and `Mind`: `World::add_guard`. While its
   `Mood` is calm, it does what every `Npc` does. Otherwise `minds.rs` makes a `PlayerInput` for it, so it walks and shoots by the same
-  rules as players. It doesn't fall over edges, and only knows the way on what it stands on, so it doesn't follow onto ships.
+  rules as players. It doesn't fall over edges, open hatches, climb or jump, but follows everywhere that one can walk.
+- Everyone without a player gets around with `World::way` (`ways.rs`): on any floor, over stairs, ladders and roofs, and between ships and
+  surfaces wherever `World::walk` steps over, like on ramps. Ships move, so those places (`Crossing`) are worked out whenever somebody
+  plans, and never saved. Each corner of a `Route` is a `Place`, on whatever that is on. Decks change halfway up stairs, so never
+  compare them to find out if someone is close: use `World::is_near`.
+- Without a way, enemies go to a place that they can reach and from where they would see the other one, and others stroll around where
+  they are, for example when the ship has left with them. Only every third tick is for planning, a different one for each person.
+  `how_long_planning_takes` in `tests/ways.rs` and `how_long_ticks_take` in `tests/enemies.rs` print how slow it is.
 - They may only use what they sensed (`Mind::suspect` and so on), never where players really are. The test
   `enemies_guess_where_someone_went_from_what_they_saw` checks that. `Senses` belong to the `BodyPlan`.
 - Seeing: in a cone, with nothing in between, and it takes a moment to notice someone (`Mind::notice`). `BlockKind::Cover` is a low wall:

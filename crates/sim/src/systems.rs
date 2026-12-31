@@ -14,6 +14,7 @@ use crate::{
     stations,
     surroundings::Surroundings,
     thrusters::{Power, Steering},
+    ways::{Otherwise, SLOWING, Ways},
 };
 
 const NOCLIP_SPEEDUP: f32 = 2.5;
@@ -43,8 +44,9 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
         }
     }
     let controls = players(world, inputs, &speeds, &mut events);
-    npcs(world);
-    events.extend(minds::act(world, &speeds));
+    let ways = Ways::default();
+    npcs(world, &ways);
+    events.extend(minds::act(world, &speeds, &ways));
     for (person, vel) in limbs::tumbles(world) {
         go(world, person, vel * DT);
     }
@@ -381,7 +383,7 @@ pub(crate) fn handle_items(world: &mut World, person: Entity, input: &PlayerInpu
     guns::handle(world, person, input)
 }
 
-fn npcs(world: &mut World) {
+fn npcs(world: &mut World, ways: &Ways) {
     let all: Vec<Entity> = world.entities.npcs.entities().collect();
     for entity in all {
         let busy = world.entities.minds.get(entity).is_some_and(|mind| mind.mood != Mood::Calm);
@@ -394,31 +396,39 @@ fn npcs(world: &mut World) {
             world.entities.bodies[entity].facing += NPC_LOOKING * DT;
             continue;
         }
-        if npc.path.is_empty() {
-            let nav = &world.entities.structures[here.on].nav;
-            let goal = npc.patrol[npc.target];
-            npc.path = nav.path(here.point(), goal, world.gates(here.on)).unwrap_or_default();
+        if npc.patrol.iter().any(|place| !world.entities.structures.has(place.on)) {
+            npc.patrol = [here, world.somewhere(entity, ways)];
         }
-        let Some(corner) = npc.path.first().copied() else { continue };
-        let to_corner = corner.pos - here.pos;
-        let stride = world.speed(entity) * npc.pace * world.footing(entity).0 * DT;
-        if to_corner.length() > stride {
-            let facing = &mut world.entities.bodies[entity].facing;
-            let turn = Vec2::from_angle(*facing).angle_to(to_corner);
-            *facing += turn.clamp(-NPC_TURNING * DT, NPC_TURNING * DT);
-            let to = world.walk(here, to_corner.normalize() * stride);
-            if to == here {
-                // Something is in the way that wasn't before.
-                npc.path.clear();
+        let target = npc.patrol[npc.target];
+        let way = world.way(entity, target, &mut npc.route, npc.pace, Otherwise::Stroll, ways);
+        if let Some(way) = way {
+            let mut stride = world.speed(entity) * npc.pace * world.footing(entity).0 * DT;
+            let on = &world.entities.structures[here.on].layout;
+            if let Some(stairs) = on.stairs_at(here.deck, here.pos) {
+                stride = stride.min(stairs.fastest() * DT);
             }
+            if way != Vec2::ZERO {
+                let facing = &mut world.entities.bodies[entity].facing;
+                let turn = Vec2::from_angle(*facing).angle_to(way);
+                *facing += turn.clamp(-NPC_TURNING * DT, NPC_TURNING * DT);
+            }
+            let step = (way * SLOWING).clamp_length_max(stride);
+            let to = match npc.route.corners[..] {
+                // Exactly there, without tiny steps at the end.
+                [end] if end.on == here.on && end.pos.distance(here.pos) < stride + 2e-3 => end,
+                _ => world.walk(here, step),
+            };
             move_to(world, entity, to);
         } else {
-            npc.path.remove(0);
-            if npc.path.is_empty() {
+            let mut rest = npc.rest;
+            if npc.route.whole || world.is_near(here, target, 0.1) {
                 npc.target = 1 - npc.target;
-                npc.rests_until = world.tick + (npc.rest / DT) as u64;
+            } else {
+                // Not all the time, if there is nowhere to go.
+                rest = rest.max(1.0);
             }
-            move_to(world, entity, here.at(corner));
+            npc.route = Default::default();
+            npc.rests_until = world.tick + (rest / DT) as u64;
         }
         world.entities.npcs[entity] = npc;
     }

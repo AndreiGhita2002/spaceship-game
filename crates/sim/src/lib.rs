@@ -42,6 +42,7 @@ mod stations;
 mod surroundings;
 mod systems;
 mod thrusters;
+mod ways;
 mod world;
 
 pub use biomes::{
@@ -89,6 +90,7 @@ pub use shipwright::Building;
 pub use space::{Cover, Line, Met, Space, Thing};
 pub use stations::{Locker, Printer, TURRET_BARREL, TURRET_HEIGHT, Turret};
 pub use thrusters::Steering;
+pub use ways::Route;
 pub use world::*;
 
 /// Simulation steps per second.

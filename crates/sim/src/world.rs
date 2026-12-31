@@ -5,10 +5,10 @@ use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, BodyPlan, Crew, Door, Edge, Entities, EntitiesPatch, Feet, Frame, Gates, HANDS,
-    Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc, Parts, Place, Printer, Radar,
-    SectorNode, Ship, Shooting, Station, StationKind, Structure, TICK_RATE, Turret, Walls,
-    creatures, debris,
+    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Edge, Entities,
+    EntitiesPatch, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind,
+    NavPoint, Npc, Parts, Place, Printer, Radar, Route, SectorNode, Ship, Shooting, Station,
+    StationKind, Structure, TICK_RATE, Turret, Walls, creatures, debris,
     input::{Event, PlayerInput},
     maze::Maze,
     megastructure::Biome,
@@ -29,7 +29,9 @@ const HATCH_RANGE: f32 = 2.6;
 /// Floors closer in height than this are on the same level: people see and shoot across.
 const SAME_LEVEL: f32 = 1.0;
 /// One can step between frames when their floors are this close in height.
-const STEP_HEIGHT: f32 = 0.3;
+pub(crate) const STEP_HEIGHT: f32 = 0.3;
+/// How thick surfaces are, in metres.
+const SURFACE_DEPTH: f32 = 1.0;
 /// Between ships that enter a sector together, in metres.
 const SHIP_GAP: f32 = 10.0;
 
@@ -107,8 +109,10 @@ impl World {
     ) -> Entity {
         let NavPoint { deck, pos } = patrol[0];
         let npc = self.add_body(plan, Place { on, deck, pos }, 0.0);
-        let path = Vec::new();
-        self.entities.insert(npc, Npc { patrol, target: 1, path, pace, rest: 0.0, rests_until: 0 });
+        let patrol = patrol.map(|NavPoint { deck, pos }| Place { on, deck, pos });
+        let route = Route::default();
+        let npc_of = Npc { patrol, target: 1, route, pace, rest: 0.0, rests_until: 0 };
+        self.entities.insert(npc, npc_of);
         npc
     }
 

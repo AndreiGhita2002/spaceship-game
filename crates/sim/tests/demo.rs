@@ -212,10 +212,10 @@ fn walls_stop_shots() {
     // From the bridge straight at the bulkhead, with the NPC moved right behind it.
     let npc = world.npc_id();
     world.entities.places[npc].pos = vec2(0.0, 4.0);
-    let patrol = [NavPoint { deck: 0, pos: vec2(0.0, 4.0) }; 2];
+    let patrol = [Place { on: world.spawn.on, deck: 0, pos: vec2(0.0, 4.0) }; 2];
     world.entities.insert(
         npc,
-        Npc { patrol, target: 0, path: Vec::new(), pace: 0.4, rest: 0.0, rests_until: 0 },
+        Npc { patrol, target: 0, route: Route::default(), pace: 0.4, rest: 0.0, rests_until: 0 },
     );
     run(&mut world, 1, gun());
     let events = shoot(&mut world, PlayerInput { aim: -FRAC_PI_2, ..Default::default() });
@@ -237,17 +237,18 @@ fn npc_patrols_both_ends() {
 #[test]
 fn npc_finds_its_way_to_another_deck_and_back() {
     let (mut world, _) = world();
+    let on = world.spawn.on;
     let patrol =
-        [(0, vec2(-3.0, 7.0)), (1, vec2(4.5, -9.0))].map(|(deck, pos)| NavPoint { deck, pos });
+        [(0, vec2(-3.0, 7.0)), (1, vec2(4.5, -9.0))].map(|(deck, pos)| Place { on, deck, pos });
     let npc = world.npc_id();
     world.entities.insert(
         npc,
-        Npc { patrol, target: 1, path: Vec::new(), pace: 0.4, rest: 0.0, rests_until: 0 },
+        Npc { patrol, target: 1, route: Route::default(), pace: 0.4, rest: 0.0, rests_until: 0 },
     );
-    let mut reached = |goal: NavPoint| {
+    let mut reached = |goal: Place| {
         (0..3000).any(|_| {
             world.step(&BTreeMap::new());
-            world.entities.places[npc].point() == world.structure().nav.nearest(goal)
+            world.entities.places[npc].point() == world.structure().nav.nearest(goal.point())
         })
     };
     assert!(reached(patrol[1]) && reached(patrol[0]));
