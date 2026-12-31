@@ -6,7 +6,7 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AGENT_RADIUS, Ledge, NavMesh, NavPolygon, Rect, Slat,
+    Ledge, NavMesh, NavPolygon, Rect, Slat,
     grid::Grid,
     shapes::{self, Shape},
 };
@@ -15,6 +15,9 @@ use crate::{
 const THICKNESS: f32 = 0.04;
 /// Walls shorter than this are gaps that nobody could see through.
 const SHORTEST: f32 = 0.02;
+/// How close the middle of a person gets to walls. Less than `AGENT_RADIUS`, as streets are narrow: this is about half as
+/// wide as people are drawn.
+const CLOSEST: f32 = 0.25;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Burrow {
@@ -125,13 +128,14 @@ impl Burrow {
             gates: Vec::new(),
             corners: shape.iter().map(|corner| corner.extend(0.0)).collect(),
         };
-        // Up to the very edge at the open side.
+        // Away from the walls of each floor, so routes never touch any. Only up to the very edge at the
+        // open side.
         let platforms = self.platforms.iter().map(|floor| Slat {
-            middle: floor.middle + floor.along.perp() * AGENT_RADIUS * 0.5,
-            half: floor.half - Vec2::new(1.0, 0.5) * AGENT_RADIUS,
+            middle: floor.middle + floor.along.perp() * CLOSEST * 0.5,
+            half: floor.half - Vec2::new(1.0, 0.5) * CLOSEST,
             ..*floor
         });
-        let floors = self.floors.iter().map(|floor| floor.grow(-AGENT_RADIUS));
+        let floors = self.floors.iter().map(|floor| floor.grow(-CLOSEST));
         let all: Vec<Slat> = platforms.chain(floors).collect();
         let grid = Grid::new(&Vec::from_iter(all.iter().map(around)));
         let shapes: Vec<Shape> = all.iter().map(|slat| slat.corners().to_vec()).collect();
@@ -145,8 +149,87 @@ impl Burrow {
         }
         let ledges =
             self.open.iter().map(|open| Ledge { area: polygon(&open.corners()), outside: true });
-        NavMesh { ledges: ledges.collect(), ..NavMesh::new(polygons) }
+        let grounds = Some(Grounds::new(self));
+        NavMesh { ledges: ledges.collect(), grounds, ..NavMesh::new(polygons) }
     }
+}
+
+/// Where people walk in a `Burrow`: they are circles, which slide along its walls.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Grounds {
+    floors: Vec<Slat>,
+    grid: Grid,
+    tunnels: Tunnels,
+}
+
+impl Grounds {
+    fn new(burrow: &Burrow) -> Self {
+        let floors: Vec<Slat> = burrow.all_floors().copied().collect();
+        let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
+        Self { floors, grid, tunnels: burrow.tunnels() }
+    }
+
+    /// Where someone gets to.
+    pub fn walk(&self, from: Vec2, step: Vec2) -> Vec2 {
+        /// Shorter than `CLOSEST`, so that nobody gets to the other side of a wall.
+        const PART: f32 = 0.1;
+        let count = (step.length() / PART).ceil();
+        let mut pos = from;
+        for _ in 0..count as usize {
+            let next = self.on_floor(self.beside_walls(pos + step / count));
+            // Where it is too narrow, there is no such place.
+            if self.gap(next) < CLOSEST - 0.01 && self.gap(next) < self.gap(pos) {
+                break;
+            }
+            pos = next;
+        }
+        pos
+    }
+
+    fn walls(&self, pos: Vec2) -> impl Iterator<Item = &Slat> {
+        let area = Rect { min: pos, max: pos }.grow(CLOSEST);
+        self.tunnels.near(area).into_iter().map(|i| &self.tunnels.walls[i])
+    }
+
+    /// How far it is to the closest wall, if one is close.
+    fn gap(&self, pos: Vec2) -> f32 {
+        self.walls(pos).map(|wall| wall.distance(pos)).fold(CLOSEST, f32::min)
+    }
+
+    /// Pushed out of all walls.
+    fn beside_walls(&self, mut pos: Vec2) -> Vec2 {
+        // Out of one can be into another.
+        for _ in 0..8 {
+            let mut moved = false;
+            for wall in self.walls(pos) {
+                let at = closest(wall, pos);
+                let (out, distance) = (pos - at).normalize_and_length();
+                if distance > 0.0 && distance < CLOSEST - 1e-4 {
+                    pos = at + out * CLOSEST;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        pos
+    }
+
+    /// Back to the edge, if there is no floor.
+    fn on_floor(&self, pos: Vec2) -> Vec2 {
+        let near = self.grid.near(Rect { min: pos, max: pos }.grow(1.0));
+        let places = near.into_iter().map(|i| closest(&self.floors[i], pos));
+        places
+            .min_by(|a, b| a.distance_squared(pos).total_cmp(&b.distance_squared(pos)))
+            .unwrap_or(pos)
+    }
+}
+
+/// The closest point on or in a slat.
+fn closest(slat: &Slat, pos: Vec2) -> Vec2 {
+    let off = Vec2::new(slat.along.x, -slat.along.y).rotate(pos - slat.middle);
+    slat.middle + slat.along.rotate(off.clamp(-slat.half, slat.half))
 }
 
 impl Tunnels {
