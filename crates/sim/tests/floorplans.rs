@@ -1,18 +1,30 @@
 use glam::{Vec2, vec2};
 use sim::{BlockKind, Floorplan, MachineKind, NavPoint, OpeningKind, RoomKind, StationKind, World};
 
+/// In several threads, as building takes a while.
+fn for_seeds<T: Send>(count: u64, check: impl Fn(u64) -> T + Sync) -> Vec<T> {
+    const THREADS: u64 = 4;
+    let check = &check;
+    std::thread::scope(|scope| {
+        let run = move |first: u64| {
+            (first..count).step_by(THREADS as usize).map(check).collect::<Vec<T>>()
+        };
+        let threads = Vec::from_iter((0..THREADS).map(|first| scope.spawn(move || run(first))));
+        threads.into_iter().flat_map(|thread| thread.join().expect("it works")).collect()
+    })
+}
+
 #[test]
 fn every_seed_makes_a_ship_with_everything_it_needs() {
     let plan = Floorplan::demo();
     assert_eq!(plan.problem(), None);
-    let mut different = std::collections::BTreeSet::new();
-    for seed in 0..60 {
+    let ships = for_seeds(60, |seed| {
         // This also checks that everything can be reached.
         let ship = plan.build(seed).unwrap_or_else(|error| panic!("{seed}: {error}"));
         assert_eq!(ship, plan.build(seed).unwrap());
         let mut kinds: Vec<RoomKind> =
             ship.decks.iter().flat_map(|deck| &deck.rooms).map(|room| room.kind).collect();
-        different.insert(kinds.clone());
+        let all = kinds.clone();
         for need in &plan.needs {
             let found = kinds.iter().position(|kind| kind == need);
             kinds.remove(found.unwrap_or_else(|| panic!("{seed}: no {need:?}")));
@@ -27,7 +39,9 @@ fn every_seed_makes_a_ship_with_everything_it_needs() {
         for deck in &ship.decks {
             assert!(deck.props.iter().flat_map(|p| p.shape.corners()).all(|c| ship.covers(c)));
         }
-    }
+        all
+    });
+    let different = std::collections::BTreeSet::from_iter(ships);
     assert!(different.len() > 20, "only {} different ships", different.len());
 }
 
@@ -75,7 +89,7 @@ fn mistakes_in_floorplans_are_found() {
     assert!(broken(|p| p.needs.extend([RoomKind::Bridge; 2])).contains("enough rooms"));
     assert!(broken(|p| p.decks[0].openings[0].at = vec2(0.0, 7.0)).contains("isn't at a wall"));
     let no_doors = broken(|p| p.decks[0].openings.retain(|o| o.kind != OpeningKind::Door));
-    assert!(no_doors.contains("reached"), "{no_doors}");
+    assert!(no_doors.contains("room") && no_doors.contains("reached"), "{no_doors}");
 }
 
 #[test]
@@ -141,8 +155,7 @@ fn rooms_follow_their_chances() {
     for (deck, room) in [(0, 3), (0, 4), (1, 2)] {
         plan.decks[deck].rooms[room].can_be = vec![choice(RoomKind::Quarters, 1.0)];
     }
-    let ships = (0..300).map(|seed| plan.build(seed).unwrap());
-    let kinds: Vec<RoomKind> = ships.map(|ship| ship.decks[0].rooms[2].kind).collect();
+    let kinds = for_seeds(300, |seed| plan.build(seed).unwrap().decks[0].rooms[2].kind);
     let gunneries = kinds.iter().filter(|kind| **kind == RoomKind::Gunnery).count();
     assert!((65..115).contains(&gunneries), "{gunneries} of 300");
 }
@@ -173,4 +186,18 @@ fn screens_show_the_camera_that_they_are_bound_to() {
     }
     plan.decks[0].mounts.push(camera);
     assert!(plan.problem().unwrap().contains("more than one"));
+}
+
+#[test]
+fn walls_and_openings_on_curves_are_not_lost() {
+    let mut plan = Floorplan::demo();
+    let at = vec2(-5.7, 8.3);
+    plan.decks[1].walls.push(sim::WallChoice { at, kind: sim::WallKind::Partition });
+    // Between the middles of two pieces.
+    plan.decks[1].openings.push(sim::Opening { kind: OpeningKind::Window, at, width: 0.2 });
+    let ship = plan.build(1).unwrap();
+    let curve = ship.decks[1].segments.iter().filter(|s| s.bend != 0.0 && s.middle().x < 0.0);
+    let curve: Vec<_> = curve.collect();
+    assert!(curve.len() > 3 && curve.iter().all(|s| s.wall == sim::WallKind::Partition));
+    assert_eq!(curve.iter().filter(|s| s.kind == BlockKind::Window).count(), 1);
 }

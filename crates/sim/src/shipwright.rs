@@ -322,6 +322,27 @@ fn build_walls(
     for WallChoice { at, kind } in &plan.walls {
         let number = closest(*at).ok_or(format!("there is no wall at {at}"))?;
         chosen[number] = Some(*kind);
+        // The other pieces of the same curve, as far as the next wall that meets it.
+        for step in [1, walls.len() - 1] {
+            let mut last = number;
+            loop {
+                let next = (last + step) % walls.len();
+                let joint = [0, 1]
+                    .map(|end| walls[last].ends[end])
+                    .into_iter()
+                    .find(|end| walls[next].ends.iter().any(|other| other.distance(*end) < SAME));
+                let alone = |p: Vec2| {
+                    let ends = walls.iter().flat_map(|wall| wall.ends);
+                    ends.filter(|end| end.distance(p) < SAME).count() == 2
+                };
+                let curved = walls[last].bend != 0.0 && walls[next].bend != 0.0;
+                if next == number || !curved || !joint.is_some_and(alone) {
+                    break;
+                }
+                chosen[next] = Some(*kind);
+                last = next;
+            }
+        }
     }
     let room_edges: Vec<Vec<Edge>> = plan.rooms.iter().map(|room| trace(&room.outline)).collect();
     let mut openings: Vec<Vec<Opening>> = vec![Vec::new(); walls.len()];
@@ -336,6 +357,10 @@ fn build_walls(
                 if wall.bend != 0.0 && wall.middle().distance(opening.at) <= half {
                     openings.push(*opening);
                 }
+            }
+            // At least one, however narrow it is.
+            if openings[closest].is_empty() {
+                openings[closest].push(*opening);
             }
         } else if opening.width > wall.length() + SAME {
             return fail("is wider than its wall");
@@ -447,7 +472,23 @@ fn gap(opening: &Opening, wall: &Edge, from: f32, to: f32) -> Gap {
 fn is_reachable(layout: &Layout) -> Result<(), String> {
     let nav = layout.nav_mesh();
     if !nav.is_connected() {
-        return Err("some places can't be reached".into());
+        // Say where, as seen from the first station.
+        let decks = || layout.decks.iter().enumerate();
+        let start = decks().find_map(|(deck, floor)| {
+            floor.stations.first().map(|station| NavPoint { deck, pos: station.pos })
+        });
+        for (deck, floor) in decks() {
+            for (i, room) in floor.rooms.iter().enumerate() {
+                let light = floor.lights.iter().find(|at| shapes::encloses(&room.outline, **at));
+                let (Some(start), Some(light)) = (start, light) else { continue };
+                let to = NavPoint { deck, pos: *light };
+                if nav.path(nav.nearest(start), nav.nearest(to), Gates::CLOSED).is_none() {
+                    let kind = room.kind;
+                    return Err(format!("room {i} on deck {deck} ({kind:?}) can't be reached"));
+                }
+            }
+        }
+        return Err("some places can't be reached, maybe where there is no room".into());
     }
     for (number, deck) in layout.decks.iter().enumerate() {
         for station in &deck.stations {

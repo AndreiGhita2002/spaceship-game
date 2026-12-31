@@ -52,6 +52,8 @@ struct Decoration {
     segment: Option<usize>,
     /// Only makes sense on walls that are cut off.
     on_top: bool,
+    /// On the hull, so people outside see it too.
+    outside: bool,
     /// In the space of the ship, but at the height of its deck.
     shape: Instance,
 }
@@ -147,7 +149,7 @@ impl<'a> Maker<'a> {
     fn on_wall(&mut self, detail: Detail, side: Side, at: Vec2, size: Vec3, look: (Vec3, Layer)) {
         let shape = side.place(at, size, look);
         let segment = Some(side.number);
-        self.made.push(Decoration { detail, segment, on_top: false, shape });
+        self.made.push(Decoration { detail, segment, on_top: false, outside: false, shape });
     }
 
     fn inside(&mut self, side: Side, room: &Room, mut rng: Rng) {
@@ -208,6 +210,7 @@ impl<'a> Maker<'a> {
             let at = vec2(rng.range(-room, room), rng.range(0.0, WALL_TOP - 0.1 - size.z));
             if rng.unit() < 0.6 {
                 self.on_wall(detail, side, at, size, (STEEL * 0.8, Layer::Ship));
+                self.made.last_mut().expect("it was just added").outside = true;
             }
         }
     }
@@ -224,7 +227,7 @@ impl<'a> Maker<'a> {
             let back = WALL_THICKNESS * 0.5 + size.y * 0.5 - across;
             shape.pos -= (side.out() * back).extend(0.0);
             shape.size.x += side.turning() * back;
-            self.made.push(Decoration { detail, segment, on_top: true, shape });
+            self.made.push(Decoration { detail, segment, on_top: true, outside: false, shape });
         }
     }
 
@@ -260,7 +263,13 @@ impl<'a> Maker<'a> {
                 let plate =
                     instance(at.extend(0.0), size, shape.along.to_angle(), color, Layer::Ship);
                 let shape = worn(room.finish.wear, plate);
-                self.made.push(Decoration { detail, segment: None, on_top: false, shape });
+                self.made.push(Decoration {
+                    detail,
+                    segment: None,
+                    on_top: false,
+                    outside: false,
+                    shape,
+                });
             };
             if kind == 0 {
                 add(Detail::Low, 0.0, half, 0.012, STEEL * 0.7);
@@ -314,6 +323,8 @@ pub struct Shown<'a> {
     pub frame: usize,
     pub viewer: Viewer,
     pub structure: &'a Structure,
+    /// Only from outside, see `Scene::add_hull`.
+    pub hull: Option<Layer>,
 }
 
 /// What the instances depend on.
@@ -325,6 +336,7 @@ struct Key {
     /// Of each deck.
     opacity: Vec<f32>,
     detail: Detail,
+    hull: Option<Layer>,
     conditions: Vec<Condition>,
 }
 
@@ -344,12 +356,13 @@ impl Decorator {
                 && shown.structure.layout.decks.iter().any(|d| !d.rooms.is_empty())
         };
         let shown: Vec<&Shown> = shown.iter().filter(decorated).collect();
-        let keys = shown.iter().map(|Shown { on, frame, viewer, structure }| Key {
+        let keys = shown.iter().map(|Shown { on, frame, viewer, structure, hull }| Key {
             on: *on,
             frame: *frame,
             deck: viewer.deck,
             opacity: (0..structure.layout.decks.len()).map(|d| viewer.deck_opacity(d)).collect(),
             detail,
+            hull: *hull,
             conditions: world.entities.walls[*on].conditions(&structure.layout).collect(),
         });
         let keys: Vec<Key> = keys.collect();
@@ -378,7 +391,8 @@ impl Decorator {
 
 fn add(out: &mut Vec<Instance>, decks: &[Vec<Decoration>], layout: &Layout, key: &Key) {
     for (deck, decorations) in decks.iter().enumerate() {
-        let (opacity, here) = (key.opacity[deck], deck == key.deck);
+        let here = deck == key.deck || key.hull.is_some();
+        let opacity = if key.hull.is_some() { 1.0 } else { key.opacity[deck] };
         // Those below are far away and dim.
         let detail = if here { key.detail } else { key.detail.min(Detail::Low) };
         let first = layout.first_segment(deck);
@@ -387,12 +401,15 @@ fn add(out: &mut Vec<Instance>, decks: &[Vec<Decoration>], layout: &Layout, key:
             decoration.detail <= detail
                 && opacity > 0.0
                 && (here || !decoration.on_top)
+                && (key.hull.is_none() || decoration.outside)
                 && decoration.segment.is_none_or(whole)
         });
         out.extend(shown.map(|Decoration { shape, .. }| {
             let mut shape = Instance { frame: key.frame as f32, opacity, ..*shape };
             shape.pos.z += Layout::deck_z(deck);
-            if !here && shape.layer == Layer::Ship as u8 as f32 {
+            if let Some(hull) = key.hull {
+                shape.layer = hull as u8 as f32;
+            } else if !here && shape.layer == Layer::Ship as u8 as f32 {
                 shape.layer = Layer::OtherDeck as u8 as f32;
             }
             shape
@@ -454,7 +471,7 @@ mod tests {
         let mut get = |world: &World| {
             let structure = &world.entities.structures[ship];
             let viewer = Viewer { deck: 0, floor_z: 0.0, eye: Vec3::Z, camera: Vec3::Z * 9.0 };
-            let shown = Shown { on: ship, frame: 1, viewer, structure };
+            let shown = Shown { on: ship, frame: 1, viewer, structure, hull: None };
             decorator.get(world, &[shown], Detail::High)
         };
         let first = get(&world);

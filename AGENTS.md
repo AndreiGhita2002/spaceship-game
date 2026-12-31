@@ -164,6 +164,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   A new kind of room needs an entry there, in `RoomKind::finish` and in `recipe` in `decor.rs`.
 - `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
 - Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
+- Camera screens are an `OpeningKind::Screen`, bound to a camera among the mounts by its number. Several can show the same one.
 - Files (`floorplan_file.rs`, feature `files`, not in browsers) have a version. **After changing what is saved, raise `VERSION` and add an upgrade.**
 - Decorations (`decor.rs` in the client) are pipes, vents and so on. The sim doesn't know them: every client makes the same ones from
   `Layout::seed`, and shows as many as the `Detail` setting says (`--detail high`). Less detail is always a part of more. They must stay thin and never
@@ -323,6 +324,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - On ships players see in every direction, so that they can follow what the rest of the crew is doing, but not
   through walls. The outside is dimmed where they can't see. The older versions are still settings
   (`--vision around`, `--vision cone`, `--unseen flat`). Elsewhere they only see in a cone, which narrows while stepping off (`--vision outside`, the default).
+- Whoever isn't on a ship sees it closed, with a roof (`Scene::add_hull`), and only the parts that anyone could see from outside. It fades over
+  `ROOF_TIME`. For those outside it is `Layer::Hull`, which has a hole around players who are behind it (`hides_player`), and for those on
+  another ship it is like the rest of the outside. The debug setting still shows the inside.
 - Decks above the player are not drawn; they dissolve as you go down the stairs. Decks below are
   drawn dimmed and creatures on them are hidden.
 - Hiding is only visual for now. A real server should avoid sending clients things they can't see.
@@ -357,6 +361,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `fs_scene` only has the worn metal, as the game uses nothing else yet. The spheres have `fs_sample`, with all of the materials. In Chrome each
   material in a shader makes every pixel slower, even where it isn't used: with all of them in `fs_scene`, a frame took 29 ms instead of 5. So
   materials that the game starts to use should get pipelines of their own, or be few. Firefox was fine, so measure it in Chrome.
+- TODO: the game will use a lot of materials, so find a better solution for Chrome. Iulia wants to solve this later.
 - `walls.wgsl` has the materials from Iulia's board of inspiration, shown in the four rows closest to the ship.
   Many are laid out on `Spot::at` (metres sideways and up). `spot_on_ball` provides that for the spheres; their
   patterns must repeat every 3 m to join up there. Peeling layers use `coat`.

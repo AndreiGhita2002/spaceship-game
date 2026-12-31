@@ -40,6 +40,8 @@ const MAX_CORRECTION: f32 = 3.0;
 const DARK: f32 = 25.0;
 /// Seconds until the picture has changed after going somewhere dangerous, or back.
 const DANGER_TIME: f32 = 1.5;
+/// Seconds for the roof of a ship to appear after leaving it, or to disappear.
+const ROOF_TIME: f32 = 0.35;
 
 /// Everything the renderer needs for one frame.
 pub struct Picture {
@@ -198,6 +200,8 @@ pub struct Game {
     shake: f32,
     light_maps: LightMaps,
     decorator: Decorator,
+    /// How much of the roof of each ship is there, 0..1.
+    roofs: BTreeMap<Entity, f32>,
     effects: Effects,
     heard: Heard,
     held: Held,
@@ -255,6 +259,7 @@ impl Game {
             shake: 0.0,
             light_maps: LightMaps::default(),
             decorator: Decorator::default(),
+            roofs: BTreeMap::new(),
             effects: Effects::default(),
             heard: Heard::default(),
             held: Held::default(),
@@ -668,17 +673,35 @@ impl Game {
             let on_deck = *on == place.on && !entities.bodies[me].is_lost();
             let looks = [eye, self.camera(eye, screen).eye];
             let viewer = viewer(layout, on_deck.then_some(place.deck), frame, floor_z, looks);
+            let is_ship = entities.ships.has(*on);
+            // Debug mode sees everything.
+            let closed = is_ship && !on_deck && !settings.debug;
+            let goal = f32::from(u8::from(closed));
+            // Those that weren't there before are as they should be.
+            let roof = self.roofs.entry(*on).or_insert(goal);
+            *roof += (goal - *roof).clamp(-dt / ROOF_TIME, dt / ROOF_TIME);
+            let roof = *roof;
+            let hull = if entities.ships.has(place.on) { Layer::Outside } else { Layer::Hull };
             shown.push(Shown {
                 on: *on,
                 frame: i + 1,
                 viewer,
                 structure: &entities.structures[*on],
+                hull: (roof == 1.0).then_some(hull),
             });
-            scene.within(i + 1, |scene| match entities.ships.has(*on) {
-                true => scene.add_ship(view, *on, viewer),
-                false => scene.add_platform(view, *on, viewer),
+            scene.within(i + 1, |scene| {
+                if !is_ship {
+                    return scene.add_platform(view, *on, viewer);
+                }
+                if roof < 1.0 {
+                    scene.add_ship(view, *on, viewer);
+                }
+                if roof > 0.0 {
+                    scene.fading(roof, |scene| scene.add_hull(view, *on, hull));
+                }
             });
         }
+        self.roofs.retain(|on, _| structures.iter().any(|(other, _)| other == on));
         scene.decorations = self.decorator.get(view, &shown, settings.detail);
         scene.add_outside(view, &base, self.camera(eye, screen).eye);
         scene.add_columns(view, &base);

@@ -371,34 +371,16 @@ fn thing_visibility(p: vec3<f32>) -> f32 {
     return seen(p.xy);
 }
 
-// Matches `STREETS` in passages.rs: how high the floors of streets are.
-const STREETS: f32 = -2.6;
-// Nobody sees streets that are further away.
-const OPENED_RANGE: f32 = 70.0;
-
-// Whatever streets are dug into covers them, except where someone on the same level has a street in sight
-// behind it. Also behind them, but not around corners.
-fn is_opened(p: vec3<f32>) -> bool {
-    if abs(globals.params.z - EYE_HEIGHT - STREETS) > 0.5 || p.z < STREETS || globals.feed.y >= 0.0
-        || distance(p.xy, globals.viewer.xy) > OPENED_RANGE {
+// Ships from outside are tall, so there is a hole in them around players who are behind them.
+fn hides_player(p: vec3<f32>, pixel: vec2<f32>) -> bool {
+    let to_player = vec3<f32>(globals.viewer.xy, globals.params.z + 0.7) - globals.camera.xyz;
+    let to_pixel = p - globals.camera.xyz;
+    let ahead = normalize(to_player);
+    let along = dot(to_pixel, ahead);
+    if along > length(to_player) - 0.5 {
         return false;
     }
-    let away = p - globals.camera.xyz;
-    // Down to the floor.
-    let reach = away.xy * ((p.z - STREETS) / max(-away.z, 0.01));
-    for (var i = 0; i <= 12; i++) {
-        let offset = p.xy + reach * (f32(i) / 12.0) - globals.viewer.xy;
-        // Not into walls, as there is nothing to see behind their edges.
-        if length(offset) < sight_reach(offset, 0, 0.0) + 0.02 {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Walls of streets that nobody sees don't cover what someone sees behind them, like a room.
-fn is_in_front(p: vec3<f32>) -> bool {
-    return unblocked(p.xy - globals.viewer.xy, 0, 0.0, 0.06) < 0.5 && is_opened(p);
+    return 1.0 - smoothstep(1.6, 2.6, length(to_pixel - ahead * along)) > dither(pixel);
 }
 
 // The camera can look at the far side of a wall that the player can't.
@@ -483,6 +465,9 @@ fn behind_dust(color: vec3<f32>, pixel: vec2<f32>, far: f32) -> vec3<f32> {
 @fragment
 fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
     if is_replaced(in.world, in.layer) || in.color.a < 0.5 || in.layer == HEARD || tear(in.torn, in.on_wall) < 0.0 {
+        discard;
+    }
+    if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
         discard;
     }
     if !is_outside(in.layer) {
@@ -611,6 +596,9 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
         discard;
     }
+    if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
+        discard;
+    }
     let camera = globals.camera.xyz;
     // Lights the port and stern sides differently, as those are the ones the camera sees.
     // Walls are hollow, which shows where they are torn.
@@ -636,7 +624,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     surface.color = mix(vec3<f32>(0.42, 0.38, 0.33), surface.color, select(1.0, smoothstep(0.012, 0.03, edge), front));
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = surface.color;
-    let outdoors = in.layer == OUTSIDE || in.layer == DRIFTING || is_platform(in.layer) || in.layer == SOLID;
+    let outdoors = in.layer == OUTSIDE || in.layer == HULL || in.layer == DRIFTING || in.layer == PLATFORM;
     if in.layer == GROUND {
         color = concrete_ground(in.world, color, distance(in.world, camera));
     } else if in.layer == WALL {
@@ -654,7 +642,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         let light = ceiling_light(in.world, normal, surface.gloss);
         color = color * (sunlight * 0.3 + light.diffuse) + surface.reflection * light.reflected + surface.glow;
     }
-    if is_platform(in.layer) {
+    if in.layer == PLATFORM || in.layer == HULL {
         // Lamp posts, and light coming out of ships.
         let light = ceiling_light(in.world, normal, surface.gloss);
         color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;
@@ -709,6 +697,10 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
             visible = 1.0;
         }
         color = mix(remembered, color, visible);
+    }
+    if in.layer == HULL {
+        visible = faced(in.world.xy - globals.viewer.xy);
+        color = outside_color(color, visible);
     }
     var facts = about(visible, outer, distance(in.world, camera));
     if in.layer == SCREEN {

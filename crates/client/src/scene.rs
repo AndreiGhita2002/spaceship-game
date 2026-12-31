@@ -54,10 +54,8 @@ pub enum Layer {
     Screen = 13,
     /// Always fully drawn, and not lit. For debugging.
     Overlay = 14,
-    /// Like `Outside`, for what streets are dug into. It is left out where the player sees a street behind it.
-    Solid = 15,
-    /// Like `Platform`, but left out where the player only sees what is behind it.
-    StreetWall = 16,
+    /// Ships that the player isn't on, for those who are outside too: see `Scene::add_hull`.
+    Hull = 15,
 }
 
 /// What a surface is made of. The shader draws them: values match `materials.wgsl`.
@@ -344,7 +342,7 @@ impl Scene {
     }
 
     /// Everything that `add` adds is partly dissolved.
-    fn fading(&mut self, opacity: f32, add: impl FnOnce(&mut Self)) {
+    pub fn fading(&mut self, opacity: f32, add: impl FnOnce(&mut Self)) {
         let first = self.instances().map(|instances| instances.len());
         add(self);
         for (instances, first) in self.instances().into_iter().zip(first) {
@@ -379,6 +377,45 @@ impl Scene {
             if opacity > 0.0 {
                 self.fading(opacity, |scene| scene.add_stairs(stairs, viewer));
             }
+        }
+    }
+
+    /// A ship as it is from outside: closed, so that nobody sees what is where. For those who are on
+    /// another ship it is like everything else `Outside`, and otherwise it is `Hull`.
+    pub fn add_hull(&mut self, world: &World, ship: Entity, layer: Layer) {
+        let entities = &world.entities;
+        let layout = &entities.structures[ship].layout;
+        let top = DECK_HEIGHT - FLOOR_DEPTH;
+        for (index, deck) in layout.decks.iter().enumerate() {
+            let z = Layout::deck_z(index);
+            // Only seen through open hatches and holes, so not what rooms there are.
+            for (shape, _) in &entities.structures[ship].floors[index] {
+                self.add_floor(shape, z, Finish::default(), layer);
+            }
+            self.add_walls(world, ship, index, layer, Some(top), &[]);
+            for (entity, (machine, place)) in (&entities.machines, &entities.places).join() {
+                let outside = !layout.covers(machine.shape.middle);
+                if place.on == ship && place.deck == index && outside {
+                    self.add_machine(world, ship, (entity, machine), z, layer);
+                }
+            }
+            for (_, (door, place)) in (&entities.doors, &entities.places).join() {
+                if place.on == ship && place.deck == index {
+                    self.add_hatch(door, z, layer);
+                }
+            }
+            for hatch in &deck.hatches {
+                // Hatches are as low as walls usually look.
+                let shown = BlockKind::Hatch.shown_height();
+                let above = on_deck(hatch.rect, z + shown, DECK_HEIGHT - shown, WALL_COLOR, layer);
+                self.solid_cubes.push(worn(WALL_WEAR, above));
+            }
+        }
+        // Placeholder.
+        self.add_floor(&layout.outline, DECK_HEIGHT, Finish::default(), layer);
+        let edge = layout.decks.first().into_iter().flat_map(|deck| &deck.segments);
+        for segment in edge.filter(|segment| segment.hull) {
+            self.walls.push(wall(segment, top, FLOOR_DEPTH, WALL_COLOR, WALL_WEAR, layer));
         }
     }
 
@@ -605,7 +642,12 @@ impl Scene {
         let conditions = walls.conditions(layout).skip(layout.first_segment(deck));
         let conditions: Vec<Condition> = conditions.collect();
         let segments = &layout.decks[deck].segments;
+        // From outside, nobody sees the others.
+        let closed = matches!(layer, Layer::Hull | Layer::Outside);
         for (i, (segment, condition)) in segments.iter().zip(&conditions).enumerate() {
+            if closed && !segment.hull {
+                continue;
+            }
             let (mut shown, mut color, mut wear) = look(segment.kind);
             if segment.kind == BlockKind::Wall {
                 wear = segment.wear;
