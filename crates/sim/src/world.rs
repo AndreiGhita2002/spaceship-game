@@ -5,14 +5,14 @@ use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Edge, Entities,
-    EntitiesPatch, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind,
-    NavPoint, Npc, Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind,
-    Structure, TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
+    Anatomy, Body, BodyPlan, Crew, Door, Edge, Entities, EntitiesPatch, Feet, Frame, Gates, HANDS,
+    Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc, Parts, Place, Printer, Radar,
+    SectorNode, Ship, Shooting, Station, StationKind, Structure, TICK_RATE, Turret, Walls,
+    creatures, debris,
     input::{Event, PlayerInput},
-    layout::raycast,
     maze::Maze,
     megastructure::Biome,
+    space::SURFACE_DEPTH,
     surroundings::{Slab, Surroundings},
     systems,
 };
@@ -30,8 +30,6 @@ const HATCH_RANGE: f32 = 2.6;
 const SAME_LEVEL: f32 = 1.0;
 /// One can step between frames when their floors are this close in height.
 const STEP_HEIGHT: f32 = 0.3;
-/// How thick surfaces are, in metres.
-const SURFACE_DEPTH: f32 = 1.0;
 /// Between ships that enter a sector together, in metres.
 const SHIP_GAP: f32 = 10.0;
 
@@ -326,6 +324,7 @@ impl World {
         self.entities.frames[on].pos.z + Layout::deck_z(deck)
     }
 
+    /// Close enough in height to use things, as if there was only one floor. What is seen, heard and hit asks `space`.
     pub fn same_level(&self, a: Place, b: Place) -> bool {
         (self.level_z(a.on, a.deck) - self.level_z(b.on, b.deck)).abs() < SAME_LEVEL
     }
@@ -366,63 +365,6 @@ impl World {
                 Some(Place { on, deck: point.deck, pos: point.pos })
             })
             .unwrap_or(to)
-    }
-
-    /// The walls around a place that can stop sight or bullets, on everything at the same height.
-    /// Positions are relative to `base`.
-    pub fn level(&self, place: Place, base: &Frame) -> Level {
-        let eyes = self.entities.frames[place.on].pos.z + self.eyes_at(place);
-        self.level_between(self.level_z(place.on, place.deck), SAME_LEVEL, eyes, base)
-    }
-
-    /// Like `level`, for someone who is falling past decks, by the height of their feet in the world.
-    pub fn level_at(&self, height: f32, base: &Frame) -> Level {
-        self.level_between(height, DECK_HEIGHT * 0.5, height + 1.2, base)
-    }
-
-    /// `eyes` is how high those are who look over what is on roofs.
-    fn level_between(&self, height: f32, reach: f32, eyes: f32, base: &Frame) -> Level {
-        let mut pieces = Vec::new();
-        for (on, (frame, structure)) in (&self.entities.frames, &self.entities.structures).join() {
-            for index in 0..structure.layout.decks.len() {
-                if (self.level_z(on, index) - height).abs() < reach {
-                    let mut blocks = self.blocks(on, index);
-                    blocks.extend(self.closed_doors(on, index));
-                    pieces.push(LevelPiece {
-                        frame: frame.seen_from(base),
-                        floor: Layout::deck_z(index),
-                        blocks,
-                        roof: None,
-                    });
-                }
-            }
-            if structure.roof.is_some() && (self.level_z(on, Layout::ROOF) - height).abs() < reach {
-                pieces.push(LevelPiece {
-                    frame: frame.seen_from(base),
-                    floor: Layout::deck_z(Layout::ROOF),
-                    blocks: self.roof_blocks(on, eyes - frame.pos.z),
-                    roof: Some(structure.clone()),
-                });
-            }
-        }
-        Level { pieces }
-    }
-
-    /// Like `level`, but only the walls of one deck, in its own frame.
-    pub fn deck_level(&self, on: Entity, deck: usize) -> Level {
-        let mut blocks = self.blocks(on, deck);
-        blocks.extend(self.closed_doors(on, deck));
-        let floor = Layout::deck_z(deck);
-        Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks, roof: None }] }
-    }
-
-    fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Block> + '_ {
-        (&self.entities.doors, &self.entities.places)
-            .join()
-            .filter(move |(_, (door, place))| {
-                place.on == on && place.deck == deck && door.blocks_sight()
-            })
-            .map(|(_, (door, _))| Block { shape: door.hatch.rect.into(), kind: BlockKind::Hatch })
     }
 
     /// Distance between two places on the same level, even if they are on different things.
@@ -572,68 +514,6 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
     entities.insert(ship, Ship::default());
     entities.insert(ship, Radar::default());
     ship
-}
-
-/// Walls at one height. See `World::level`.
-pub struct Level {
-    pieces: Vec<LevelPiece>,
-}
-
-struct LevelPiece {
-    frame: Frame,
-    /// Height of the floor in that frame.
-    floor: f32,
-    blocks: Vec<Block>,
-    /// For the roof of this, whose exact shape stops bullets.
-    roof: Option<Structure>,
-}
-
-impl Level {
-    /// Distance to the first block matching `stops`, or `max`.
-    pub fn raycast(
-        &self,
-        origin: Vec2,
-        dir: Vec2,
-        max: f32,
-        stops: impl Fn(BlockKind) -> bool,
-    ) -> f32 {
-        self.pieces.iter().fold(max, |max, piece| {
-            let LevelPiece { frame, blocks, .. } = piece;
-            let origin = frame.to_local(origin.extend(0.0)).truncate();
-            let dir = frame.turn_to_local(dir);
-            let max = raycast(blocks, origin, dir, max, &stops);
-            let tunnels = piece.tunnels().filter(|_| stops(BlockKind::Wall));
-            tunnels.map_or(max, |tunnels| tunnels.raycast(origin, dir, max))
-        })
-    }
-
-    /// Distance to the first block along a line in any direction, or `max`. `height` says how high
-    /// blocks are.
-    pub fn raycast_solid(
-        &self,
-        origin: Vec3,
-        dir: Vec3,
-        max: f32,
-        height: impl Fn(BlockKind) -> f32,
-    ) -> f32 {
-        self.pieces.iter().fold(max, |max, LevelPiece { frame, floor, blocks, roof }| {
-            let origin = frame.to_local(origin);
-            let dir = frame.turn_to_local(dir.truncate()).extend(dir.z);
-            if let Some(roof) = roof {
-                let shape = roof.roof.as_ref();
-                return shape
-                    .and_then(|shape| shape.raycast(origin, dir))
-                    .map_or(max, |d| d.min(max));
-            }
-            blocks
-                .iter()
-                .filter_map(|block| {
-                    let top = floor + height(block.kind);
-                    block.shape.raycast_box(origin, dir, *floor, top)
-                })
-                .fold(max, f32::min)
-        })
-    }
 }
 
 /// How the world changed between two ticks.

@@ -162,6 +162,16 @@ impl BodyPlan {
         branch
     }
 
+    /// Nothing of it is further away than this from its middle, however it lies or stands, in metres.
+    pub(crate) fn reach(&self) -> f32 {
+        let far = |part: &PartPlan| {
+            let bones: f32 =
+                part.bones.iter().map(|bone| bone.length + bone.width.max_element()).sum();
+            part.joint.truncate().length() + bones.max(part.joint.distance(part.tip))
+        };
+        self.parts.iter().map(far).fold(0.0, f32::max) + 0.8
+    }
+
     pub fn part(&self, name: &str) -> Option<usize> {
         self.parts.iter().position(|part| part.name == name)
     }

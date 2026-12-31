@@ -5,12 +5,13 @@
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3};
 use sim::{
-    BlockKind, Condition, Entity, Frame, Layout, MachineKind, Screen, Segment, Target,
+    BlockKind, Condition, Cover, Entity, Frame, Layout, MachineKind, Screen, Segment, Target,
     WALL_THICKNESS, World,
 };
 
 use crate::displays;
 use crate::scene::{Instance, Layer, Scene, Viewer, instance, wall};
+use crate::vision::LIGHT_HEIGHT;
 
 /// How many can be drawn at once. Must match `common.wgsl`.
 pub const MAX_FEEDS: usize = 4;
@@ -139,10 +140,11 @@ impl Scene {
             return clear;
         }
         let eye = viewer.eye.truncate();
-        let level = world.deck_level(ship, deck);
+        let space = world.space(&world.entities.frames[ship]).only(ship);
+        let height = Layout::deck_z(deck) + LIGHT_HEIGHT;
         let is_seen = |at: Vec2| {
             let (dir, distance) = (at - eye).normalize_and_length();
-            level.raycast(eye, dir, distance, BlockKind::blocks_sight) > distance - 0.1
+            space.level(eye.extend(height), dir, distance, Cover::Low) > distance - 0.1
         };
         for screen in &layout.decks[deck].screens {
             let works = world.working(ship, MachineKind::Camera(screen.camera));

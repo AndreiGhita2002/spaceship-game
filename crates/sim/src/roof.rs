@@ -147,6 +147,20 @@ impl RoofFace {
         self.normal.z >= Self::STEEPEST.cos()
     }
 
+    /// Distance along a line, only from outside.
+    pub(crate) fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        let Self { corners, normal, .. } = self;
+        let speed = -dir.dot(*normal);
+        let distance = (origin - corners[0]).dot(*normal) / speed;
+        if speed < 1e-6 || distance < 0.0 {
+            return None;
+        }
+        let at = origin + dir * distance;
+        let next = corners.iter().cycle().skip(1);
+        let mut edges = corners.iter().zip(next);
+        edges.all(|(a, b)| (b - a).cross(at - a).dot(*normal) >= -1e-4).then_some(distance)
+    }
+
     /// Of tops.
     pub(crate) fn height(&self, at: Vec2) -> f32 {
         let from = self.corners[0];
@@ -181,6 +195,13 @@ pub struct Standing {
     pub shape: Slat,
     pub bottom: f32,
     pub top: f32,
+}
+
+impl Standing {
+    /// Distance along a line. It goes down into the roof, which isn't level.
+    pub(crate) fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        self.shape.raycast_box(origin, dir, self.bottom - 1.0, self.top)
+    }
 }
 
 impl Roof {
@@ -380,20 +401,8 @@ impl RoofShape {
 
     /// Distance along a line from outside to its surface or to an item.
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
-        let faces = self.faces.iter().filter_map(|RoofFace { corners, normal, .. }| {
-            let speed = -dir.dot(*normal);
-            let distance = (origin - corners[0]).dot(*normal) / speed;
-            if speed < 1e-6 || distance < 0.0 {
-                return None;
-            }
-            let at = origin + dir * distance;
-            let next = corners.iter().cycle().skip(1);
-            let mut edges = corners.iter().zip(next);
-            edges.all(|(a, b)| (b - a).cross(at - a).dot(*normal) >= -1e-4).then_some(distance)
-        });
-        let items = self.items.iter().filter_map(|Standing { shape, bottom, top }| {
-            shape.raycast_box(origin, dir, *bottom - 1.0, *top)
-        });
+        let faces = self.faces.iter().filter_map(|face| face.raycast(origin, dir));
+        let items = self.items.iter().filter_map(|item| item.raycast(origin, dir));
         faces.chain(items).min_by(f32::total_cmp)
     }
 

@@ -59,6 +59,12 @@ pub enum Layer {
     Hull = 15,
 }
 
+/// Instead of `Instance::wear`, for `Layer::Creature`, `Glow` and `Heard`: they are on another level, where the player sees
+/// them if they look that way. The map of what is in sight doesn't matter. Must match `scene.wgsl`.
+pub const ON_OTHER_LEVEL: f32 = 3.0;
+/// The same, but only cameras see them.
+pub const ON_SCREENS: f32 = 4.0;
+
 /// The ones on show in debug mode, in rows of `PER_ROW`.
 const SAMPLES: [(Material, &str); 27] = [
     (Material::GlassBlocks, "GLASS BLOCKS"),

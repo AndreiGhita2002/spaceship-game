@@ -5,11 +5,11 @@
 use std::f32::consts::{PI, TAU};
 
 use engine::{Entity, Join};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockKind, COVER_HEIGHT, DT, Level, NavPoint, NoiseKind, Place, Rng, TICK_RATE, World,
+    COVER_HEIGHT, Cover, DT, Line, NavPoint, NoiseKind, Place, Rng, Space, TICK_RATE, World,
     input::{Event, PlayerInput},
     systems,
 };
@@ -20,6 +20,10 @@ use crate::{
 /// Seconds that someone has to be in sight to be noticed: right in front of them, and as far away as
 /// they can see.
 const NOTICE: [f32; 2] = [0.2, 1.3];
+/// Someone right above or below them seems this many times further away, on top of the real distance.
+const STEEP: f32 = 0.8;
+/// How far up and down they look, in radians.
+const UP_AND_DOWN: f32 = 1.3;
 /// How much faster that goes for those who are already searching.
 const ALERT: f32 = 2.0;
 /// For those who are fighting. It is also how long they take to shoot at someone who comes back.
@@ -33,6 +37,8 @@ const ON_TARGET: f32 = 0.14;
 /// They don't shoot when a friend is this close to the line of fire, in metres, and how much more for each
 /// metre of distance.
 const CLEARANCE: [f32; 2] = [0.55, 0.06];
+/// Half the height of a friend, in metres.
+const BELLY: f32 = 0.9;
 /// Seconds that they hold the trigger of automatic guns, and wait after that.
 const BURST: [f32; 2] = [0.35, 0.95];
 /// Seconds that they wait between shots with other guns, besides what the gun needs.
@@ -167,8 +173,9 @@ pub(crate) fn act(
     events
 }
 
-fn hides(kind: BlockKind, low: bool) -> bool {
-    kind.blocks_sight() || low && kind == BlockKind::Cover
+/// `low` people are hidden by low walls.
+fn cover(low: bool) -> Cover {
+    if low { Cover::Hiding } else { Cover::Real }
 }
 
 /// Everyone with a mind hears what happened in this tick.
@@ -180,25 +187,29 @@ pub(crate) fn listen(world: &mut World, events: &[Event]) {
     let is_player = |who: Entity| world.entities.crews.get(who).is_some_and(|c| c.player.is_some());
     // Who made them, where, and how far they reach.
     let all = events.iter().filter_map(|event| world.noise_of(event)).chain(world.steps(tick));
-    let noises: Vec<(Entity, Place, f32)> = all
+    let noises: Vec<(Entity, Place, f32, f32)> = all
         .filter_map(|noise| {
             let by = noise.by?;
-            let at = match world.entities.minds.get(by) {
+            let (at, height) = match world.entities.minds.get(by) {
                 // Friends know what it means.
-                Some(mind) if matches!(noise.kind, NoiseKind::Shot(_)) => mind.suspect?,
-                _ if is_player(by) => noise.at,
+                Some(mind) if matches!(noise.kind, NoiseKind::Shot(_)) => {
+                    let at = mind.suspect?;
+                    (at, world.entities.structures.get(at.on)?.nav.height(at.point()) + 1.0)
+                }
+                _ if is_player(by) => (noise.at, noise.height),
                 _ => return None,
             };
-            Some((by, at, noise.reach))
+            Some((by, at, height, noise.reach))
         })
         .collect();
     let shot: Vec<(Entity, Place)> = events
         .iter()
         .filter_map(|event| match *event {
-            Event::Hit { shooter, on, deck, from, hit: Some((who, _)), .. }
-                if is_player(shooter) =>
-            {
-                Some((who, Place { on, deck, pos: from.truncate() }))
+            Event::Hit { shooter, on, from, hit: Some((who, _)), .. } if is_player(shooter) => {
+                // Not always on what they are on.
+                let (frames, there) = (&world.entities.frames, world.entities.places.get(shooter)?);
+                let pos = frames[there.on].to_local(frames[on].to_world(from)).truncate();
+                Some((who, Place { pos, ..*there }))
             }
             _ => None,
         })
@@ -214,9 +225,10 @@ pub(crate) fn listen(world: &mut World, events: &[Event]) {
         }
         // That hurt, and it is clear where it came from.
         let hurt = shot.iter().find(|(who, _)| *who == person).map(|(_, from)| *from);
-        let mut level = None;
-        let heard = noises.iter().filter(|(by, ..)| *by != person).filter_map(|(_, at, reach)| {
-            let left = world.hears(person, *at, *reach, &mut level)?;
+        let mut space = None;
+        let others = noises.iter().filter(|(by, ..)| *by != person);
+        let heard = others.filter_map(|(_, at, height, reach)| {
+            let left = world.hears(person, *at, *height, *reach, &mut space)?;
             Some((left, *at))
         });
         let news = hurt.or_else(|| {
@@ -243,15 +255,15 @@ impl World {
     /// less for things that are `low`.
     pub fn sight_area(&self, person: Entity, low: bool, rays: usize) -> Vec<(Vec2, f32)> {
         let low = low || self.is_low(person);
-        let here = self.entities.places[person];
         let senses = self.entities.anatomies[person].senses;
         let facing = self.entities.bodies[person].facing;
-        let level = self.level(here, &self.entities.frames[here.on]);
+        let on = self.entities.places[person].on;
+        let (space, eyes) = (self.space(&self.entities.frames[on]), self.eyes(person));
         (0..rays)
             .map(|i| {
                 let side = i as f32 / (rays - 1).max(1) as f32 * 2.0 - 1.0;
                 let dir = Vec2::from_angle(facing + side * senses.cone);
-                (dir, level.raycast(here.pos, dir, senses.sight, |kind| hides(kind, low)))
+                (dir, space.level(eyes, dir, senses.sight, cover(low)))
             })
             .collect()
     }
@@ -272,27 +284,33 @@ impl World {
         pose.at(plan, plan.root().tip).z.max(pose.pivot.z) - pose.floor < COVER_HEIGHT + 0.1
     }
 
-    /// Is there nothing between someone and a place on the same level that blocks sight? `low` things
-    /// are also hidden by low walls.
-    pub(crate) fn clear(
-        &self,
+    /// Is there nothing between someone and a place that blocks sight? `low` things are also hidden by low walls.
+    /// `space` is made when it is needed.
+    pub(crate) fn clear<'a>(
+        &'a self,
         person: Entity,
         place: Place,
         low: bool,
-        level: &mut Option<Level>,
+        space: &mut Option<Space<'a>>,
     ) -> bool {
-        let here = self.entities.places[person];
-        let level = level.get_or_insert_with(|| self.level(here, &self.entities.frames[here.on]));
-        let (dir, distance) = (self.beside(person, place) - here.pos).normalize_and_length();
-        level.raycast(here.pos, dir, distance, |kind| hides(kind, low)) >= distance
+        const MIDDLE: f32 = 0.6;
+        let base = &self.entities.frames[self.entities.places[person].on];
+        let space = space.get_or_insert_with(|| self.space(base));
+        let at = base.to_local(self.position(place)) + Vec3::Z * MIDDLE;
+        space.is_clear(self.eyes(person), at, Line::Sight(cover(low)))
     }
 
-    /// Does someone see this player? Returns the distance.
+    /// Does someone see this player? Returns how far away they seem to be: a bit further if it is up or down.
     pub fn sees(&self, person: Entity, player: Entity) -> Option<f32> {
         self.spots(person, player, &mut None)
     }
 
-    fn spots(&self, person: Entity, player: Entity, level: &mut Option<Level>) -> Option<f32> {
+    fn spots<'a>(
+        &'a self,
+        person: Entity,
+        player: Entity,
+        space: &mut Option<Space<'a>>,
+    ) -> Option<f32> {
         let here = self.entities.places[person];
         let there = *self.entities.places.get(player)?;
         if !self.alive(player) || self.entities.bodies[player].is_lost() {
@@ -301,11 +319,20 @@ impl World {
         let senses = self.entities.anatomies[person].senses;
         let to = self.beside(person, there) - here.pos;
         let facing = self.entities.bodies[person].facing;
-        let sees = to.length() <= senses.sight
-            && wrap(to.to_angle() - facing).abs() <= senses.cone
-            && self.same_level(here, there)
-            && self.clear(person, there, self.is_low(player) || self.is_low(person), level);
-        sees.then_some(to.length())
+        if to.length() > senses.sight || wrap(to.to_angle() - facing).abs() > senses.cone {
+            return None;
+        }
+        let frames = &self.entities.frames;
+        let feet = |who: Entity, on: Entity| frames[on].pos.z + self.feet_z(who);
+        let up = feet(player, there.on) - feet(person, here.on);
+        let steep = up.abs().atan2(to.length());
+        let seems = to.length().hypot(up) * (1.0 + STEEP * steep.sin().powi(2));
+        let low = || self.is_low(player) || self.is_low(person);
+        let sees = steep <= UP_AND_DOWN
+            && seems <= senses.sight
+            && self.has_in_sight(person, player, Cover::Real, space)
+            && (!low() || self.has_in_sight(person, player, Cover::Hiding, space));
+        sees.then_some(seems)
     }
 
     /// Nobody can tell exactly where a noise came from.
@@ -322,8 +349,7 @@ impl World {
     fn think(&self, person: Entity) -> (Mind, PlayerInput) {
         let tick = self.tick;
         let mut mind = self.entities.minds[person].clone();
-        let mut level = None;
-        let seen = self.look(person, &mut mind, &mut level);
+        let seen = self.look(person, &mut mind);
         let facing = self.entities.bodies[person].facing;
         let mut input = PlayerInput { aim: facing, ..Default::default() };
         let mut target = None;
@@ -347,10 +373,10 @@ impl World {
     }
 
     /// Notices players in sight. Returns whether there is one.
-    fn look(&self, person: Entity, mind: &mut Mind, level: &mut Option<Level>) -> bool {
-        let tick = self.tick;
+    fn look(&self, person: Entity, mind: &mut Mind) -> bool {
+        let (tick, mut space) = (self.tick, None);
         let players = self.players.values().copied();
-        let in_sight = players.filter_map(|who| Some((self.spots(person, who, level)?, who)));
+        let in_sight = players.filter_map(|who| Some((self.spots(person, who, &mut space)?, who)));
         // Rather the one they are fighting already.
         let known = |who: Entity| mind.mood == Mood::Fighting(who);
         let closest = in_sight.min_by(|a, b| known(b.1).cmp(&known(a.1)).then(a.0.total_cmp(&b.0)));
@@ -547,7 +573,10 @@ impl World {
         // Out of sight, they only know where they think that it is.
         let chest = match seen {
             true => frames[here.on].to_local(frames[there].to_world(chest)),
-            false => self.beside(person, suspect).extend(hold.z),
+            false => {
+                let floor = frames[here.on].to_local(self.position(suspect)).z;
+                self.beside(person, suspect).extend(hold.z + floor - self.feet_z(person))
+            }
         };
         let to = chest - hold;
         let distance = to.truncate().length().max(0.1);
@@ -577,7 +606,10 @@ impl World {
             let place = self.entities.places[other];
             let off = self.beside(person, place) - here.pos;
             let (along, side) = (off.dot(ahead), off.perp_dot(ahead).abs());
-            self.same_level(here, place)
+            // How far above or below their middle the bullets go past.
+            let feet = frames[here.on].to_local(self.position(place)).z;
+            let up = (hold.z + input.slope * along.max(0.0) - feet - BELLY).abs();
+            up < BELLY + CLEARANCE[0] + CLEARANCE[1] * along.max(0.0)
                 && (-CLEARANCE[0]..distance + 1.0).contains(&along)
                 && side < CLEARANCE[0] + CLEARANCE[1] * along.max(0.0)
         };

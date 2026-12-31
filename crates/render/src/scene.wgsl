@@ -91,7 +91,7 @@ fn vs_scene(
     out.on_wall = vec4<f32>(pos.xz, 1.0, 1.0) * size_opacity.xzxz;
     if out.layer == HEARD {
         out.attached = pos * 2.0;
-        if material.y < 0.5 {
+        if material.y < 0.5 || material.y > 2.5 {
             // Closer to the camera, so that walls don't cover it: it is heard through them.
             let nearer = out.world + normalize(globals.camera.xyz - out.world) * 2.5;
             out.clip = globals.view_proj * vec4<f32>(nearer, 1.0);
@@ -377,7 +377,11 @@ fn platform_visibility(p: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 // The same for people, bullets and what they leave behind. Looking down at the outside from a deck
 // above, they are seen exactly where the surface behind them is.
-fn thing_visibility(p: vec3<f32>) -> f32 {
+// `wear` can say that it is on another level, see ON_OTHER_LEVEL in scene.rs.
+fn thing_visibility(p: vec3<f32>, wear: f32) -> f32 {
+    if wear > 2.5 && globals.feed.y < 0.0 && globals.output.w < 0.5 {
+        return select(faced(p.xy - globals.viewer.xy), 0.0, wear > 3.5);
+    }
     // Lower than the floor that the player stands on.
     if p.z < globals.params.z - 1.0 {
         let on_ship = to_hull(p).xy;
@@ -433,7 +437,7 @@ fn is_replaced(p: vec3<f32>, layer: i32) -> bool {
 
 // Messages on the backs of screens, see `add_error` in feeds.rs.
 fn shows_through(layer: i32, wear: f32) -> bool {
-    return (layer == GLOW || layer == SCREEN) && wear > 1.5;
+    return (layer == GLOW || layer == SCREEN) && wear > 1.5 && wear < 2.5;
 }
 
 fn is_platform(layer: i32) -> bool {
@@ -723,15 +727,15 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
         }
         color = outside_color(color, visible);
     } else if in.layer == CREATURE || in.layer == GLOW {
-        alpha = select(thing_visibility(in.world), 1.0, shows_through(in.layer, in.material.y));
+        alpha = select(thing_visibility(in.world, in.material.y), 1.0, shows_through(in.layer, in.material.y));
         visible = alpha;
         if alpha < 0.02 {
             discard;
         }
     } else if in.layer == HEARD {
         alpha = in.color.a * heard_shape(in.attached.xy, in.torn);
-        if in.material.y < 0.5 {
-            alpha *= 1.0 - thing_visibility(in.world);
+        if in.material.y < 0.5 || in.material.y > 2.5 {
+            alpha *= 1.0 - thing_visibility(in.world, in.material.y);
         }
         visible = alpha;
         if alpha < 0.02 {
@@ -787,6 +791,6 @@ fn fs_sample(in: VsOut) -> Pixel {
 // What is on the displays, for post.wgsl to put on them. Multiplied by alpha already.
 @fragment
 fn fs_screens(in: VsOut) -> @location(0) vec4<f32> {
-    let alpha = select(thing_visibility(in.world), 1.0, shows_through(in.layer, in.material.y));
+    let alpha = select(thing_visibility(in.world, in.material.y), 1.0, shows_through(in.layer, in.material.y));
     return vec4<f32>(encode(in.color.rgb) * alpha, alpha);
 }

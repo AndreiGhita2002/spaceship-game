@@ -1715,8 +1715,9 @@ fn people_see_and_shoot_through_holes_but_walk_only_where_the_wall_is_gone() {
     let along = (segment.ends[1] - segment.ends[0]).normalize();
     let hole = segment.middle() + along * segment.holes()[0].at;
     let sees = |world: &World| {
-        let level = world.deck_level(ship, 0);
-        level.raycast(hole + Vec2::Y, Vec2::NEG_Y, 3.0, BlockKind::blocks_sight) >= 3.0
+        let space = world.space(&world.entities.frames[ship]);
+        let ends = [1.0, -2.0].map(|off| (hole + Vec2::Y * off).extend(1.2));
+        space.is_clear(ends[0], ends[1], Line::Sight(Cover::Low))
     };
     let gets_through = |world: &mut World| {
         world.entities.places[me].pos = vec2(segment.middle().x, start.y);
@@ -1735,7 +1736,7 @@ fn the_bridge_has_screens_instead_of_windows() {
     let (world, me) = world();
     let layout = world.layout();
     let helm = layout.decks[0].stations.iter().find(|s| s.kind == StationKind::Helm).unwrap();
-    let level = world.deck_level(world.ship_id(), 0);
+    let level = &layout.decks[0];
     let mut seen = Vec::new();
     for i in 0..360 {
         let dir = Vec2::from_angle((i as f32).to_radians());

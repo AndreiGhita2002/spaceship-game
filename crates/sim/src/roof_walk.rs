@@ -4,8 +4,8 @@ use engine::{Entity, Join};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 
 use crate::{
-    AGENT_RADIUS, Block, BlockKind, Body, Climb, Gates, Layout, NavPoint, NavPolygon, OUTER_WIDTH,
-    Place, RoofFace, RoofShape, Slat, WALL_THICKNESS, World,
+    AGENT_RADIUS, Body, Climb, Gates, Layout, NavPoint, NavPolygon, OUTER_WIDTH, Place, RoofFace,
+    RoofShape, WALL_THICKNESS, World,
     entities::Plan,
     limbs::Fall,
     nav::MAX_STEP,
@@ -21,10 +21,6 @@ const BESIDE: f32 = 1.0;
 const ACROSS: f32 = 6.0;
 /// How far from the rim people get up onto the roof, if there is space, in metres.
 const ONTO: f32 = 0.35;
-/// Those who stand on the roof see over what is lower than this, in metres.
-const EYES: f32 = 1.2;
-/// Items narrower than this hide nobody, in metres.
-const NARROW: f32 = 0.6;
 
 /// Beside an edge, on the right side of it, as deep as bodies.
 fn beside(a: Vec2, b: Vec2) -> Shape {
@@ -127,27 +123,6 @@ impl World {
     /// On the roof of a ship, or on something on it.
     pub fn is_on_roof(&self, person: Entity) -> bool {
         self.entities.places.get(person).is_some_and(|place| place.deck == Layout::ROOF)
-    }
-
-    /// What people on the roof can't look over. `eyes` is how high theirs are, compared to the ship.
-    pub(crate) fn roof_blocks(&self, on: Entity, eyes: f32) -> Vec<Block> {
-        let Some(roof) = &self.entities.structures[on].roof else { return Vec::new() };
-        let wall = |shape| Block { shape, kind: BlockKind::Wall };
-        let high =
-            |face: &&RoofFace| face.side && face.corners.iter().any(|corner| corner.z > eyes);
-        let sides = roof.faces().iter().filter(high);
-        let sides =
-            sides.map(|face| Slat::between(face.corners[0].xy(), face.corners[1].xy(), 0.02));
-        let items = roof
-            .items()
-            .iter()
-            .filter(|item| item.top > eyes && item.shape.half.min_element() * 2.0 > NARROW);
-        sides.chain(items.map(|item| item.shape)).map(wall).collect()
-    }
-
-    /// Eyes of someone who stands there, compared to what they are on.
-    pub(crate) fn eyes_at(&self, place: Place) -> f32 {
-        self.entities.structures[place.on].nav.height(place.point()) + EYES
     }
 
     /// What happens to someone on the roof at `edge` who goes on to `goal`, where they can't walk. `None` if something

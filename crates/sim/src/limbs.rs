@@ -9,10 +9,12 @@ use engine::{Entity, Join};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    AGENT_RADIUS, Body, DT, Event, Feet, Foot, Frame, GRAVITY, Layout, Parts, Phase, Piece, Place,
-    Role, Tumble, World, after_armour, systems,
+    AGENT_RADIUS, Body, DT, Event, Feet, Foot, Frame, GRAVITY, Layout, Line, Parts, Phase, Piece,
+    Place, Role, Tumble, World, after_armour, systems,
 };
 
+/// Things on the floor that are higher than this keep people from stepping off an edge, in metres.
+const ANKLES: f32 = 0.3;
 /// How quickly pieces on the floor stop sliding, in metres per second squared.
 const FRICTION: f32 = 9.0;
 /// How far from where it belongs a limb may be before it is put there without a step.
@@ -400,7 +402,9 @@ impl World {
         // Something else may be in the way, like the hull of a ship.
         let ahead = (goal.pos - edge.pos).normalize_or_zero();
         let room = AGENT_RADIUS * 0.95;
-        if self.level(edge, frame).raycast(edge.pos, ahead, room, |_| true) < room {
+        let low = edge.pos.extend(nav.height(edge.point()) + ANKLES);
+        let solid = Line::Shot { past: None };
+        if self.space(frame).cast(low, ahead.extend(0.0), room, solid).is_some() {
             return None;
         }
         let on_stairs = structures[edge.on].is_on_outer_stairs(edge);

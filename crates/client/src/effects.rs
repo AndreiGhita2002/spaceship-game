@@ -9,6 +9,7 @@ use sim::{Bullet, Entity, GRAVITY, Item, Place, Rng};
 use crate::{
     held::{Held, MEET, Muzzle},
     scene::{Instance, Layer, instance, tumbling},
+    sighting::Sighting,
 };
 
 /// Without a gun to be seen, bullets appear this far from where they start.
@@ -189,18 +190,24 @@ impl Effects {
         })
     }
 
-    /// Everything on one thing that is at a place that `shows`.
-    pub fn draw(&self, on: Entity, shows: impl Fn(Place, Vec3) -> bool) -> Vec<Instance> {
-        let here = |effect: &&Effect| {
-            let place = |at: Vec3| Place { on, deck: effect.deck, pos: at.truncate() };
+    /// Everything on one thing, the way it is `seen`.
+    pub fn draw(&self, on: Entity, seen: impl Fn(Vec3) -> Sighting) -> Vec<Instance> {
+        let look = |effect: &Effect| {
             let end = match effect.kind {
                 Kind::Trail { to, .. } => to,
                 _ => effect.at,
             };
-            effect.on == on && [effect.at, end].into_iter().any(|at| shows(place(at), at))
+            // Of trails, one end is enough.
+            let first = seen(effect.at);
+            if first.is_seen() || end == effect.at { first } else { seen(end) }
         };
         let mut boxes = Vec::new();
-        for effect in self.all.iter().filter(here) {
+        for effect in self.all.iter().filter(|effect| effect.on == on) {
+            let sighting = look(effect);
+            if sighting == Sighting::Hidden {
+                continue;
+            }
+            let first = boxes.len();
             let left = 1.0 - effect.age / effect.life;
             let at = effect.at;
             match effect.kind {
@@ -239,6 +246,7 @@ impl Effects {
                     boxes.push(instance(low, size, turn, color, Layer::Creature));
                 }
             }
+            sighting.mark(&mut boxes[first..]);
         }
         boxes
     }

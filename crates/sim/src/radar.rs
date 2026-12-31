@@ -137,7 +137,7 @@ impl Radar {
         let fixed = surroundings.raycast(origin, dir, height);
         let moving = debris
             .iter()
-            .filter_map(|d| d.raycast(origin, dir, height))
+            .filter_map(|d| d.raycast(origin.extend(height), dir.extend(0.0)))
             .fold(f32::INFINITY, f32::min);
         // Whatever is closer hides the rest.
         let reach = fixed.min(moving).min(self.mode.range());

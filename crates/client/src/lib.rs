@@ -13,6 +13,7 @@ mod hud;
 mod input;
 mod keybinds;
 mod ship_file;
+mod sighting;
 mod sounds;
 
 use render::{decor, displays, look, picture, renderer, scene, vision};

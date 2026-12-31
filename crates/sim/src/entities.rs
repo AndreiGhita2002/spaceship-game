@@ -12,6 +12,7 @@ use crate::{
     StationKind, Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
+    space::Solids,
 };
 
 components! {
@@ -99,6 +100,8 @@ pub struct Plan {
     pub roof: Option<RoofShape>,
     /// Rungs and stairs on the outside.
     pub outer: Vec<OuterShape>,
+    /// What is in the way of sight and bullets.
+    pub(crate) solids: Solids,
     /// What others bump into, in convex pieces.
     pub(crate) shell: Vec<Shape>,
     /// Walls of floors that are dug into something.
@@ -136,7 +139,8 @@ impl Structure {
         nav.add(beside);
         nav.add([roof.as_ref().map(RoofShape::floor).unwrap_or_default(), above].concat());
         let outer = layout.outer_shapes();
-        Self(Arc::new(Plan { layout, nav, floors, roof, outer, shell }))
+        let solids = Solids::new(&layout, roof.as_ref(), &outer);
+        Self(Arc::new(Plan { layout, nav, floors, roof, outer, solids, shell }))
     }
 
     /// The same with another roof, for the editor. Much faster than making all of it again.
@@ -147,7 +151,9 @@ impl Structure {
         let (mut nav, floors, shell) = (nav.without_roof(), floors.clone(), shell.clone());
         let (_, above) = layout.outer_floor();
         nav.add([shape.as_ref().map(RoofShape::floor).unwrap_or_default(), above].concat());
-        Self(Arc::new(Plan { layout, nav, floors, roof: shape, outer: outer.clone(), shell }))
+        let (roof, outer) = (shape, outer.clone());
+        let solids = Solids::new(&layout, roof.as_ref(), &outer);
+        Self(Arc::new(Plan { layout, nav, floors, roof, outer, solids, shell }))
     }
 }
 

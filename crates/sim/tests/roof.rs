@@ -381,18 +381,22 @@ fn shots_hit_the_roof_and_what_is_on_it() {
         (world, me)
     };
     let place = world.entities.places[me];
-    let level = world.level(place, &world.entities.frames[place.on]);
+    let space = world.space(&world.entities.frames[place.on]).only(place.on);
+    let shot = |from: Vec3, dir: Vec3| {
+        let met = space.cast(from, dir, 50.0, Line::Shot { past: None });
+        assert!(met.is_none_or(|met| met.what == Thing::Roof && met.deck == Layout::ROOF));
+        met.map_or(50.0, |met| met.distance)
+    };
     let from = vec3(0.0, -8.0, 4.0);
-    let height = |kind: BlockKind| kind.height();
     // The dome is a box, turned a little.
-    let hit = level.raycast_solid(from, Vec3::Y, 50.0, height);
+    let hit = shot(from, Vec3::Y);
     assert!((2.6..3.1).contains(&hit), "{hit}");
-    let down = level.raycast_solid(from, Vec3::NEG_Z, 50.0, height);
+    let down = shot(from, Vec3::NEG_Z);
     assert!((down - 0.7).abs() < 0.02, "{down}");
-    let over = level.raycast_solid(vec3(0.0, -8.0, 9.0), Vec3::Y, 50.0, height);
+    let over = shot(vec3(0.0, -8.0, 9.0), Vec3::Y);
     assert_eq!(over, 50.0);
     // They see over low things, and not through high ones.
-    let sees = |dir: Vec2| level.raycast(place.pos, dir, 50.0, BlockKind::blocks_sight);
+    let sees = |dir: Vec2| space.level(world.eyes(me), dir, 50.0, Cover::Low);
     assert_eq!(sees(vec2(1.0, 0.0)), 50.0);
     assert!(sees((vec2(-4.5, 0.0) - place.pos).normalize()) < 6.5);
 }

@@ -9,7 +9,8 @@ use glam::{Vec3, vec3};
 use sim::{Entity, GunNoise, Noise, NoiseKind, Rng};
 
 use crate::{
-    scene::{Instance, Layer, instance},
+    scene::{Instance, Layer, ON_OTHER_LEVEL, instance},
+    sighting::Sighting,
     sounds::Sound,
 };
 
@@ -76,8 +77,8 @@ struct Wave {
     noise: Noise,
     /// 0..1, less if it barely reaches the player.
     clear: f32,
-    /// It comes from another floor, so it is drawn on this one, everywhere.
-    through: bool,
+    /// Those from other floors that are out of sight are drawn on this one, everywhere.
+    sighting: Sighting,
     /// Relative to what the noise is on.
     at: Vec3,
     seed: f32,
@@ -108,7 +109,7 @@ impl Heard {
     }
 
     /// `height` is where to draw it, relative to what it is on.
-    pub fn add(&mut self, noise: Noise, clear: f32, through: bool, height: f32) {
+    pub fn add(&mut self, noise: Noise, clear: f32, sighting: Sighting, height: f32) {
         let at = noise.at.pos.extend(height);
         let same = |wave: &Wave| {
             wave.noise.kind == noise.kind
@@ -123,7 +124,7 @@ impl Heard {
             self.waves.remove(0);
         }
         let seed = self.rng.range(0.0, 50.0);
-        self.waves.push(Wave { noise, clear, through, at, seed, age: 0.0 });
+        self.waves.push(Wave { noise, clear, sighting, at, seed, age: 0.0 });
     }
 
     /// Everything on one thing, in its space.
@@ -141,7 +142,11 @@ impl Heard {
             let size = vec3(radius * 2.0, radius * 2.0, 0.01);
             Instance {
                 opacity: 0.35 + 0.65 * wave.clear,
-                wear: if wave.through { 1.0 } else { 0.0 },
+                wear: match wave.sighting {
+                    Sighting::Level => 0.0,
+                    Sighting::Clear => ON_OTHER_LEVEL,
+                    Sighting::Screens | Sighting::Hidden => 1.0,
+                },
                 torn: [voice.sharp, spread, wave.seed, age],
                 ..instance(at, size, turn, voice.color, Layer::Heard)
             }
@@ -151,7 +156,7 @@ impl Heard {
     /// How high they are drawn, and if that is because they come from another floor.
     #[cfg(test)]
     pub fn heights(&self) -> Vec<(f32, bool)> {
-        self.waves.iter().map(|wave| (wave.at.z, wave.through)).collect()
+        self.waves.iter().map(|wave| (wave.at.z, !wave.sighting.is_seen())).collect()
     }
 
     #[cfg(test)]

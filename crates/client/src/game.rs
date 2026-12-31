@@ -9,8 +9,8 @@ use std::{
 use engine::net::{Client, OTHER_VERSION, Server, Status, memory_pair};
 use glam::{Vec2, Vec3, vec2};
 use sim::{
-    DECK_HEIGHT, DT, Entity, Event, Frame, Item, Join, Layout, Noise, NoiseKind, Place,
-    PlayerInput, Rect, Rng, RoofShape, Sight, StationKind, Target, World,
+    Cover, DECK_HEIGHT, DT, Entity, Event, Frame, Item, Join, Layout, Line, Noise, NoiseKind,
+    Place, PlayerInput, Rect, Rng, RoofShape, Sight, StationKind, Target, World,
 };
 
 use crate::{
@@ -25,9 +25,10 @@ use crate::{
     keybinds::Action,
     picture::{Picture, clock, room_lights},
     ropes,
-    scene::{Camera, EYE_HEIGHT, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
+    scene::{Camera, EYE_HEIGHT, Instance, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
+    sighting::{Sighting, Watcher},
     sounds::{Playing, Sound},
-    vision::{self, LightMaps},
+    vision::{self, LIGHT_HEIGHT, LightMaps},
 };
 
 pub const SEED: u64 = 2002;
@@ -50,15 +51,13 @@ const ROOF_LAMP: (f32, f32) = (-15.0, 1.3);
 /// Seconds for the roof of a ship to appear after leaving it, or to disappear.
 const ROOF_TIME: f32 = 0.35;
 
-/// Whether someone is on one of the decks of what they are on, and not on its outside.
-fn on_a_deck(world: &World, who: Entity) -> bool {
-    !world.entities.bodies[who].is_overboard() && !world.is_outside_ship(who)
-}
+/// Seconds for people on other floors to appear or disappear.
+const APPEAR_TIME: f32 = 0.15;
 
 /// How dangerous it is where someone is, 0 or 1. For now only ships are safe.
 fn danger(world: &World, who: Entity) -> f32 {
     let on = world.entities.places[who].on;
-    let aboard = world.entities.ships.has(on) && on_a_deck(world, who);
+    let aboard = world.entities.ships.has(on) && world.open_deck(who).is_some();
     if aboard { 0.0 } else { 1.0 }
 }
 
@@ -177,6 +176,8 @@ pub struct Game {
     zoom: Zoom,
     shake: f32,
     light_maps: LightMaps,
+    /// How much of those on other floors is shown, 0..1.
+    appeared: BTreeMap<Entity, f32>,
     decorator: Decorator,
     /// How much of the roof of each ship is there, 0..1.
     roofs: BTreeMap<Entity, f32>,
@@ -236,6 +237,7 @@ impl Game {
             zoom: Zoom { target: 7.5, current: 7.5 },
             shake: 0.0,
             light_maps: LightMaps::default(),
+            appeared: BTreeMap::new(),
             decorator: Decorator::default(),
             roofs: BTreeMap::new(),
             effects: Effects::default(),
@@ -528,7 +530,7 @@ impl Game {
     /// where they can't see.
     fn notice(&mut self, noise: Noise) {
         let (world, me) = (self.world(), self.me());
-        let left = world.hears(me, noise.at, noise.reach, &mut None);
+        let left = world.hears(me, noise.at, noise.height, noise.reach, &mut None);
         let mine = noise.by == Some(me);
         let mut voice = Voice::of(noise.kind);
         let step = matches!(noise.kind, NoiseKind::Step | NoiseKind::Landing);
@@ -542,9 +544,13 @@ impl Game {
         let far = matches!(noise.kind, NoiseKind::Impact { .. } | NoiseKind::Breaking);
         if let Some(left) = left.filter(|_| !mine || far) {
             let place = self.my_place();
-            let through = !shows(world, place, noise.at, at);
-            let up = if through { world.floor_z(place) - world.floor_z(noise.at) } else { 0.0 };
-            self.heard.add(noise, (left / noise.reach).min(1.0), through, noise.height + up + 0.05);
+            let sighting = Watcher::new(world, me).point(noise.at.on, at);
+            let up = match sighting.is_seen() {
+                true => 0.0,
+                false => world.floor_z(place) - world.floor_z(noise.at),
+            };
+            let height = noise.height + up + 0.05;
+            self.heard.add(noise, (left / noise.reach).min(1.0), sighting, height);
         }
         self.hear(voice.sound, voice.volume, voice.speed, noise.at.on, at);
     }
@@ -689,7 +695,7 @@ impl Game {
         for (i, (on, frame)) in structures.iter().enumerate() {
             let layout = &entities.structures[*on].layout;
             // Those who climb outside, stand on the roof or fell off aren't really on a deck.
-            let on_deck = *on == place.on && on_a_deck(view, me);
+            let on_deck = *on == place.on && view.open_deck(me).is_some();
             let looks = [eye, self.camera(eye, screen).eye];
             let viewer = viewer(
                 layout,
@@ -707,7 +713,7 @@ impl Game {
             let roof = self.roofs.entry(*on).or_insert(goal);
             *roof += (goal - *roof).clamp(-dt / ROOF_TIME, dt / ROOF_TIME);
             let roof = *roof;
-            let aboard = entities.ships.has(place.on) && on_a_deck(view, me);
+            let aboard = entities.ships.has(place.on) && view.open_deck(me).is_some();
             let hull = if aboard { Layer::Outside } else { Layer::Hull };
             shown.push(Shown {
                 on: *on,
@@ -744,7 +750,8 @@ impl Game {
         scene.pick_lamps(eye);
         scene.add_debris(view, &base);
 
-        let stage = Stage { view, settings, place, eye, floor_z, structures: &structures };
+        let watcher = Watcher::new(view, me);
+        let stage = Stage { view, settings, eye, floor_z, structures: &structures, watcher };
         self.add_bodies(&stage, &frames, &mut scene, dt);
         let time = clock(view.tick, self.now());
         if settings.debug && entities.ships.has(place.on) {
@@ -776,10 +783,7 @@ impl Game {
             ship.map_or(nothing, |(on, frame)| (entities.structures[*on].layout.hull, *frame));
         let roof = ship.and_then(|(on, _)| entities.structures[*on].roof.as_ref());
 
-        let around = match entities.bodies[me].is_lost() {
-            true => view.level_at(floor_z, &base),
-            false => view.level(place, &base),
-        };
+        let looks_from = base.to_local(entities.frames[place.on].to_world(view.eyes(me)));
         // It should ease in and out as slowly as it moves.
         let danger = self.danger * self.danger * (3.0 - 2.0 * self.danger);
         Picture {
@@ -792,7 +796,7 @@ impl Game {
             time,
             eye,
             facing: Vec2::from_angle(aim),
-            visibility: vision::visibility_map(&around, eye.truncate()),
+            visibility: vision::visibility_map(&view.space(&base), looks_from),
             light_maps,
             see_all: settings.debug,
             biome: view.biome,
@@ -809,25 +813,43 @@ impl Game {
 
     /// Bodies, and what came off them.
     fn add_bodies(&mut self, stage: &Stage, frames: &[Frame], scene: &mut Scene, dt: f32) {
-        let Stage { view, settings, place, floor_z, .. } = *stage;
+        let Stage { view, settings, floor_z, .. } = *stage;
         let (me, entities) = (self.me(), &view.entities);
         self.motions.tidy(view);
+        self.appeared.retain(|who, _| entities.anatomies.has(*who));
         let now = self.now();
         for (entity, (plan, there)) in (&entities.anatomies, &entities.places).join() {
             let Some(frame) = stage.number(there.on) else { continue };
-            // Other decks are out of sight, but the stairs between are not. Neither is what is
-            // going on below, outside.
-            let stairs = entities.structures[there.on].layout.stairs_at(there.deck, there.pos);
-            let on_shared_stairs = there.on == place.on
-                && stairs.is_some_and(|s| (s.upper_deck..=s.upper_deck + 1).contains(&place.deck));
-            let at = there.pos.extend(entities.structures[there.on].nav.height(there.point()));
-            let below = settings.debug && view.floor_z(*there) < floor_z;
-            if !shows(view, place, *there, at) && !on_shared_stairs && !below {
-                continue;
+            let mut sighting = match entities.bodies.has(entity) {
+                true => stage.watcher.body(entity),
+                false => {
+                    let floor = entities.structures[there.on].nav.height(there.point());
+                    stage.watcher.point(there.on, there.pos.extend(floor + 0.15))
+                }
+            };
+            if settings.debug && view.floor_z(*there) < floor_z {
+                sighting = Sighting::Level;
             }
+            // Those that weren't there before are as they should be.
+            let goal = if sighting.is_seen() { 1.0 } else { 0.0 };
+            let shown = self.appeared.entry(entity).or_insert(goal);
+            *shown += (goal - *shown).clamp(-dt / APPEAR_TIME, dt / APPEAR_TIME);
+            let mut shown = *shown;
+            match sighting {
+                Sighting::Level => shown = 1.0,
+                Sighting::Hidden | Sighting::Screens if shown > 0.0 => sighting = Sighting::Clear,
+                Sighting::Hidden => continue,
+                Sighting::Screens => shown = 1.0,
+                Sighting::Clear => {}
+            }
+            let fade = |instances: &mut [Instance]| {
+                instances.iter_mut().for_each(|instance| instance.opacity *= shown);
+                sighting.mark(instances);
+            };
             let layer = if entity == me { Layer::Always } else { Layer::Creature };
             if !entities.bodies.has(entity) {
-                let boxes = bodies::piece(view, entity, now, layer);
+                let mut boxes = bodies::piece(view, entity, now, layer);
+                fade(&mut boxes);
                 scene.within(frame, |scene| scene.add_boxes(boxes));
                 continue;
             }
@@ -848,6 +870,7 @@ impl Game {
             }
             boxes.iter_mut().for_each(|part| part.opacity *= 1.0 - depth.max(0.0));
             scene.within(frame, |scene| {
+                let first = scene.cubes.len();
                 scene.add_boxes(boxes);
                 if life > 0.0 && life < 1.0 {
                     scene.add_health_bar(there.pos.extend(above), life, yaw, layer);
@@ -856,6 +879,7 @@ impl Game {
                     let at = there.pos.extend(above + 0.15);
                     scene.add_alarm(at, sure, fighting, yaw, layer);
                 }
+                fade(&mut scene.cubes[first..]);
             });
         }
     }
@@ -874,20 +898,19 @@ impl Game {
 
     /// Bullets, and what they leave behind.
     fn add_shots(&mut self, stage: &Stage, scene: &mut Scene) {
-        let Stage { view, place, structures, .. } = *stage;
+        let Stage { view, structures, ref watcher, .. } = *stage;
         let now = self.now();
         self.effects.follow(&self.held);
         for (i, (on, _)) in structures.iter().enumerate() {
-            let mut boxes = self.effects.draw(*on, |there, at| shows(view, place, there, at));
-            let bullets = view.entities.bullets.values().filter(|bullet| {
-                let at = bullet.at(view.tick, now);
-                let there = Place { on: bullet.on, deck: bullet.deck, pos: at.truncate() };
-                bullet.on == *on && shows(view, place, there, at)
-            });
+            let mut boxes = self.effects.draw(*on, |at| watcher.point(*on, at));
+            let bullets = view.entities.bullets.values().filter(|bullet| bullet.on == *on);
             boxes.extend(bullets.filter_map(|bullet| {
+                let sighting = watcher.point(*on, bullet.at(view.tick, now));
                 let hand = holder(bullet.shooter, bullet.gun);
                 let muzzle = hand.and_then(|who| self.held.shot_from(who));
-                effects::bullet(bullet, muzzle, view.tick, now)
+                let mut streak = effects::bullet(bullet, muzzle, view.tick, now)?;
+                sighting.mark(std::slice::from_mut(&mut streak));
+                (sighting != Sighting::Hidden).then_some(streak)
             }));
             boxes.extend(self.heard.draw(*on));
             scene.within(i + 1, |scene| scene.add_boxes(boxes));
@@ -896,7 +919,7 @@ impl Game {
 
     /// The closest ceiling lights and flashes, with a light map for each.
     fn room_lights(&mut self, stage: &Stage) -> (Vec<Light>, Arc<[f32]>) {
-        let Stage { view, place, eye, structures, .. } = *stage;
+        let Stage { view, eye, structures, ref watcher, .. } = *stage;
         let entities = &view.entities;
         let (mut lights, light_maps) = room_lights(view, structures, eye, &mut self.light_maps);
         let mut maps = light_maps[..lights.len() * vision::RAYS].to_vec();
@@ -905,7 +928,8 @@ impl Game {
         let flashes = self.effects.flashes().filter_map(|(on, deck, at, strength)| {
             let there = Place { on, deck, pos: at.truncate() };
             let color = Vec3::new(2.6, 1.7, 0.85) * strength.min(1.0);
-            shows(view, place, there, at).then_some((there, at + Vec3::Z * 0.7, 11.0, color))
+            let seen = watcher.point(on, at).is_seen();
+            seen.then_some((there, at + Vec3::Z * 0.7, 11.0, color))
         });
         // It is dark outside, so climbers have lamps.
         let lamps = entities.places.iter().filter_map(|(who, there)| {
@@ -914,7 +938,7 @@ impl Game {
             let at = there.pos.extend(view.feet_z(who) + LAMP.y);
             let (range, power) = if view.is_outside_ship(who) { ROOF_LAMP } else { (-8.0, 0.8) };
             let color = Vec3::new(1.0, 0.88, 0.65) * power;
-            shows(view, place, there, at).then_some((there, at, range, color))
+            watcher.point(there.on, at).is_seen().then_some((there, at, range, color))
         });
         for (there, at, range, color) in flashes.take(1).chain(lamps.take(2)) {
             let Some((_, frame)) = structures.iter().find(|(other, _)| *other == there.on) else {
@@ -926,8 +950,8 @@ impl Game {
                 let gone = (MAX_LIGHTS - 1 - extra) * vision::RAYS;
                 maps.drain(gone..gone + vision::RAYS);
             }
-            let around = view.level(there, &entities.frames[there.on]);
-            maps.extend(vision::visibility_map(&around, there.pos));
+            let around = view.space(&entities.frames[there.on]);
+            maps.extend(vision::visibility_map(&around, at));
             lights.push(Light { pos: frame.to_world(at), range, color, turn: frame.heading });
             extra += 1;
         }
@@ -1078,9 +1102,10 @@ impl Game {
     /// The display on a wall that a line from the camera hits, if the player sees it.
     fn panel_along(&self, view: &World, sight: Sight) -> Option<PanelId> {
         let place = view.entities.places[self.me()];
-        let level = view.deck_level(place.on, place.deck);
-        let solid =
-            level.raycast_solid(sight.from, sight.dir, f32::MAX, |kind| kind.shown_height());
+        let space = view.space(&view.entities.frames[place.on]).only(place.on);
+        let line = Line::Point { open: Some((place.on, place.deck)) };
+        let solid = space.cast(sight.from, sight.dir, f32::MAX, line);
+        let solid = solid.map_or(f32::MAX, |met| met.distance);
         let hits = self.panels_nearby(view).filter_map(|id| {
             let distance = Hanging::new(view, id)?.raycast(sight.from, sight.dir)?;
             // The wall is right behind it.
@@ -1098,9 +1123,10 @@ impl Game {
         }
         let Some(hanging) = Hanging::new(view, id) else { return false };
         let (way, distance) = (hanging.front() - place.pos).normalize_and_length();
-        let level = view.deck_level(place.on, place.deck);
+        let space = view.space(&view.entities.frames[place.on]).only(place.on);
+        let height = Layout::deck_z(place.deck) + LIGHT_HEIGHT;
         way.dot(hanging.facing) < 0.0
-            && level.raycast(place.pos, way, distance, |kind| kind.blocks_sight()) >= distance
+            && space.level(place.pos.extend(height), way, distance, Cover::Low) >= distance
     }
 
     fn panels_in_sight(&self, view: &World, screen: Vec2) -> Vec<(PanelId, Vec2)> {
@@ -1150,11 +1176,12 @@ impl Game {
             let closest = all.min_by(|a, b| away(a).total_cmp(&away(b)));
             return closest.map(|at| self.on_screen(&view, at, screen));
         }
+        let watcher = Watcher::new(&view, me);
         let bodies = (&entities.anatomies, &entities.parts, &entities.places).join();
         let found = bodies.filter_map(|(who, (plan, parts, there))| {
             let part = plan.part(part)?;
             // Severed limbs have parts too, but no pose.
-            if who == me || !view.alive(who) || !view.same_level(place, *there) {
+            if who == me || !view.alive(who) || !watcher.body(who).is_seen() {
                 return None;
             }
             let limbs = view.pose(who, self.now()).limbs(plan, parts);
@@ -1173,12 +1200,12 @@ impl Game {
 struct Stage<'a> {
     view: &'a World,
     settings: &'a Settings,
-    /// Where the player is.
-    place: Place,
     eye: Vec3,
     floor_z: f32,
     /// What there is to stand on, closest first, as seen from `Picture::base`.
     structures: &'a [(Entity, Frame)],
+    /// What the player sees of all that moves.
+    watcher: Watcher<'a>,
 }
 
 impl Stage<'_> {
@@ -1191,21 +1218,6 @@ impl Stage<'_> {
 /// Whose hands a gun is in. Turrets are in nobody's.
 fn holder(shooter: Entity, gun: Item) -> Option<Entity> {
     (gun != Item::Turret).then_some(shooter)
-}
-
-/// Can someone at `me` see what is `at` this point, if nothing is in the way? It is relative to what `there` is on.
-/// Not if it is on another deck, but they can look down at what is outside.
-fn shows(view: &World, me: Place, there: Place, at: Vec3) -> bool {
-    if view.same_level(me, there) {
-        return true;
-    }
-    let entities = &view.entities;
-    let at = entities.frames[there.on].to_world(at);
-    let mut ships = (&entities.ships, &entities.frames, &entities.structures).join();
-    let aboard = ships
-        .any(|(_, (_, frame, structure))| structure.layout.covers(frame.to_local(at).truncate()));
-    // From above.
-    !aboard && view.floor_z(there) < view.floor_z(me)
 }
 
 /// How the player looks at something with decks. `on_deck` is where they are, if they are on it. `floor_z` is the height of their floor
@@ -1250,23 +1262,6 @@ mod tests {
             assert!((now - last - DT).abs() < DT * 0.1, "from {last} to {now}");
             last = now;
         }
-    }
-
-    #[test]
-    fn people_upstairs_see_what_happens_outside_but_not_below_deck() {
-        let world = World::demo(1);
-        let (ship, platform) = (world.spawn.on, world.surfaces().next().unwrap());
-        let me = Place { on: ship, deck: 0, pos: Vec2::ZERO };
-        let sees = |me: Place, on: Entity, deck: usize, pos: Vec2| {
-            shows(&world, me, Place { on, deck, pos }, pos.extend(Layout::deck_z(deck) + 1.0))
-        };
-        assert!(sees(me, platform, 0, vec2(2.0, 0.0)));
-        assert!(!sees(me, ship, 1, vec2(2.0, 0.0)));
-        // Bullets shot out of the hatch belong to the ship.
-        assert!(sees(me, ship, 1, vec2(8.0, 4.3)));
-        assert!(sees(Place { deck: 1, ..me }, platform, 0, vec2(2.0, 0.0)));
-        let outside = Place { on: platform, deck: 0, pos: Vec2::ZERO };
-        assert!(!sees(outside, ship, 0, vec2(2.0, 0.0)), "not up");
     }
 
     #[test]
@@ -1432,7 +1427,7 @@ mod tests {
             assert_eq!(aim.target, Some((other, part)), "{name} {aim:?} at {middle}");
             // From where the gun is, too.
             let dir = (aim.center - aim.from).normalize();
-            let hit = view.raycast_bodies(ship, aim.from, dir, 0.0, |person| person == other);
+            let hit = view.raycast_bodies(ship, aim.from, dir, 50.0, 0.0, |person| person == other);
             assert_eq!(hit.map(|(_, _, part)| part), Some(part), "{name}");
         }
     }
