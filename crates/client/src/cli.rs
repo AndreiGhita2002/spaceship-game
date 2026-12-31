@@ -13,7 +13,8 @@ use std::{
 use engine::net::{Client, Listener, Server, Socket, memory_pair};
 use glam::{Vec2, vec2};
 use sim::{
-    Biome, BodyPlan, DT, FlightMode, Floorplan, Frame, Layout, Place, TICK_RATE, World, creatures,
+    Biome, BodyPlan, DT, FlightMode, Floorplan, Frame, Item, Layout, NavPoint, Place, TICK_RATE,
+    World, creatures,
 };
 use winit::keyboard::KeyCode;
 
@@ -39,6 +40,8 @@ Starting point:
   --deck N            start on this deck (0 is the top one, or `roof`)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --outside           start on the platform outside; --pos is then relative to it
+  --enemy WHERE:X,Y   add a guard with a rifle, who stands there and looks at the player. WHERE is
+                      a deck, `roof` or `outside`, as above. Can be repeated
   --floorplan NAME    fly a ship built from this floorplan: freighter, or a file from the editor
   --ship-seed N       what the rooms of that ship are, 1 by default
   --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
@@ -128,6 +131,8 @@ struct Options {
     deck: Option<usize>,
     pos: Option<Vec2>,
     outside: bool,
+    /// The deck, or `None` for the platform.
+    enemies: Vec<(Option<usize>, Vec2)>,
     floorplan: Option<String>,
     ship_seed: u64,
     ship: Option<Vec2>,
@@ -264,7 +269,20 @@ fn world(options: &Options) -> Result<World, String> {
         return Err(format!("{} is outside the hull", spawn.pos));
     }
     world.spawn = spawn;
+    for (deck, pos) in &options.enemies {
+        let on = if deck.is_some() { Some(ship) } else { world.surfaces().next() };
+        let on = on.ok_or("there is nothing outside")?;
+        let spot = NavPoint { deck: deck.unwrap_or(0), pos: *pos };
+        let guard = world.add_guard(creatures::human(), on, [spot, spot], Item::Rifle);
+        let frames = &world.entities.frames;
+        let player = frames[on].to_local(frames[spawn.on].to_world(spawn.pos.extend(0.0)));
+        world.entities.bodies[guard].facing = (player.truncate() - *pos).to_angle();
+    }
     Ok(world)
+}
+
+fn deck_number(text: &str) -> Result<usize, String> {
+    if text == "roof" { Ok(Layout::ROOF) } else { number(text) }
 }
 
 fn floorplan(name: &str) -> Result<Floorplan, String> {
@@ -297,6 +315,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         deck: None,
         pos: None,
         outside: false,
+        enemies: Vec::new(),
         floorplan: None,
         ship_seed: 1,
         ship: None,
@@ -379,7 +398,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--debug" => options.debug = true,
             "--deck" => {
                 let deck = value()?;
-                options.deck = Some(if deck == "roof" { Layout::ROOF } else { number(&deck)? });
+                options.deck = Some(deck_number(&deck)?);
+            }
+            "--enemy" => {
+                let text = value()?;
+                let (place, pos) = text.split_once(':').ok_or("--enemy needs WHERE:X,Y")?;
+                let deck = if place == "outside" { None } else { Some(deck_number(place)?) };
+                let [x, y] = pair(pos, ',')?;
+                options.enemies.push((deck, vec2(x, y)));
             }
             "--pos" => {
                 let [x, y] = pair(&value()?, ',')?;

@@ -932,7 +932,8 @@ impl Game {
             seen.then_some((there, at + Vec3::Z * 0.7, 11.0, color))
         });
         // It is dark outside, so climbers have lamps.
-        let lamps = entities.places.iter().filter_map(|(who, there)| {
+        let people = (&entities.bodies, &entities.places).join();
+        let lamps = people.filter_map(|(who, (_, there))| {
             let out = view.wall_beside(who).or(view.is_outside_ship(who).then_some(Vec2::ZERO))?;
             let there = Place { pos: there.pos + out * LAMP.x, ..*there };
             let at = there.pos.extend(view.feet_z(who) + LAMP.y);
