@@ -10,7 +10,10 @@ use sim::{
 };
 
 use crate::{
-    document::{CornerId, ObjectId, OutlineId, Selection, edge, edges, outline, outlines, span_at},
+    document::{
+        CornerId, ObjectId, OutlineId, Selection, camera_of, cameras, edge, edges, object_place,
+        outline, outlines, screens_of, span_at,
+    },
     geometry::{self, Edge},
 };
 
@@ -18,6 +21,8 @@ use crate::{
 const STEP: f32 = 0.05;
 const SELECTED: Color32 = Color32::from_rgb(255, 210, 60);
 const HULL: Color32 = Color32::from_rgb(205, 210, 220);
+const SCREEN: Color32 = Color32::from_rgb(90, 240, 200);
+const MOUNT: Color32 = Color32::from_rgb(230, 120, 200);
 const WALL: Color32 = Color32::from_rgb(150, 155, 165);
 
 /// Which part of the floorplan is on the screen.
@@ -95,6 +100,7 @@ fn opening_color(kind: OpeningKind) -> Color32 {
         OpeningKind::Door => Color32::from_rgb(120, 220, 120),
         OpeningKind::Window => Color32::from_rgb(110, 200, 255),
         OpeningKind::Hatch => Color32::from_rgb(255, 150, 70),
+        OpeningKind::Screen { .. } => SCREEN,
     }
 }
 
@@ -250,6 +256,10 @@ impl Brush<'_> {
                 self.part(&edge, part, (thick(3.0) + 6.0, SELECTED));
             }
             self.part(&edge, part, (thick(3.0), opening_color(opening.kind)));
+            if let OpeningKind::Screen { camera, facing } = opening.kind {
+                self.screen(&edge, part, spot.at, facing);
+                self.text(spot.at + facing * 0.9, format!("C{camera}"), 11.0, SCREEN);
+            }
         }
         for (index, prop) in floor.props.iter().enumerate() {
             let color =
@@ -263,10 +273,7 @@ impl Brush<'_> {
             self.text(prop.shape.middle, letter, 12.0, color);
         }
         for (index, mount) in floor.mounts.iter().enumerate() {
-            let color = chosen(
-                Selection::Object(ObjectId::Mount { deck, index }),
-                Color32::from_rgb(230, 120, 200),
-            );
+            let color = chosen(Selection::Object(ObjectId::Mount { deck, index }), MOUNT);
             self.mount(plan, mount.kind, mount.at, color);
         }
         for room in &floor.rooms {
@@ -333,6 +340,71 @@ impl Brush<'_> {
             other => format!("{other:?}"),
         };
         self.text(at + out * 0.6, label, 12.0, Color32::WHITE);
+    }
+
+    /// The side that the picture of a screen is on: a line in front of the wall, and an arrow.
+    pub fn screen(&self, edge: &Edge, part: [f32; 2], at: Vec2, facing: Vec2) {
+        let left = edge.direction(0.5).perp().dot(facing) > 0.0;
+        let side = |along: f32| edge.direction(along).perp() * if left { 0.25 } else { -0.25 };
+        let points = (0..=8).map(|i| part[0] + (part[1] - part[0]) * i as f32 / 8.0);
+        self.line(points.map(|along| edge.point(along) + side(along)), (2.0, SCREEN));
+        let (tip, across) = (at + facing * 0.6, facing.perp() * 0.2);
+        self.shape(
+            &[at + facing * 0.25 - across, tip, at + facing * 0.25 + across],
+            SCREEN,
+            Stroke::NONE,
+        );
+    }
+
+    /// Lines from the selected screen to its camera, or from the selected camera to its screens. They
+    /// can be on other decks. While choosing one, all cameras are there.
+    pub fn bindings(
+        &self,
+        plan: &Floorplan,
+        deck: usize,
+        selection: Option<Selection>,
+        choosing: bool,
+    ) {
+        let Some(Selection::Object(id)) = selection else { return };
+        let elsewhere = |id| Selection::Object(id).deck().filter(|d| *d != deck);
+        let ghost = |id: ObjectId, number: u8| {
+            let Some(at) = object_place(plan, id) else { return };
+            if let Some(other) = elsewhere(id) {
+                let color = MOUNT.gamma_multiply(0.6);
+                self.mount(plan, MachineKind::Camera(number), at, color);
+                let text = format!("C{number} on deck {other}");
+                self.text(at + Vec2::new(0.0, -0.5), text, 11.0, Color32::WHITE);
+            }
+        };
+        if choosing {
+            for (camera, number) in cameras(plan) {
+                ghost(camera, number);
+                if let Some(at) = object_place(plan, camera) {
+                    let radius = 0.9 * self.view.scale;
+                    self.painter.circle_stroke(self.view.to_screen(at), radius, (2.0, SELECTED));
+                }
+            }
+        }
+        let line = |a: ObjectId, b: ObjectId| {
+            if let (Some(a), Some(b)) = (object_place(plan, a), object_place(plan, b)) {
+                self.line([a, b], (2.0, SELECTED));
+            }
+        };
+        if let Some(number) = camera_of(plan, id) {
+            for (camera, _) in cameras(plan).filter(|(_, n)| *n == number) {
+                line(id, camera);
+                ghost(camera, number);
+            }
+        } else if let Some((_, number)) = cameras(plan).find(|(camera, _)| *camera == id) {
+            for screen in screens_of(plan, number) {
+                line(screen, id);
+                if let (Some(other), Some(at)) = (elsewhere(screen), object_place(plan, screen)) {
+                    self.painter.circle_filled(self.view.to_screen(at), 5.0, SCREEN);
+                    let text = format!("Screen on deck {other}");
+                    self.text(at + Vec2::new(0.0, -0.5), text, 11.0, SCREEN);
+                }
+            }
+        }
     }
 
     /// The arrow points down.

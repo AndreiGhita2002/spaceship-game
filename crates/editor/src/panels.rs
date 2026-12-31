@@ -25,6 +25,15 @@ fn mount_name(kind: MachineKind) -> &'static str {
     }
 }
 
+pub fn opening_name(kind: OpeningKind) -> &'static str {
+    match kind {
+        OpeningKind::Door => "Door",
+        OpeningKind::Window => "Window",
+        OpeningKind::Hatch => "Hatch",
+        OpeningKind::Screen { .. } => "Screen",
+    }
+}
+
 impl Editor {
     pub fn tools(&mut self, ui: &mut Ui) {
         ui.heading("Tools");
@@ -40,7 +49,13 @@ impl Editor {
         tool(ui, Tool::Room, "New room", room);
         ui.horizontal_wrapped(|ui| {
             for kind in OpeningKind::ALL {
-                tool(ui, Tool::Opening(kind), &format!("{kind:?}"), "Goes into the closest wall");
+                let hint = match kind {
+                    OpeningKind::Screen { .. } => {
+                        "Shows a camera, on the side of the wall where you click"
+                    }
+                    _ => "Goes into the closest wall",
+                };
+                tool(ui, Tool::Opening(kind), opening_name(kind), hint);
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -205,19 +220,59 @@ impl Editor {
     }
 
     fn object_properties(&mut self, ui: &mut Ui, id: ObjectId) {
+        let mut other = None;
+        let settled = self.document.settled().clone();
         let plan = &mut self.document.plan;
         let Some(mut at) = document::object_place(plan, id) else { return };
         let decks = plan.decks.len();
         match id {
             ObjectId::Opening { deck, index } => {
                 ui.heading("Opening");
-                let opening = &mut plan.decks[deck].openings[index];
+                let opening = plan.decks[deck].openings[index];
                 ui.horizontal_wrapped(|ui| {
                     for kind in OpeningKind::ALL {
-                        ui.selectable_value(&mut opening.kind, kind, format!("{kind:?}"));
+                        let on = opening_name(kind) == opening_name(opening.kind);
+                        if ui.selectable_label(on, opening_name(kind)).clicked() && !on {
+                            plan.decks[deck].openings[index].kind = match kind {
+                                OpeningKind::Screen { .. } => {
+                                    let side = document::face(plan, deck, at, at);
+                                    document::new_screen(plan, side)
+                                }
+                                other => other,
+                            };
+                        }
                     }
                 });
-                length(ui, "Width", &mut opening.width);
+                length(ui, "Width", &mut plan.decks[deck].openings[index].width);
+                if let Some(number) = document::camera_of(plan, id) {
+                    ui.separator();
+                    let all: Vec<(ObjectId, u8)> = document::cameras(plan).collect();
+                    let camera = all.iter().find(|(_, n)| *n == number).map(|(id, _)| *id);
+                    let name = |number: u8, id| format!("Camera {number}{}", on_deck(id));
+                    let missing = format!("Camera {number} (missing)");
+                    let shown = camera.map_or(missing, |id| name(number, id));
+                    let mut new = number;
+                    ComboBox::from_label("Shows").selected_text(shown).show_ui(ui, |ui| {
+                        for (id, number) in all {
+                            ui.selectable_value(&mut new, number, name(number, id));
+                        }
+                    });
+                    if new != number {
+                        document::bind(plan, id, new);
+                    }
+                    let toggle = ui.toggle_value(&mut self.binding, "Click a camera");
+                    if toggle.on_hover_text("On any deck, or on the hull for a new one").changed() {
+                        self.tool = Tool::Select;
+                    }
+                    if let Some(camera) = camera
+                        && ui.button("Go to the camera").clicked()
+                    {
+                        other = Some(camera);
+                    }
+                    if ui.button("Show it on the other side (R)").clicked() {
+                        document::turn_object(plan, id);
+                    }
+                }
             }
             ObjectId::Wall { deck, index } => {
                 ui.heading("Wall");
@@ -236,13 +291,33 @@ impl Editor {
                         }
                     }
                 });
-                if let MachineKind::Camera(number) | MachineKind::Turret(number) = &mut new {
-                    ui.horizontal(|ui| {
-                        ui.label("Number");
-                        ui.add(DragValue::new(number).speed(0.05));
-                    });
+                if new != old {
+                    plan.decks[deck].mounts[index].kind = new;
                 }
-                plan.decks[deck].mounts[index].kind = new;
+                if let MachineKind::Camera(number) | MachineKind::Turret(number) = &mut new {
+                    let field = ui.horizontal(|ui| {
+                        ui.label("Number");
+                        ui.add(DragValue::new(number).speed(0.05))
+                    });
+                    let hint = "If another one has it, they swap. Screens stay with their camera.";
+                    if field.inner.on_hover_text(hint).changed() {
+                        // From how it was at the start, or it would swap with all in between.
+                        *plan = settled;
+                        document::renumber(plan, deck, index, new);
+                    }
+                }
+                if let MachineKind::Camera(number) = plan.decks[deck].mounts[index].kind {
+                    ui.separator();
+                    let screens = document::screens_of(plan, number);
+                    ui.label(if screens.is_empty() { "No screen shows it" } else { "Shown by:" });
+                    for id in screens {
+                        let at = document::object_place(plan, id).unwrap_or_default();
+                        let name = format!("Screen at {:.1}, {:.1}{}", at.x, at.y, on_deck(id));
+                        if ui.button(name).clicked() {
+                            other = Some(id);
+                        }
+                    }
+                }
             }
             ObjectId::Prop { deck, index } => {
                 ui.heading("Prop");
@@ -285,6 +360,9 @@ impl Editor {
         }
         if place(ui, &mut at) {
             document::move_object(plan, id, at);
+        }
+        if let Some(other) = other {
+            self.select(Selection::Object(other));
         }
     }
 
@@ -359,6 +437,10 @@ fn one_of<T: Copy + PartialEq + std::fmt::Debug>(
             ui.selectable_value(value, *option, format!("{option:?}"));
         }
     });
+}
+
+fn on_deck(id: ObjectId) -> String {
+    Selection::Object(id).deck().map_or(String::new(), |deck| format!(", deck {deck}"))
 }
 
 fn shared_with(ui: &mut Ui, this: CornerId, ids: impl Iterator<Item = CornerId>) {

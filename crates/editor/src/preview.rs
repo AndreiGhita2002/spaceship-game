@@ -59,6 +59,20 @@ pub fn draw(brush: &Brush, layout: &Layout, deck: usize) {
         let [a, b] = segment.ends;
         brush.edge(&Edge { a, b, bend: segment.bend }, (WALL_THICKNESS * brush.view.scale, color));
     }
+    for screen in &floor.screens {
+        let segments = &floor.segments[screen.segments()];
+        for segment in segments {
+            let [a, b] = segment.ends;
+            let edge = Edge { a, b, bend: segment.bend };
+            let left = edge.direction(0.5).perp();
+            let facing = if screen.left { left } else { -left };
+            brush.screen(&edge, [0.0, 1.0], edge.point(0.5), facing);
+        }
+        if let [first, ..] = segments {
+            let text = format!("C{}", screen.camera);
+            brush.text(first.middle(), text, 11.0, Color32::BLACK);
+        }
+    }
     for hatch in &floor.hatches {
         let orange = Color32::from_rgb(255, 150, 70);
         brush.shape(&hatch.rect.corners(), orange, (1.0, orange));

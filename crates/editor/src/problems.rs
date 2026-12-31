@@ -5,8 +5,9 @@ use glam::Vec2;
 use sim::{Choice, Floorplan, MachineKind, Opening, OpeningKind, RoomKind, WALL_THICKNESS};
 
 use crate::{
-    document::{ObjectId, OutlineId, Selection, edges, span_at},
+    document::{ObjectId, OutlineId, Selection, cameras, edges, span_at},
     geometry::{self, SAME},
+    panels::opening_name,
 };
 
 /// Sharing less than this is not worth mentioning, in square metres.
@@ -67,7 +68,7 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
 
         for (index, opening) in floor.openings.iter().enumerate() {
             let at = Some(Selection::Object(ObjectId::Opening { deck, index }));
-            let name = format!("{:?} {index} on deck {deck}", opening.kind);
+            let name = format!("{} {index} on deck {deck}", opening_name(opening.kind));
             let hatch = opening.kind == OpeningKind::Hatch;
             // Where rooms meet, their edges lie on each other.
             let on: Vec<_> = edges(plan, deck)
@@ -87,6 +88,14 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
                 add(format!("{name} is not in a straight wall along X or Y"), at);
             } else if span.edge.is_straight() && opening.width > span.length() + SAME {
                 add(format!("{name} is wider than its wall"), at);
+            }
+            if let OpeningKind::Screen { camera, facing } = opening.kind {
+                if !cameras(plan).any(|(_, number)| number == camera) {
+                    add(format!("{name} shows camera {camera}, which isn't there"), at);
+                }
+                if span.edge.direction(span.spot.along).perp_dot(facing).abs() < 0.1 {
+                    add(format!("{name} doesn't face a side of its wall"), at);
+                }
             }
             // The game would move them apart from corners, but not from each other.
             let crowded = |other: &Opening| {
@@ -263,6 +272,21 @@ mod tests {
         assert!(after(|p| p.decks[0].props[0].shape.middle.x = 7.0).contains("sticks out"));
         assert!(after(|p| p.decks[0].mounts[0].kind = MachineKind::Battery).contains("outside"));
         assert!(after(|p| p.decks[0].mounts[0].kind = MachineKind::Camera(0)).contains("two of"));
+    }
+
+    #[test]
+    fn screens_without_a_camera_are_found() {
+        let screen = |p: &mut Floorplan, camera, facing| {
+            let kind = OpeningKind::Screen { camera, facing };
+            p.decks[0].openings.push(Opening { kind, at: vec2(-5.0, 6.0), width: 2.0 });
+        };
+        assert_eq!(after(|p| screen(p, 0, Vec2::Y)), "");
+        assert!(after(|p| screen(p, 3, Vec2::Y)).contains("Screen 4 on deck 0 shows camera 3"));
+        assert!(after(|p| screen(p, 0, Vec2::X)).contains("doesn't face"));
+        let mut plan = small_ship();
+        screen(&mut plan, 0, Vec2::Y);
+        plan.decks[0].mounts.pop();
+        assert!(matches!(problems(&plan)[0].at, Some(Selection::Object(_))));
     }
 
     #[test]

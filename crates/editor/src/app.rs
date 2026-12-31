@@ -23,6 +23,8 @@ pub struct Editor {
     pub selection: Option<Selection>,
     pub tool: Tool,
     pub drag: Option<Drag>,
+    /// The next click on a camera is for the selected screen.
+    pub binding: bool,
     /// While the bend of an edge is being changed in the properties, in degrees.
     pub bending: Option<f32>,
     /// The corners of a room that is being drawn.
@@ -100,6 +102,7 @@ impl Editor {
             selection: None,
             tool: Tool::Select,
             drag: None,
+            binding: false,
             bending: None,
             drawing: Vec::new(),
             view: View::default(),
@@ -195,6 +198,11 @@ impl Editor {
         self.deck = self.deck.min(plan.decks.len().saturating_sub(1));
         self.selection =
             self.selection.filter(|s| s.exists(plan) && s.deck().is_none_or(|d| d == self.deck));
+        let screen = match self.selection {
+            Some(Selection::Object(id)) => document::camera_of(plan, id).is_some(),
+            _ => false,
+        };
+        self.binding &= screen && self.tool == Tool::Select && self.preview.is_none();
     }
 
     pub fn show_deck(&mut self, deck: usize) {
@@ -214,6 +222,7 @@ impl Editor {
         self.show_deck(deck.unwrap_or(self.deck));
         self.selection = Some(selection);
         self.tool = Tool::Select;
+        self.binding = false;
     }
 
     fn undo(&mut self) {

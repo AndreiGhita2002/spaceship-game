@@ -20,6 +20,8 @@ use crate::{
 
 /// How close to things the mouse has to be, in points on the screen.
 const REACH: f32 = 9.0;
+/// The same for things on the hull, but in metres, because they are drawn next to where they are.
+const MOUNT_REACH: f32 = 0.9;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
@@ -52,7 +54,7 @@ impl Editor {
     pub fn canvas_keys(&mut self, ctx: &Context) {
         let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         if pressed(Key::Escape) {
-            if self.drawing.is_empty() {
+            if !std::mem::take(&mut self.binding) && self.drawing.is_empty() {
                 self.tool = Tool::Select;
             }
             self.drawing.clear();
@@ -117,6 +119,7 @@ impl Editor {
 
         let free = ui.input(|i| i.modifiers.command);
         match self.tool {
+            Tool::Select if self.binding => self.pick_camera(&response, free),
             Tool::Select => self.select_and_drag(&response, free),
             Tool::Room => self.draw_room(&response, free),
             _ => self.place(&response, free),
@@ -130,6 +133,13 @@ impl Editor {
             brush.faint(plan, self.deck - 1, Color32::from_rgb(60, 85, 130));
         }
         brush.deck(plan, self.deck, self.selection);
+        brush.bindings(plan, self.deck, self.selection, self.binding);
+        if self.binding {
+            let top =
+                self.view.to_plan(self.view.rect.center_top() + eframe::egui::vec2(0.0, 18.0));
+            let text = "Click a camera for this screen, or the hull for a new one. Escape cancels.";
+            brush.text(top, text, 14.0, Color32::WHITE);
+        }
 
         let hover = response.hover_pos().map(|p| self.view.to_plan(p));
         if let Some(at) = hover.filter(|_| self.tool != Tool::Select) {
@@ -226,6 +236,7 @@ impl Editor {
                 }
                 Drag::Object { id, from, start } => {
                     let to = self.to_grid(from + cursor - start, free);
+                    self.document.plan = self.document.settled().clone();
                     document::move_object(&mut self.document.plan, *id, to);
                 }
                 Drag::View => self.view.pan(response.drag_delta()),
@@ -238,6 +249,38 @@ impl Editor {
         } else {
             self.drag = Some(drag);
         }
+    }
+
+    /// For the selected screen. Those on other decks count too, as the hull is the same there.
+    fn pick_camera(&mut self, response: &Response, free: bool) {
+        if !response.clicked_by(PointerButton::Primary) {
+            return;
+        }
+        let (Some(at), Some(Selection::Object(screen))) =
+            (response.interact_pointer_pos(), self.selection)
+        else {
+            return;
+        };
+        let at = self.view.to_plan(at);
+        let on_grid = self.to_grid(at, free);
+        let reach = REACH / self.view.scale;
+        let plan = &mut self.document.plan;
+        let away = |id| document::object_place(plan, id).map_or(f32::MAX, |p| p.distance(at));
+        let near = document::cameras(plan).map(|(id, number)| (away(id), number));
+        let near = near.min_by(|a, b| a.0.total_cmp(&b.0));
+        let near = near.filter(|(away, _)| *away < reach.max(MOUNT_REACH));
+        if let Some((_, number)) = near {
+            document::bind(plan, screen, number);
+        } else if document::closest_wall(plan, self.deck, true, at).distance(at) < reach {
+            let number = document::free_number(plan, MachineKind::Camera);
+            let at = document::closest_wall(plan, self.deck, true, on_grid);
+            let camera = Mount { kind: MachineKind::Camera(number), at };
+            plan.decks[self.deck].mounts.push(camera);
+            document::bind(plan, screen, number);
+        } else {
+            return;
+        }
+        self.binding = false;
     }
 
     fn start_drag(&self, hit: Option<Selection>, start: Vec2) -> Drag {
@@ -346,7 +389,7 @@ impl Editor {
         let prop = floor.props.iter().rposition(|p| geometry::contains(&p.shape.corners(), at));
         let wall = floor.walls.iter().rposition(|w| w.at.distance(at) < reach);
         // They are drawn outside of the hull.
-        let mount = floor.mounts.iter().rposition(|m| m.at.distance(at) < reach.max(0.9));
+        let mount = floor.mounts.iter().rposition(|m| m.at.distance(at) < reach.max(MOUNT_REACH));
         let opening =
             floor.openings.iter().rposition(|o| o.at.distance(at) < reach.max(o.width * 0.3));
         None.or(prop.map(|index| ObjectId::Prop { deck, index }))
@@ -446,9 +489,10 @@ impl Editor {
             return;
         }
         let Some(at) = response.interact_pointer_pos() else { return };
-        let at = self.target(self.view.to_plan(at), free);
-        self.selection =
-            place(&mut self.document.plan, self.deck, self.tool, at).map(Selection::Object);
+        let cursor = self.view.to_plan(at);
+        let at = self.target(cursor, free);
+        let placed = place(&mut self.document.plan, self.deck, self.tool, at, cursor);
+        self.selection = placed.map(Selection::Object);
     }
 }
 
@@ -456,8 +500,14 @@ pub fn shared_corners(plan: &Floorplan, id: CornerId, together: bool) -> Vec<Cor
     if together { document::shared_corners(plan, id) } else { vec![id] }
 }
 
-/// Adds something of the usual size.
-fn place(plan: &mut Floorplan, deck: usize, tool: Tool, at: Vec2) -> Option<ObjectId> {
+/// Adds something of the usual size. Screens face the cursor.
+fn place(
+    plan: &mut Floorplan,
+    deck: usize,
+    tool: Tool,
+    at: Vec2,
+    cursor: Vec2,
+) -> Option<ObjectId> {
     let id = match tool {
         Tool::Select | Tool::Room => return None,
         Tool::Opening(kind) => {
@@ -465,6 +515,13 @@ fn place(plan: &mut Floorplan, deck: usize, tool: Tool, at: Vec2) -> Option<Obje
                 OpeningKind::Door => 1.8,
                 OpeningKind::Window => 3.0,
                 OpeningKind::Hatch => 2.6,
+                OpeningKind::Screen { .. } => 3.0,
+            };
+            let kind = match kind {
+                OpeningKind::Screen { .. } => {
+                    document::new_screen(plan, document::face(plan, deck, at, cursor))
+                }
+                other => other,
             };
             let openings = &mut plan.decks[deck].openings;
             openings.push(Opening { kind, at, width });

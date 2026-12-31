@@ -268,7 +268,20 @@ fn carry(before: &Floorplan, plan: &mut Floorplan, wall: OutlineId, old: &Edge, 
                 *now = follow_edge(old, new, was);
             }
         };
-        was.openings.iter().zip(&mut now.openings).for_each(|(a, b)| place(a.at, &mut b.at));
+        for (a, b) in was.openings.iter().zip(&mut now.openings) {
+            place(a.at, &mut b.at);
+            if let (
+                OpeningKind::Screen { facing, .. },
+                OpeningKind::Screen { facing: new_facing, .. },
+            ) = (a.kind, &mut b.kind)
+                && old.closest(a.at).distance < 0.05
+            {
+                // It turns with its wall.
+                let was = old.direction(old.closest(a.at).along);
+                let is = new.direction(new.closest(b.at).along);
+                *new_facing = tidy(is.rotate(vec2(was.x, -was.y).rotate(facing)));
+            }
+        }
         was.walls.iter().zip(&mut now.walls).for_each(|(a, b)| place(a.at, &mut b.at));
         if hull {
             was.mounts.iter().zip(&mut now.mounts).for_each(|(a, b)| place(a.at, &mut b.at));
@@ -521,7 +534,13 @@ pub fn move_object(plan: &mut Floorplan, id: ObjectId, to: Vec2) {
     match id {
         ObjectId::Opening { deck, index } => {
             let hatch = plan.decks[deck].openings[index].kind == OpeningKind::Hatch;
-            plan.decks[deck].openings[index].at = closest_wall(plan, deck, hatch, to);
+            let at = closest_wall(plan, deck, hatch, to);
+            let mut kind = plan.decks[deck].openings[index].kind;
+            if let OpeningKind::Screen { facing, .. } = &mut kind {
+                *facing = face_along(plan, deck, at, *facing).unwrap_or(face(plan, deck, at, to));
+            }
+            let opening = &mut plan.decks[deck].openings[index];
+            (opening.at, opening.kind) = (at, kind);
         }
         ObjectId::Wall { deck, index } => {
             plan.decks[deck].walls[index].at = closest_wall(plan, deck, false, to);
@@ -548,7 +567,8 @@ pub fn remove_object(plan: &mut Floorplan, id: ObjectId) {
     }
 }
 
-/// Turns it by 90 degrees to the left. Openings and mounts turn with their wall.
+/// Turns it by 90 degrees to the left. Openings and mounts turn with their wall, but screens can be on
+/// the other side of it.
 pub fn turn_object(plan: &mut Floorplan, id: ObjectId) {
     match id {
         ObjectId::Prop { deck, index } => {
@@ -562,14 +582,115 @@ pub fn turn_object(plan: &mut Floorplan, id: ObjectId) {
             stairs.rect = sim::Rect { min: tidy(middle - half), max: tidy(middle + half) };
             stairs.down = stairs.down.perp();
         }
-        ObjectId::Opening { .. } | ObjectId::Wall { .. } | ObjectId::Mount { .. } => {}
+        ObjectId::Opening { deck, index } => {
+            if let OpeningKind::Screen { facing, .. } = &mut plan.decks[deck].openings[index].kind {
+                *facing = -*facing;
+            }
+        }
+        ObjectId::Wall { .. } | ObjectId::Mount { .. } => {}
     }
 }
 
-/// Every camera has its own number, and every turret too. This is the first that is free.
+/// Every camera has its own number, and every turret too. This is the first that is free. Those of
+/// cameras that are gone aren't, as long as there are screens for them: these would suddenly show
+/// something else.
 pub fn free_number(plan: &Floorplan, make: fn(u8) -> MachineKind) -> u8 {
-    let taken = |kind| plan.decks.iter().flat_map(|d| &d.mounts).any(|m| m.kind == kind);
+    let taken = |kind| {
+        let used = matches!(kind, MachineKind::Camera(n) if !screens_of(plan, n).is_empty());
+        used || plan.decks.iter().flat_map(|d| &d.mounts).any(|m| m.kind == kind)
+    };
     (0..u8::MAX).find(|n| !taken(make(*n))).unwrap_or(u8::MAX)
+}
+
+/// All cameras, on all decks, with their numbers.
+pub fn cameras(plan: &Floorplan) -> impl Iterator<Item = (ObjectId, u8)> {
+    plan.decks.iter().enumerate().flat_map(|(deck, floor)| {
+        floor.mounts.iter().enumerate().filter_map(move |(index, mount)| match mount.kind {
+            MachineKind::Camera(number) => Some((ObjectId::Mount { deck, index }, number)),
+            _ => None,
+        })
+    })
+}
+
+/// All screens that show a camera, on all decks.
+pub fn screens_of(plan: &Floorplan, number: u8) -> Vec<ObjectId> {
+    let openings = plan.decks.iter().enumerate().flat_map(|(deck, floor)| {
+        let openings = floor.openings.iter().enumerate();
+        openings.map(move |(index, opening)| (ObjectId::Opening { deck, index }, opening.kind))
+    });
+    let shows = |kind| matches!(kind, OpeningKind::Screen { camera, .. } if camera == number);
+    openings.filter(|(_, kind)| shows(*kind)).map(|(id, _)| id).collect()
+}
+
+/// Which camera a screen shows, or none if it isn't a screen.
+pub fn camera_of(plan: &Floorplan, id: ObjectId) -> Option<u8> {
+    let ObjectId::Opening { deck, index } = id else { return None };
+    match plan.decks.get(deck)?.openings.get(index)?.kind {
+        OpeningKind::Screen { camera, .. } => Some(camera),
+        _ => None,
+    }
+}
+
+pub fn bind(plan: &mut Floorplan, screen: ObjectId, number: u8) {
+    if let ObjectId::Opening { deck, index } = screen
+        && let OpeningKind::Screen { camera, .. } = &mut plan.decks[deck].openings[index].kind
+    {
+        *camera = number;
+    }
+}
+
+/// Gives a camera or turret another number, and its screens too. If something else has that number, they
+/// are swapped.
+pub fn renumber(plan: &mut Floorplan, deck: usize, index: usize, new: MachineKind) {
+    let old = std::mem::replace(&mut plan.decks[deck].mounts[index].kind, new);
+    let find = |plan: &Floorplan, kind| {
+        let mut all = plan.decks.iter().enumerate().flat_map(|(d, floor)| {
+            floor.mounts.iter().enumerate().map(move |(i, mount)| (d, i, mount.kind))
+        });
+        all.find(|(d, i, k)| *k == kind && (*d, *i) != (deck, index)).map(|(d, i, _)| (d, i))
+    };
+    // Two with the same number can only come from a file. Then nobody knows whose the screens are.
+    if old == new || find(plan, old).is_some() {
+        return;
+    }
+    let other = find(plan, new);
+    if let (MachineKind::Camera(old), MachineKind::Camera(new)) = (old, new) {
+        let (ours, theirs) = (screens_of(plan, old), screens_of(plan, new));
+        ours.into_iter().for_each(|screen| bind(plan, screen, new));
+        if other.is_some() {
+            theirs.into_iter().for_each(|screen| bind(plan, screen, old));
+        }
+    }
+    if let Some((deck, index)) = other {
+        plan.decks[deck].mounts[index].kind = old;
+    }
+}
+
+/// Which way a screen in the closest wall faces, to be seen from a place. In the hull it always faces
+/// inwards.
+pub fn face(plan: &Floorplan, deck: usize, wall: Vec2, from: Vec2) -> Vec2 {
+    let Some(span) = span_at(plan, deck, wall) else { return Vec2::Y };
+    let left = span.edge.direction(span.spot.along).perp();
+    let hull = geometry::edges(&plan.outline).map(|e| e.closest(wall)).any(|s| s.distance < SAME);
+    // The edges of all outlines have the inside on their left, but only that of the hull matters.
+    let right = !hull && (from - wall).dot(left) < 0.0;
+    tidy(if right { -left } else { left })
+}
+
+/// The same side as before, unless that is along the wall.
+fn face_along(plan: &Floorplan, deck: usize, wall: Vec2, facing: Vec2) -> Option<Vec2> {
+    let span = span_at(plan, deck, wall)?;
+    let left = span.edge.direction(span.spot.along).perp();
+    let side = facing.dot(left);
+    (side.abs() > 0.1).then(|| tidy(left * side.signum()))
+}
+
+/// A new screen shows a camera that has none yet, or else the first. If there aren't any, it needs one.
+pub fn new_screen(plan: &Floorplan, facing: Vec2) -> OpeningKind {
+    let unused = cameras(plan).find(|(_, number)| screens_of(plan, *number).is_empty());
+    let camera = unused.or(cameras(plan).next()).map(|(_, number)| number);
+    let camera = camera.unwrap_or_else(|| free_number(plan, MachineKind::Camera));
+    OpeningKind::Screen { camera, facing }
 }
 
 /// To start with: a hull of the usual size and one empty deck.
@@ -916,6 +1037,73 @@ pub mod tests {
         move_object(&mut plan, hatch, vec2(1.7, 2.0));
         assert_eq!(object_place(&plan, hatch), Some(vec2(7.0, 2.0)));
         assert_eq!(free_number(&plan, MachineKind::Turret), 1);
+    }
+
+    /// With a screen between the bridge and the room behind it, which shows camera 0.
+    fn with_screen() -> (Floorplan, ObjectId) {
+        let mut plan = small_ship();
+        let at = vec2(-5.0, 6.0);
+        let kind = new_screen(&plan, face(&plan, 0, at, vec2(-5.0, 7.0)));
+        plan.decks[0].openings.push(Opening { kind, at, width: 2.0 });
+        (plan, ObjectId::Opening { deck: 0, index: 4 })
+    }
+
+    fn facing(plan: &Floorplan, id: ObjectId) -> Vec2 {
+        let ObjectId::Opening { deck, index } = id else { panic!("not a screen") };
+        let kind = plan.decks[deck].openings[index].kind;
+        let OpeningKind::Screen { facing, .. } = kind else { panic!("not a screen") };
+        facing
+    }
+
+    #[test]
+    fn screens_stay_with_their_camera() {
+        let (mut plan, screen) = with_screen();
+        assert_eq!(camera_of(&plan, screen), Some(0));
+        plan.build(1).unwrap();
+        plan.decks[1].mounts.push(Mount { kind: MachineKind::Camera(1), at: vec2(0.0, -12.0) });
+        let kind = new_screen(&plan, Vec2::Y);
+        plan.decks[1].openings.push(Opening { kind, at: vec2(-4.0, 6.0), width: 2.0 });
+        let other = ObjectId::Opening { deck: 1, index: 1 };
+        assert_eq!(camera_of(&plan, other), Some(1), "the camera without a screen");
+
+        renumber(&mut plan, 0, 2, MachineKind::Camera(7));
+        assert_eq!((camera_of(&plan, screen), camera_of(&plan, other)), (Some(7), Some(1)));
+        // They are swapped, and both screens still show the same as before.
+        renumber(&mut plan, 0, 2, MachineKind::Camera(1));
+        assert_eq!((camera_of(&plan, screen), camera_of(&plan, other)), (Some(1), Some(7)));
+        assert_eq!(plan.decks[1].mounts[0].kind, MachineKind::Camera(7));
+        assert_eq!(plan.problem(), None);
+
+        // The screen of one that is gone doesn't get the next one by accident.
+        remove_object(&mut plan, ObjectId::Mount { deck: 0, index: 2 });
+        assert_eq!(camera_of(&plan, screen), Some(1));
+        assert_eq!(free_number(&plan, MachineKind::Camera), 0);
+        renumber(&mut plan, 1, 0, MachineKind::Camera(0));
+        assert_eq!(free_number(&plan, MachineKind::Camera), 2);
+    }
+
+    #[test]
+    fn screens_face_one_side_of_their_wall() {
+        let (mut plan, screen) = with_screen();
+        assert_eq!(facing(&plan, screen), Vec2::Y);
+        turn_object(&mut plan, screen);
+        assert_eq!(facing(&plan, screen), Vec2::NEG_Y);
+        // To the wall between the other two rooms, from starboard.
+        move_object(&mut plan, screen, vec2(1.3, -5.0));
+        assert_eq!(facing(&plan, screen), Vec2::X);
+        // On the hull only the inside makes sense.
+        assert_eq!(face(&plan, 0, vec2(7.0, 0.0), vec2(9.0, 0.0)), Vec2::NEG_X);
+
+        // It turns together with its wall.
+        let (id, _) = edges(&plan, 0)
+            .find(|(_, e)| same(e.a, vec2(1.0, -12.0)) && same(e.b, vec2(1.0, 6.0)))
+            .unwrap();
+        let corners = shared_corners(&plan, id);
+        move_walls(&mut plan, &[(corners, vec2(-3.0, -12.0))]);
+        let wall = vec2(4.0, 18.0).normalize();
+        assert!(facing(&plan, screen).dot(wall).abs() < 1e-3, "{}", facing(&plan, screen));
+        assert!(facing(&plan, screen).x > 0.9);
+        assert!(plan.decks[0].openings[4].at.x < 1.0);
     }
 
     #[test]

@@ -260,6 +260,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   game only finds the first. None of them know about egui. `tests.rs` uses the whole editor with a pretended mouse (`headless.rs`).
 - Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
+- Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
 - The preview is `Floorplan::build`. The editor has no rules of its own about what ships are like.
 
 ### Stations, displays and flight

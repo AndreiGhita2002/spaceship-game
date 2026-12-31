@@ -1,6 +1,8 @@
 //! Uses the whole editor with a pretended mouse and keyboard.
 
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, ViewportCommand, ViewportId};
+use eframe::egui::{
+    Event, Key, Modifiers, PointerButton, Pos2, Shape, ViewportCommand, ViewportId,
+};
 use glam::{Vec2, vec2};
 use sim::{MachineKind, OpeningKind, RoomKind};
 
@@ -46,6 +48,21 @@ impl Stage {
             self.frame(vec![Event::PointerMoved(from.lerp(to, i as f32 / 5.0))]);
         }
         self.button(to, PointerButton::Primary, false);
+        self.frame(Vec::new());
+    }
+
+    /// Clicks the button with this text, wherever it is.
+    fn press(&mut self, text: &str) {
+        let output = self.frame(Vec::new());
+        let at = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            Shape::Text(shape) if shape.galley.text() == text => {
+                Some(shape.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        let at = at.unwrap_or_else(|| panic!("there is no {text}"));
+        self.button(at, PointerButton::Primary, true);
+        self.button(at, PointerButton::Primary, false);
         self.frame(Vec::new());
     }
 
@@ -224,6 +241,81 @@ fn files_are_saved_by_typing_where() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Draws a small ship with nothing but the mouse, and only chooses what the rooms are without it.
+#[test]
+fn a_whole_ship_can_be_made_from_nothing() {
+    let new = Editor::new(Document::new(crate::document::new_plan()));
+    let mut stage = Stage::new(new, [1400, 900]);
+    let rooms: [(&[(f32, f32)], RoomKind); 3] = [
+        (&[(-7.0, 6.0), (7.0, 6.0), (3.0, 12.0), (-3.0, 12.0)], RoomKind::Bridge),
+        (&[(-7.0, 6.0), (-7.0, -12.0), (0.0, -12.0), (0.0, 6.0)], RoomKind::Corridor),
+        (&[(0.0, -12.0), (7.0, -12.0), (7.0, 6.0), (0.0, 6.0)], RoomKind::Engineering),
+    ];
+    for (outline, kind) in rooms {
+        stage.editor.tool = Tool::Room;
+        for at in outline.iter().chain(&outline[..1]) {
+            stage.click((*at).into());
+        }
+        let Some(Selection::Outline(OutlineId::Room { room, .. })) = stage.editor.selection else {
+            panic!("the new room is not selected");
+        };
+        let choice = sim::Choice { kind, weight: 10.0 };
+        stage.editor.document.plan.decks[0].rooms[room].can_be.push(choice);
+        stage.frame(Vec::new());
+    }
+    stage.editor.tool = Tool::Opening(OpeningKind::Door);
+    stage.click(vec2(-2.0, 6.0));
+    stage.click(vec2(0.0, -3.0));
+    // The screen comes first, on the side of the bridge, and gets a new camera at the stern.
+    stage.editor.tool = Tool::Opening(OpeningKind::ALL[3]);
+    stage.click(vec2(3.5, 6.2));
+    assert!(stage.editor.problems()[0].text.contains("isn't there"));
+    stage.press("Click a camera");
+    assert!(stage.editor.binding && stage.editor.tool == Tool::Select);
+    stage.click(vec2(2.0, -12.0));
+    assert!(!stage.editor.binding);
+    assert_eq!(stage.editor.problems(), []);
+
+    let plan = &stage.editor.document.plan;
+    let ship = plan.build(1).unwrap();
+    let screen = ship.decks[0].screens[0];
+    let (_, camera) = ship.camera(screen.camera).unwrap();
+    assert!(camera.middle.distance(vec2(2.0, -12.0)) < 1.0);
+    let OpeningKind::Screen { facing, .. } = plan.decks[0].openings[2].kind else {
+        panic!("not a screen");
+    };
+    assert_eq!(facing, Vec2::Y);
+}
+
+#[test]
+fn screens_are_bound_by_clicking_cameras_of_any_deck() {
+    let mut stage = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
+    // One camera on each deck, and the screen between the bridge and the room behind it.
+    stage.editor.show_deck(1);
+    stage.editor.tool = Tool::Mount(MachineKind::Camera(0));
+    stage.click(vec2(0.0, 12.0));
+    assert_eq!(stage.editor.document.plan.decks[1].mounts[2].kind, MachineKind::Camera(1));
+    let screen = ObjectId::Opening { deck: 0, index: 6 };
+    let camera = |stage: &Stage| {
+        crate::document::camera_of(&stage.editor.document.plan, screen).expect("a screen")
+    };
+    stage.editor.select(Selection::Object(screen));
+    assert_eq!(camera(&stage), 0);
+    stage.editor.binding = true;
+    // Nothing is there, so it keeps waiting.
+    stage.click(vec2(3.0, -3.0));
+    assert!(stage.editor.binding);
+    stage.click(vec2(0.0, 12.4));
+    assert_eq!((camera(&stage), stage.editor.binding), (1, false));
+    assert_eq!(stage.editor.selection, Some(Selection::Object(screen)));
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(camera(&stage), 0);
+    // Escape stops it.
+    stage.editor.binding = true;
+    stage.key(Key::Escape, Modifiers::NONE);
+    assert!(!stage.editor.binding);
+}
+
 /// Clicks, drags and presses keys everywhere, to see that nothing breaks.
 #[test]
 fn random_input_breaks_nothing() {
@@ -249,10 +341,12 @@ fn random_input_breaks_nothing() {
                         Tool::Select,
                         Tool::Room,
                         Tool::Opening(OpeningKind::Hatch),
+                        Tool::Opening(OpeningKind::ALL[3]),
                         Tool::Wall(sim::WallKind::Partition),
                         Tool::Mount(MachineKind::Camera(0)),
                         Tool::Stairs,
-                    ][rng.below(6) as usize];
+                    ][rng.below(7) as usize];
+                    stage.editor.binding = rng.below(3) == 0;
                 }
             }
         }
@@ -295,7 +389,16 @@ fn pictures() {
     take(&mut stage, "save.png");
     stage.key(Key::Escape, Modifiers::NONE);
     let mut stage = Stage::new(Editor::new(Document::new(sim::Floorplan::demo())), [1400, 900]);
-    take(&mut stage, "example.png");
+    stage.editor.select(Selection::Object(ObjectId::Opening { deck: 0, index: 6 }));
+    take(&mut stage, "screen.png");
+    stage.editor.show_deck(1);
+    stage.editor.tool = Tool::Mount(MachineKind::Camera(0));
+    stage.click(vec2(0.0, 12.0));
+    stage.editor.select(Selection::Object(ObjectId::Opening { deck: 0, index: 6 }));
+    stage.editor.binding = true;
+    take(&mut stage, "binding.png");
+    stage.editor.select(Selection::Object(ObjectId::Mount { deck: 0, index: 2 }));
+    take(&mut stage, "camera.png");
     stage.editor.preview = Some(Default::default());
     take(&mut stage, "preview.png");
     stage.editor.show_deck(1);
