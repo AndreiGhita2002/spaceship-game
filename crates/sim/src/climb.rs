@@ -352,10 +352,7 @@ pub(crate) fn step(world: &mut World, person: Entity, input: &PlayerInput) {
         (z, deck) = (climb.z, from.deck);
         hold = self::hold(structure, deck, to, Some(climb.out));
     }
-    let mut pos = to + (hold.pos - to).clamp_length_max(PULLING * DT);
-    if !world.rope_reaches(person, from.pos.extend(climb.z), pos.extend(z)) {
-        (pos, z, deck) = (from.pos, climb.z, from.deck);
-    }
+    let pos = to + (hold.pos - to).clamp_length_max(PULLING * DT);
     let at_top = wanted.y > 0.0 && z >= highest - 1e-3;
 
     let before = world.entities.bodies[person].height;

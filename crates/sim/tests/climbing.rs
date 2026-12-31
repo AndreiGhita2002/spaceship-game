@@ -381,18 +381,39 @@ fn hooks_are_placed_and_collected_along_the_way() {
 }
 
 #[test]
-fn the_rope_ends_somewhere_but_nobody_is_stuck() {
+fn the_rope_moves_along_all_around_the_ship() {
     let (mut world, me) = tied();
-    run(&mut world, 60.0, &climb(-1.0, 0.0));
-    let end = world.entities.places[me].pos;
-    assert!(world.rope_left(me).unwrap() < 0.1);
-    run(&mut world, 1.0, &climb(1.0, 0.0));
-    assert!(world.entities.places[me].pos.distance(end) > 0.5, "back works");
-    for _ in 0..2 {
-        run(&mut world, 0.02, &tie());
+    let first = world.entities.ropes[me].hooks[0];
+    for tick in 0..70 * TICK_RATE {
+        let before = world.entities.places[me].pos;
+        run(&mut world, 1.0 / 60.0 + 1e-4, &climb(-1.0, 0.0));
+        assert!(world.entities.places[me].pos != before, "stuck at {before} after {tick}");
+        let rope = &world.entities.ropes[me];
+        let ends = rope.hooks.windows(2).map(|pair| pair[0].at.distance(pair[1].at));
+        let last = rope.hooks.last().unwrap().at.distance(world.harness(me));
+        assert!(last < 3.6 && ends.sum::<f32>() + last < 30.01, "{last}");
     }
-    run(&mut world, 3.0, &climb(-1.0, 0.0));
-    assert!(world.rope_left(me).unwrap() > 20.0);
+    assert!(!world.entities.ropes[me].hooks.contains(&first));
+    assert!(hooks(&world, me) > 5);
+    // It still catches them.
+    world.knock_down(me, vec2(1.0, 0.0), 0.0);
+    run(&mut world, 5.0, &PlayerInput::default());
+    assert!(world.alive(me) && world.is_dangling(me));
+}
+
+#[test]
+fn nobody_unties_themselves_while_hanging() {
+    let (mut world, me) = tied();
+    run(&mut world, 0.02, &PlayerInput { jump: true, ..Default::default() });
+    for _ in 0..5 {
+        run(&mut world, 0.3, &PlayerInput::default());
+        run(&mut world, 0.02, &tie());
+        assert!(world.is_dangling(me));
+    }
+    run(&mut world, 5.0, &climb(0.0, 1.0));
+    assert!(world.is_climbing(me));
+    run(&mut world, 0.02, &tie());
+    assert_eq!(world.rope_left(me), None, "but it works on the wall");
 }
 
 /// Whether they are in the hull.

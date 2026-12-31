@@ -109,25 +109,17 @@ impl World {
         climb.or_else(|| Some(rope?.hooks.last()?.out))
     }
 
-    /// Puts the gear on, or takes it off again.
+    /// Puts the gear on, or takes it off again. Not while it is all that keeps them from falling.
     pub(crate) fn tie(&mut self, person: Entity) {
         if self.entities.ropes.get(person).is_some() {
+            if self.entities.bodies[person].is_lost() {
+                return;
+            }
             self.entities.ropes.remove(person);
         } else if self.has_gear(person) {
             let on = self.entities.places[person].on;
             self.entities.insert(person, Rope { on, hooks: Vec::new(), caught: None });
         }
-    }
-
-    /// Is the rope long enough for a climber to go from one place to another?
-    pub(crate) fn rope_reaches(&self, person: Entity, from: Vec3, to: Vec3) -> bool {
-        let up = Vec3::Z * HARNESS;
-        let Some(rope) = self.entities.ropes.get(person) else { return true };
-        // On the way back they collect the last one.
-        let back = rope.hooks.iter().rev().nth(1);
-        rope.left(to + up) > 0.0
-            || rope.left(to + up) >= rope.left(from + up)
-            || back.is_some_and(|hook| (to + up).distance(hook.at) < (from + up).distance(hook.at))
     }
 
     /// Can someone hold on again, who hangs on their rope?
@@ -141,7 +133,7 @@ impl World {
         let structure = &self.entities.structures[on];
         let layout = &structure.layout;
         let deck = deck_at(layout, at.z);
-        let hold = climb::hold(structure, deck, at.truncate(), None);
+        let hold = climb::hang(structure, deck, at.truncate(), None);
         let pos = hold.pos - hold.out * HANGING;
         let walls = layout.segments().zip(&self.entities.walls[on].0).enumerate();
         let segment = walls
@@ -238,6 +230,10 @@ fn follow(world: &World, person: Entity, rope: &mut Rope) {
         if rope.hooks.last().is_none_or(|last| last.at.distance(hook.at) > 0.3) {
             rope.hooks.push(hook);
         }
+    }
+    // At the end of the rope it moves along, by pulling out the oldest ones.
+    while rope.hooks.len() > 1 && rope.left(at) < 0.0 {
+        rope.hooks.remove(0);
     }
 }
 
