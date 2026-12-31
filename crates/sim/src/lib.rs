@@ -74,6 +74,7 @@ pub use rng::Rng;
 pub use sector::SectorNode;
 pub use sector_plan::{Exit, SectorPlan};
 pub use ship::{FlightMode, Ship};
+pub use shipwright::Building;
 pub use stations::{Locker, Printer, TURRET_BARREL, TURRET_HEIGHT, Turret};
 pub use world::*;
 

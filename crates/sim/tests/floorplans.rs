@@ -293,3 +293,19 @@ fn ladders_are_climbed_slowly_from_their_ends() {
     assert!(!ladder.rect.contains(world.entities.places[me].pos));
     assert_eq!(floor(&world), -sim::DECK_HEIGHT);
 }
+
+#[test]
+fn walls_can_be_built_alone() {
+    let mut plan = Floorplan::demo();
+    let ship = plan.build(3).unwrap();
+    for (alone, deck) in plan.walls().unwrap().iter().zip(&ship.decks) {
+        assert_eq!(alone.len(), deck.segments.len());
+        for (a, b) in alone.iter().zip(&deck.segments) {
+            assert_eq!((a.ends, a.kind, a.materials), (b.ends, b.kind, b.materials));
+        }
+    }
+    // Also where people can't get anywhere.
+    plan.decks[0].openings.clear();
+    assert!(plan.build(3).is_err());
+    assert!(plan.walls().is_ok());
+}

@@ -83,6 +83,31 @@ fn signed_area(outline: &[Vec2]) -> f32 {
     shapes::edges(outline).map(|(a, b)| a.perp_dot(b)).sum::<f32>() * 0.5
 }
 
+/// A ship that is being built, see `Floorplan::start_building`.
+#[derive(Clone, Debug)]
+pub struct Building {
+    plan: Floorplan,
+    seed: u64,
+    /// How many failed so far.
+    attempt: u64,
+}
+
+impl Building {
+    /// Tries once, and returns the ship, or what is wrong once it gave up. That is the last time that it
+    /// should be called.
+    pub fn advance(&mut self) -> Option<Result<Layout, String>> {
+        let Self { plan, seed, attempt } = self;
+        if *attempt == 0
+            && let Err(problem) = plan.check()
+        {
+            return Some(Err(problem));
+        }
+        let result = plan.attempt(*seed, Rng::of(*seed, *attempt));
+        *attempt += 1;
+        (result.is_ok() || *attempt >= ATTEMPTS).then_some(result)
+    }
+}
+
 impl Floorplan {
     /// What is wrong with it, if anything. Furniture that doesn't fit is only found by `build`.
     pub fn problem(&self) -> Option<String> {
@@ -167,19 +192,45 @@ impl Floorplan {
 
     /// Makes a ship. The same seed always makes the same one, and others have different rooms.
     pub fn build(&self, seed: u64) -> Result<Layout, String> {
-        self.check()?;
-        let mut error = String::new();
-        for attempt in 0..ATTEMPTS {
-            match self.attempt(seed, Rng::of(seed, attempt)) {
-                Ok(layout) => return Ok(layout),
-                Err(reason) => error = reason,
+        let mut building = self.start_building(seed);
+        loop {
+            if let Some(result) = building.advance() {
+                return result;
             }
         }
-        Err(error)
+    }
+
+    /// Like `build`, but in small parts, for programs that have to do other things in between.
+    pub fn start_building(&self, seed: u64) -> Building {
+        Building { plan: self.clone(), seed, attempt: 0 }
+    }
+
+    /// Only the segments of wall, for each deck. That is much quicker than `build`, and also works when
+    /// things don't fit into rooms or can't be reached. They are the same ones for every seed, but
+    /// their `WallKind` and `wear` can depend on what rooms become.
+    pub fn walls(&self) -> Result<Vec<Vec<Segment>>, String> {
+        self.check()?;
+        let rooms = self.decks.iter().flat_map(|deck| &deck.rooms);
+        let kinds = rooms.map(|room| room.can_be[0].kind).collect();
+        Ok(self.decks(kinds)?.into_iter().map(|deck| deck.segments).collect())
     }
 
     fn attempt(&self, seed: u64, mut rng: Rng) -> Result<Layout, String> {
-        let mut kinds = self.choose_rooms(&mut rng)?.into_iter();
+        let decks = self.decks(self.choose_rooms(&mut rng)?)?;
+        let hull = points(&trace(&self.outline));
+        let mut layout = Layout { seed, ..Layout::new(hull, decks) };
+        layout.stairs = self.stairs.clone();
+        if layout.segments().count() + 32 > Gates::MAX {
+            return Err("there are too many walls".into());
+        }
+        furnish(&mut layout, &mut rng)?;
+        is_reachable(&layout)?;
+        Ok(layout)
+    }
+
+    /// With everything that doesn't depend on chance. `kinds` is what each room is, for all decks in order.
+    fn decks(&self, kinds: Vec<RoomKind>) -> Result<Vec<Deck>, String> {
+        let mut kinds = kinds.into_iter();
         let hull = trace(&self.outline);
         let mut decks = Vec::new();
         for plan in &self.decks {
@@ -209,14 +260,7 @@ impl Floorplan {
             }
             decks.push(deck);
         }
-        let mut layout = Layout { seed, ..Layout::new(points(&hull), decks) };
-        layout.stairs = self.stairs.clone();
-        if layout.segments().count() + 32 > Gates::MAX {
-            return Err("there are too many walls".into());
-        }
-        furnish(&mut layout, &mut rng)?;
-        is_reachable(&layout)?;
-        Ok(layout)
+        Ok(decks)
     }
 
     /// What each room is, for all decks in order.
@@ -448,14 +492,14 @@ fn build_walls(
     for WallMaterial { at, facing, material } in &plan.materials {
         let away =
             |segment: &Segment| Edge { ends: segment.ends, bend: segment.bend }.distance(*at);
-        let closest = deck.segments.iter_mut().min_by(|a, b| away(a).total_cmp(&away(b)));
-        let segment = closest.filter(|segment| away(segment) < NEAR_WALL);
-        let segment = segment.ok_or(format!("there is no wall at {at} for {material:?}"))?;
-        let left = segment.shape().along.perp().dot(*facing);
-        if left.abs() < 0.1 * facing.length() || *facing == Vec2::ZERO {
-            return Err(format!("the {material:?} at {at} has to face one side of its wall"));
-        }
-        segment.materials[if left > 0.0 { 0 } else { 1 }] = Some(*material);
+        let left = |segment: &Segment| segment.shape().along.perp().dot(facing.normalize_or_zero());
+        // Not those that run across it: at corners, they can be just as close.
+        let segments = deck.segments.iter_mut();
+        let segments = segments.filter(|s| away(s) < NEAR_WALL && left(s).abs() > 0.1);
+        let closest = segments.min_by(|a, b| away(a).total_cmp(&away(b)));
+        let segment = closest
+            .ok_or(format!("there is no wall at {at} with a side for the {material:?} there"))?;
+        segment.materials[if left(segment) > 0.0 { 0 } else { 1 }] = Some(*material);
     }
     // On curves, each segment made its own.
     deck.screens.dedup_by(|next, screen| {
