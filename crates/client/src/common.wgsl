@@ -81,11 +81,14 @@ const PLATFORM: i32 = 11;
 const HEARD: i32 = 12;
 const OVERLAY: i32 = 14;
 const SCREEN: i32 = 13;
+const SOLID: i32 = 15;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
 // The player notices everything this close, even behind them.
 const NEAR_RADIUS: f32 = 1.3;
+// Matches scene.rs.
+const EYE_HEIGHT: f32 = 0.7;
 
 const FOG_COLOR: vec3<f32> = vec3<f32>(0.018, 0.03, 0.05);
 
