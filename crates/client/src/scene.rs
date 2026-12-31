@@ -7,9 +7,10 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use sim::{
-    Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, Machine,
-    MachineKind, Mood, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
-    TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, World, megastructure,
+    Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Finish, FloorKind, Frame, Hatch, Join,
+    Layout, LightKind, Machine, MachineKind, Mood, NavMesh, NavPoint, Rect, Rng, Segment, Ship,
+    Slat, Stairs, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, WallKind, World,
+    megastructure,
 };
 
 use crate::displays::{self, PanelId};
@@ -254,6 +255,16 @@ impl Viewer {
     }
 }
 
+/// Placeholders.
+pub fn light_color(kind: LightKind) -> Vec3 {
+    match kind {
+        LightKind::White => LAMP_COLOR,
+        LightKind::Warm => vec3(1.0, 0.68, 0.38),
+        LightKind::Red => vec3(1.0, 0.4, 0.28),
+        LightKind::Dim => LAMP_COLOR * 0.55,
+    }
+}
+
 /// Around its middle, wherever that is after bending it.
 pub fn wall(
     segment: &Segment,
@@ -430,15 +441,16 @@ impl Scene {
         let z = Layout::deck_z(index);
         let layer = if index == viewer.deck { Layer::Ship } else { Layer::OtherDeck };
 
-        for shape in &world.entities.structures[ship].floors[index] {
-            self.add_floor(shape, z, layer);
+        for (shape, room) in &world.entities.structures[ship].floors[index] {
+            let finish = room.map(|room| deck.rooms[room].finish).unwrap_or_default();
+            self.add_floor(shape, z, finish, layer);
         }
         // Seen from above, a deck is closed off by the ceiling its walls reach up to.
         let closed = (index > viewer.deck).then_some(DECK_HEIGHT - FLOOR_DEPTH);
         let clear = if index == viewer.deck { self.add_feeds(world, ship, viewer) } else { vec![] };
         self.add_walls(world, ship, index, layer, closed, &clear);
-        for rect in &deck.furniture {
-            self.solid_cubes.push(clutter((*rect).into(), BlockKind::Furniture, z, layer));
+        for prop in &deck.props {
+            self.solid_cubes.push(clutter(prop.shape, BlockKind::Furniture, z, layer));
         }
         let machines = (&world.entities.machines, &world.entities.places).join();
         for (entity, (machine, place)) in machines {
@@ -536,9 +548,16 @@ impl Scene {
     }
 
     /// A convex piece of the floor.
-    fn add_floor(&mut self, shape: &[Vec2], z: f32, layer: Layer) {
+    fn add_floor(&mut self, shape: &[Vec2], z: f32, finish: Finish, layer: Layer) {
         /// They overlap a bit, so that no gaps show between them.
         const OVERLAP: f32 = 0.004;
+        // Placeholders.
+        let color = match finish.floor {
+            FloorKind::Plates => vec3(0.23, 0.24, 0.27),
+            FloorKind::Grating => vec3(0.15, 0.15, 0.16),
+            FloorKind::Tiles => vec3(0.4, 0.43, 0.43),
+            FloorKind::Carpet => vec3(0.3, 0.16, 0.14),
+        };
         let mut add = |corner: Vec2, a: Vec2, b: Vec2| {
             // Along x and y of the wedge.
             let (x, y) = (a - corner, b - corner);
@@ -549,9 +568,9 @@ impl Scene {
             }
             let corner = corner - (along + along.perp()) * OVERLAP;
             let size = (size + OVERLAP * 4.0).extend(FLOOR_DEPTH);
-            let color = vec3(0.23, 0.24, 0.27);
             let pos = corner.extend(z - FLOOR_DEPTH);
-            self.wedges.push(worn(0.6, instance(pos, size, along.to_angle(), color, layer)));
+            self.wedges
+                .push(worn(finish.wear, instance(pos, size, along.to_angle(), color, layer)));
         };
         for pair in shape[1..].windows(2) {
             // Two triangles with a right angle, on both sides of the height of this one.
@@ -582,7 +601,16 @@ impl Scene {
         let conditions: Vec<Condition> = conditions.collect();
         let segments = &layout.decks[deck].segments;
         for (i, (segment, condition)) in segments.iter().zip(&conditions).enumerate() {
-            let (mut shown, mut color, wear) = look(segment.kind);
+            let (mut shown, mut color, mut wear) = look(segment.kind);
+            if segment.kind == BlockKind::Wall {
+                wear = segment.wear;
+                // Placeholders.
+                color *= match segment.wall {
+                    WallKind::Partition => vec3(1.15, 1.02, 0.85),
+                    WallKind::Standard => Vec3::ONE,
+                    WallKind::Reinforced => vec3(0.75, 0.78, 0.85),
+                };
+            }
             if clear.contains(&i) {
                 // As low as windows, to look over it.
                 (shown, color) = (BlockKind::Window.shown_height(), vec3(0.45, 0.36, 0.85));
@@ -1177,7 +1205,7 @@ mod tests {
         let mut scene = Scene::default();
         let shape =
             [vec2(0.0, 0.0), vec2(5.0, 0.0), vec2(6.0, 2.0), vec2(3.0, 4.0), vec2(0.0, 3.0)];
-        scene.add_floor(&shape, 0.0, Layer::Ship);
+        scene.add_floor(&shape, 0.0, Finish::default(), Layer::Ship);
         // By how much they overlap, twice.
         let size = |i: &Instance| (i.size.x - 0.016) * (i.size.y - 0.016) * 0.5;
         let area: f32 = scene.wedges.iter().map(size).sum();

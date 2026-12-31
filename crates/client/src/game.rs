@@ -19,8 +19,8 @@ use crate::{
     input::Input,
     passages::{self, PassageLook},
     scene::{
-        CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, LAMP_COLOR, Layer, Light, MAX_FRAMES,
-        MAX_LIGHTS, Scene, Viewer, room_light,
+        CAMERA_YAW, CEILING_LIGHT_HEIGHT, Camera, EYE_HEIGHT, Layer, Light, MAX_FRAMES, MAX_LIGHTS,
+        Scene, Viewer, light_color, room_light,
     },
     sounds::{Playing, Sound},
     vision::{self, DeckLight, LightMaps},
@@ -844,7 +844,8 @@ impl Game {
                 for (index, light) in floor.lights.iter().enumerate() {
                     let height = Layout::deck_z(deck) + CEILING_LIGHT_HEIGHT;
                     let pos = frame.to_world(light.extend(height));
-                    let color = LAMP_COLOR * power;
+                    let kind = floor.room_at(*light).map(|room| room.finish.light);
+                    let color = light_color(kind.unwrap_or_default()) * power;
                     let light = Light { pos, range: 8.5, color, turn: frame.heading };
                     lights.push((DeckLight { on: *on, deck, index }, light));
                 }

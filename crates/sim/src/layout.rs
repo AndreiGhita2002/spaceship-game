@@ -2,8 +2,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AGENT_RADIUS, Burrow, Condition, Gates, Ledge, NavMesh, NavPolygon, Rect, Rng, Slat, Toughness,
-    burrow,
+    AGENT_RADIUS, Condition, Finish, Gates, Ledge, NavMesh, NavPolygon, Prop, PropKind, Rect, Rng,
+    RoomKind, Slat, Toughness, WallKind,
     maze::{Maze, Run},
     shapes::{self, Shape},
 };
@@ -74,6 +74,10 @@ pub struct Segment {
     pub past: [f32; 2],
     /// `Wall`, `Window`, `Screen` or `Cover`.
     pub kind: BlockKind,
+    /// What it is made of, for those that are a `BlockKind::Wall`.
+    pub wall: WallKind,
+    /// 0..1. Only visual.
+    pub wear: f32,
     /// Is the outside on the other side?
     pub hull: bool,
 }
@@ -101,7 +105,12 @@ impl Segment {
         match self.kind {
             BlockKind::Window | BlockKind::Screen => Toughness { health: 60.0, armour: 15.0 },
             BlockKind::Cover => Toughness { health: 100.0, armour: 15.0 },
-            _ => Toughness { health: 150.0, armour: 15.0 },
+            // At most 255, see `Walls`.
+            _ => match self.wall {
+                WallKind::Partition => Toughness { health: 90.0, armour: 15.0 },
+                WallKind::Standard => Toughness { health: 150.0, armour: 15.0 },
+                WallKind::Reinforced => Toughness { health: 240.0, armour: 15.0 },
+            },
         }
     }
 
@@ -304,12 +313,23 @@ impl Panel {
     }
 }
 
+/// An area with a purpose. For the rules it is just floor, but its decorations depend on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    pub kind: RoomKind,
+    pub finish: Finish,
+    /// The middles of the walls around it, counter-clockwise. Not always convex.
+    pub outline: Vec<Vec2>,
+}
+
 /// One floor.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
     pub segments: Vec<Segment>,
+    /// Only those that were built from a `Floorplan` have rooms.
+    pub rooms: Vec<Room>,
     /// Clutter.
-    pub furniture: Vec<Rect>,
+    pub props: Vec<Prop>,
     /// Also those outside of the hull.
     pub machines: Vec<MachineSpot>,
     pub screens: Vec<Screen>,
@@ -343,6 +363,9 @@ impl Stairs {
 /// its own `Frame`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
+    /// For everything that nobody chose, like where decorations go. They are not in here, but
+    /// everyone makes the same ones from this.
+    pub seed: u64,
     /// The edge of the floors. Convex and counter-clockwise.
     pub outline: Vec<Vec2>,
     /// Around the outline.
@@ -358,8 +381,10 @@ pub struct Layout {
 pub const DECK_HEIGHT: f32 = 2.5;
 
 pub const WALL_THICKNESS: f32 = 0.3;
+/// Of walls that don't belong to a room.
+const WALL_WEAR: f32 = 0.65;
 /// Walls are cut into segments of about this length.
-const SEGMENT: f32 = 1.5;
+pub(crate) const SEGMENT: f32 = 1.5;
 /// Guns are held above this by those who stand, and below it by those who crouch.
 pub const COVER_HEIGHT: f32 = 0.92;
 /// Below holes in damaged walls.
@@ -369,7 +394,8 @@ const EDGE: f32 = 0.01;
 /// How far an open hatch reaches out of the hull.
 const RAMP_LENGTH: f32 = 2.0;
 
-enum Gap {
+#[derive(Clone, Copy)]
+pub(crate) enum Gap {
     Door(f32, f32),
     Window(f32, f32),
     /// Like a window with the picture of a camera. On the left?
@@ -383,11 +409,11 @@ use Gap::{Door, Low, Monitor, Window};
 const CURVE: f32 = 4.0;
 
 impl Layout {
-    fn new(outline: Vec<Vec2>, decks: Vec<Deck>) -> Self {
+    pub(crate) fn new(outline: Vec<Vec2>, decks: Vec<Deck>) -> Self {
         let min = outline.iter().copied().reduce(Vec2::min).unwrap_or_default();
         let max = outline.iter().copied().reduce(Vec2::max).unwrap_or_default();
         let hull = Rect { min, max };
-        let mut layout = Self { outline, hull, decks, stairs: Vec::new(), burrow: None };
+        let mut layout = Self { seed: 0, outline, hull, decks, stairs: Vec::new() };
         let outline = &layout.outline;
         for segment in layout.decks.iter_mut().flat_map(|deck| &mut deck.segments) {
             let at_edge = |p: &Vec2| shapes::nearest(outline, *p).distance.abs() < 0.01;
@@ -426,10 +452,10 @@ impl Layout {
         deck.wall_x(10.0, [3.0, 8.0], corners, &[Window(4.5, 6.5)]);
         deck.wall_y(3.0, [4.0, 10.0], corners, &[Door(6.0, 7.8)]);
         deck.wall_y(8.0, [4.0, 10.0], corners, &[]);
-        deck.furniture(vec2(-7.0, 5.0), vec2(-5.4, 6.6));
-        deck.furniture(vec2(-6.4, -9.0), vec2(-4.0, -7.0));
-        deck.furniture(vec2(1.0, -13.0), vec2(4.0, -11.6));
-        deck.furniture(vec2(5.6, 8.0), vec2(7.6, 9.4));
+        deck.prop(PropKind::Crate, vec2(-7.0, 5.0), vec2(-5.4, 6.6));
+        deck.prop(PropKind::Crate, vec2(-6.4, -9.0), vec2(-4.0, -7.0));
+        deck.prop(PropKind::Crate, vec2(1.0, -13.0), vec2(4.0, -11.6));
+        deck.prop(PropKind::Crate, vec2(5.6, 8.0), vec2(7.6, 9.4));
         deck.lights.extend([vec2(-3.0, 9.0), vec2(0.0, -4.0)]);
         let end = Self::MAZE.y - maze.depth();
         let outline = Rect::new(vec2(-9.5, end), vec2(9.5, 17.0)).corners().to_vec();
@@ -483,11 +509,23 @@ impl Layout {
         [self.outline.clone()].into_iter().chain(shapes).collect()
     }
 
-    /// The floor of a deck, without the holes for stairs, in convex pieces.
-    pub(crate) fn floor(&self, deck: usize) -> Vec<Shape> {
+    /// The floor of a deck, without the holes for stairs, in convex pieces, and which room each is in.
+    pub(crate) fn floor(&self, deck: usize) -> Vec<(Shape, Option<usize>)> {
         let holes = self.stairs.iter().filter(|stairs| stairs.upper_deck == deck);
         let holes: Vec<Shape> = holes.map(|stairs| stairs.rect.corners().to_vec()).collect();
-        shapes::cut_all(vec![self.outline.clone()], &holes)
+        let rooms = self.decks[deck].rooms.iter().enumerate();
+        let pieces = rooms.flat_map(|(i, room)| {
+            shapes::triangles(&room.outline).into_iter().map(move |piece| (piece, Some(i)))
+        });
+        let pieces: Vec<(Shape, Option<usize>)> = pieces.collect();
+        // Between rooms, and everything where there are none.
+        let covered = pieces.iter().map(|(piece, _)| piece);
+        let others = shapes::cut_all(vec![self.outline.clone()], covered);
+        let all = others.into_iter().map(|piece| (piece, None)).chain(pieces);
+        let without = |(piece, room): (Shape, Option<usize>)| {
+            shapes::cut_all(vec![piece], &holes).into_iter().map(move |piece| (piece, room))
+        };
+        all.flat_map(without).collect()
     }
 
     /// Where a camera is: which deck, and its shape.
@@ -733,9 +771,9 @@ impl Deck {
         deck.turret(0, vec2(-6.0, -2.8), Vec2::NEG_X);
         deck.turret(1, vec2(6.0, -9.0), Vec2::X);
 
-        deck.furniture(vec2(-5.6, -3.6), vec2(-4.9, -1.8)); // bunk
-        deck.furniture(vec2(-5.6, 3.9), vec2(-3.8, 4.7)); // bunk
-        deck.furniture(vec2(4.6, 3.6), vec2(5.6, 4.6)); // crate
+        deck.prop(PropKind::Bunk, vec2(-5.6, -3.6), vec2(-4.9, -1.8));
+        deck.prop(PropKind::Bunk, vec2(-5.6, 3.9), vec2(-3.8, 4.7));
+        deck.prop(PropKind::Crate, vec2(4.6, 3.6), vec2(5.6, 4.6));
         let rect = Rect::new(vec2(-3.5, -8.0), vec2(-1.1, -6.6));
         deck.machines.push(MachineSpot { kind: MachineKind::Battery, shape: rect.into() });
         let rect = Rect::new(vec2(0.4, -9.7), vec2(2.6, -8.5));
@@ -774,12 +812,12 @@ impl Deck {
             deck.machines.push(MachineSpot { kind: MachineKind::Engine, shape: rect.into() });
         }
 
-        deck.furniture(vec2(-4.6, 7.0), vec2(-2.4, 9.0)); // cargo
-        deck.furniture(vec2(-4.4, 4.0), vec2(-3.0, 5.4)); // cargo
-        deck.furniture(vec2(2.2, 6.4), vec2(3.9, 8.2)); // cargo
+        deck.prop(PropKind::Crate, vec2(-4.6, 7.0), vec2(-2.4, 9.0));
+        deck.prop(PropKind::Crate, vec2(-4.4, 4.0), vec2(-3.0, 5.4));
+        deck.prop(PropKind::Crate, vec2(2.2, 6.4), vec2(3.9, 8.2));
         for (side, x) in [(-1.0, -5.75), (1.0, 5.05)] {
-            deck.furniture(vec2(x, -9.7), vec2(x + 0.7, -7.9)); // bunk
-            deck.furniture(vec2(x, -7.6), vec2(x + 0.7, -6.5)); // locker
+            deck.prop(PropKind::Bunk, vec2(x, -9.7), vec2(x + 0.7, -7.9));
+            deck.prop(PropKind::Locker, vec2(x, -7.6), vec2(x + 0.7, -6.5));
             let pos = vec2(side * 4.55, -7.1);
             deck.stations.push(StationSpot { kind: StationKind::Locker, pos });
         }
@@ -803,7 +841,7 @@ impl Deck {
     }
 
     /// On the outside of a wall, at a point in the middle of it.
-    fn camera(&mut self, number: u8, at: Vec2, facing: Vec2) {
+    pub(crate) fn camera(&mut self, number: u8, at: Vec2, facing: Vec2) {
         let half = vec2(0.2, 0.2);
         let middle = at + facing * (WALL_THICKNESS * 0.5 + half.y);
         let shape = Slat { middle, along: -facing.perp(), half };
@@ -821,15 +859,15 @@ impl Deck {
     }
 
     /// Like `camera`.
-    fn turret(&mut self, number: u8, at: Vec2, facing: Vec2) {
+    pub(crate) fn turret(&mut self, number: u8, at: Vec2, facing: Vec2) {
         let half = vec2(0.4, 0.4);
         let middle = at + facing * (WALL_THICKNESS * 0.5 + half.y);
         let shape = Slat { middle, along: -facing.perp(), half };
         self.machines.push(MachineSpot { kind: MachineKind::Turret(number), shape });
     }
 
-    fn furniture(&mut self, a: Vec2, b: Vec2) {
-        self.furniture.push(Rect::new(a, b));
+    fn prop(&mut self, kind: PropKind, a: Vec2, b: Vec2) {
+        self.props.push(Prop { kind, shape: Rect::new(a, b).into() });
     }
 
     /// Wall running along X at the given `y`. `gaps` must be in increasing order.
@@ -845,7 +883,7 @@ impl Deck {
     /// A wall through the points that `at` returns, which must be as far apart as the numbers it
     /// gets. `corners` says at which ends another wall goes off to the side, and `curve` how much it
     /// turns to the left with each metre.
-    fn wall(
+    pub(crate) fn wall(
         &mut self,
         [from, to]: [f32; 2],
         corners: [bool; 2],
@@ -871,6 +909,8 @@ impl Deck {
                     bend: curve * step,
                     past: past.map(|past| if past { WALL_THICKNESS * 0.5 } else { 0.0 }),
                     kind,
+                    wall: WallKind::default(),
+                    wear: WALL_WEAR,
                     hull: false,
                 });
             }
@@ -896,13 +936,17 @@ impl Deck {
         add(cursor, to, BlockKind::Wall);
     }
 
+    pub fn room_at(&self, pos: Vec2) -> Option<&Room> {
+        self.rooms.iter().find(|room| shapes::encloses(&room.outline, pos))
+    }
+
     /// Everything solid that is never gone.
     pub fn fixed(&self) -> impl Iterator<Item = Block> + '_ {
-        let block = |rect: Rect, kind| Block { shape: rect.into(), kind };
-        let furniture = self.furniture.iter().map(move |rect| block(*rect, BlockKind::Furniture));
+        let prop = |prop: &Prop| Block { shape: prop.shape, kind: BlockKind::Furniture };
+        let props = self.props.iter().map(prop);
         let machine = |spot: &MachineSpot| Block { shape: spot.shape, kind: BlockKind::Machine };
         let machines = self.machines.iter().map(machine);
-        furniture.chain(machines)
+        props.chain(machines)
     }
 
     /// Everything solid while nothing is damaged.

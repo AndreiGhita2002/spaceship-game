@@ -1,0 +1,426 @@
+//! Builds ships from floorplans: finds all walls, decides what the rooms are, and lets `furnish.rs`
+//! fill them.
+
+use glam::Vec2;
+
+use crate::{
+    Choice, Corner, Deck, DeckPlan, Finish, Floorplan, Gates, Hatch, Layout, MachineKind,
+    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, Room, RoomKind, Slat, WALL_THICKNESS,
+    WallChoice, WallKind,
+    furnish::furnish,
+    layout::{Gap, SEGMENT},
+    shapes,
+};
+
+/// Points closer than this are the same, in metres. People and editors aren't more precise.
+const SAME: f32 = 0.02;
+/// Openings can be this far from their wall.
+const NEAR_WALL: f32 = 0.5;
+/// How often to try again with other places when something doesn't fit, before giving up.
+const ATTEMPTS: u64 = 30;
+/// How often to choose all rooms again until the ship has what it needs.
+const DRAWS: usize = 500;
+/// Of engines: along the hull and out of it.
+const ENGINE: Vec2 = Vec2::new(1.8, 2.05);
+
+/// A straight piece of an outline. Curves are many of them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Edge {
+    pub ends: [Vec2; 2],
+    /// Like `Segment::bend`. Not 0 for pieces of curves, which are one segment each.
+    pub bend: f32,
+}
+
+impl Edge {
+    pub fn along(&self) -> Vec2 {
+        (self.ends[1] - self.ends[0]).normalize_or_zero()
+    }
+
+    pub fn length(&self) -> f32 {
+        self.ends[0].distance(self.ends[1])
+    }
+
+    pub fn middle(&self) -> Vec2 {
+        self.ends[0].midpoint(self.ends[1])
+    }
+
+    fn distance(&self, p: Vec2) -> f32 {
+        let along = (p - self.ends[0]).dot(self.along()).clamp(0.0, self.length());
+        p.distance(self.ends[0] + self.along() * along)
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        let same = |a: Vec2, b: Vec2| a.distance(b) < SAME;
+        let ([a, b], [c, d]) = (self.ends, other.ends);
+        same(a, c) && same(b, d) || same(a, d) && same(b, c)
+    }
+}
+
+/// All edges of an outline, with curves cut into pieces.
+pub(crate) fn trace(outline: &[Corner]) -> Vec<Edge> {
+    let next = outline.iter().cycle().skip(1);
+    let edges = outline.iter().zip(next).flat_map(|(corner, next)| {
+        let (a, b, bend) = (corner.at, next.at, corner.bend);
+        if bend.abs() < 1e-3 {
+            return vec![Edge { ends: [a, b], bend: 0.0 }];
+        }
+        let radius = a.distance(b) * 0.5 / (bend * 0.5).sin();
+        let out = (b - a).normalize_or_zero().perp();
+        let center = a.midpoint(b) + out * radius * (bend * 0.5).cos();
+        let count = (radius * bend / SEGMENT).round().max(1.0);
+        let at = |i: f32| center + Vec2::from_angle(bend * i / count).rotate(a - center);
+        let piece = |i| Edge { ends: [at(i as f32), at((i + 1) as f32)], bend: bend / count };
+        (0..count as usize).map(piece).collect()
+    });
+    edges.collect()
+}
+
+fn points(edges: &[Edge]) -> Vec<Vec2> {
+    edges.iter().map(|edge| edge.ends[0]).collect()
+}
+
+fn signed_area(outline: &[Vec2]) -> f32 {
+    shapes::edges(outline).map(|(a, b)| a.perp_dot(b)).sum::<f32>() * 0.5
+}
+
+impl Floorplan {
+    /// What is wrong with it, if anything. Furniture that doesn't fit is only found by `build`.
+    pub fn problem(&self) -> Option<String> {
+        self.check().err()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let hull = points(&trace(&self.outline));
+        if hull.len() < 3 || self.decks.is_empty() {
+            return Err("there has to be a hull and a deck".into());
+        }
+        let turns = |(i, p): (usize, &Vec2)| {
+            let (next, after) = (hull[(i + 1) % hull.len()], hull[(i + 2) % hull.len()]);
+            (next - *p).perp_dot(after - next)
+        };
+        if signed_area(&hull) <= 0.0 || hull.iter().enumerate().map(turns).any(|t| t < -1e-3) {
+            return Err("the hull has to be convex and counter-clockwise".into());
+        }
+        for (number, deck) in self.decks.iter().enumerate() {
+            for (i, room) in deck.rooms.iter().enumerate() {
+                let fail = |what| Err(format!("room {i} on deck {number} {what}"));
+                let edges = trace(&room.outline);
+                let outline = points(&edges);
+                if outline.len() < 3 || signed_area(&outline) <= 0.0 {
+                    return fail("has to be counter-clockwise");
+                }
+                if room.can_be.is_empty() {
+                    return fail("can't be anything");
+                }
+                if !room.can_be.iter().all(|choice| choice.weight > 0.0 && choice.weight < 1e6) {
+                    return fail("needs weights above 0");
+                }
+                let out = |p: &Vec2| shapes::nearest(&hull, *p).distance;
+                if outline.iter().any(|p| out(p) > SAME) {
+                    return fail("sticks out of the hull");
+                }
+                // Then there would be two walls right next to each other.
+                let hull_edges = trace(&self.outline);
+                let beside = |edge: &Edge| {
+                    let points = [edge.ends[0], edge.middle(), edge.ends[1]];
+                    let on_hull = |hull: &Edge| points.iter().all(|p| hull.distance(*p) < SAME);
+                    points.iter().all(|p| out(p).abs() < 0.2) && !hull_edges.iter().any(on_hull)
+                };
+                // Straight across a curve, or the other way around.
+                let differs = |(a, b): (&Corner, &Corner)| {
+                    let same = |p: &Corner, q: &Corner| p.at.distance(q.at) < SAME;
+                    let next = self.outline.iter().cycle().skip(1);
+                    let mut hull = self.outline.iter().zip(next);
+                    hull.any(|(c, d)| same(a, c) && same(b, d) && (a.bend - c.bend).abs() > 1e-3)
+                };
+                let mut corners = room.outline.iter().zip(room.outline.iter().cycle().skip(1));
+                if edges.iter().any(beside) || corners.any(differs) {
+                    return fail("doesn't follow the hull exactly");
+                }
+            }
+        }
+        for stairs in &self.stairs {
+            if stairs.upper_deck + 1 >= self.decks.len() {
+                return Err("there are stairs without a deck below".into());
+            }
+            if !stairs.rect.corners().iter().all(|p| shapes::contains(&hull, *p)) {
+                return Err("there are stairs outside of the hull".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes a ship. The same seed always makes the same one, and others have different rooms.
+    pub fn build(&self, seed: u64) -> Result<Layout, String> {
+        self.check()?;
+        let mut error = String::new();
+        for attempt in 0..ATTEMPTS {
+            match self.attempt(seed, Rng::of(seed, attempt)) {
+                Ok(layout) => return Ok(layout),
+                Err(reason) => error = reason,
+            }
+        }
+        Err(error)
+    }
+
+    fn attempt(&self, seed: u64, mut rng: Rng) -> Result<Layout, String> {
+        let mut kinds = self.choose_rooms(&mut rng)?.into_iter();
+        let hull = trace(&self.outline);
+        let mut decks = Vec::new();
+        for plan in &self.decks {
+            let mut deck = Deck { props: plan.props.clone(), ..Deck::default() };
+            for (room, kind) in plan.rooms.iter().zip(&mut kinds) {
+                let finish = room.finish.unwrap_or(kind.finish());
+                deck.rooms.push(Room { kind, finish, outline: points(&trace(&room.outline)) });
+            }
+            build_walls(&mut deck, plan, &hull, self.hull)?;
+            for mount in &plan.mounts {
+                let nearest = shapes::nearest(&points(&hull), mount.at);
+                // Not `normal`, which is imprecise that close to the edge.
+                let wall = hull
+                    .iter()
+                    .min_by(|a, b| a.distance(nearest.at).total_cmp(&b.distance(nearest.at)));
+                let facing = -wall.expect("there is a hull").along().perp();
+                match mount.kind {
+                    MachineKind::Camera(number) => deck.camera(number, nearest.at, facing),
+                    MachineKind::Turret(number) => deck.turret(number, nearest.at, facing),
+                    kind => {
+                        let middle = nearest.at + facing * (WALL_THICKNESS + ENGINE.y) * 0.5;
+                        let shape = Slat { middle, along: facing.perp(), half: ENGINE * 0.5 };
+                        deck.machines.push(MachineSpot { kind, shape });
+                    }
+                }
+            }
+            decks.push(deck);
+        }
+        let mut layout = Layout { seed, ..Layout::new(points(&hull), decks) };
+        layout.stairs = self.stairs.clone();
+        if layout.segments().count() + 32 > Gates::MAX {
+            return Err("there are too many walls".into());
+        }
+        furnish(&mut layout, &mut rng)?;
+        is_reachable(&layout)?;
+        Ok(layout)
+    }
+
+    /// What each room is, for all decks in order.
+    fn choose_rooms(&self, rng: &mut Rng) -> Result<Vec<RoomKind>, String> {
+        let rooms = self.decks.iter().flat_map(|deck| &deck.rooms);
+        let options: Vec<&[Choice]> = rooms.map(|room| &room.can_be[..]).collect();
+        let mounts = self.decks.iter().flat_map(|deck| &deck.mounts);
+        let turrets = mounts.filter(|m| matches!(m.kind, MachineKind::Turret(_))).count();
+        let count = |kinds: &[RoomKind], kind| kinds.iter().filter(|k| **k == kind).count();
+        let needed = |kind| self.needs.iter().filter(|need| **need == kind).count();
+        // Trying until it fits keeps the chances as they were meant, apart from what is needed.
+        for _ in 0..DRAWS {
+            let kinds: Vec<RoomKind> = options.iter().map(|options| draw(options, rng)).collect();
+            // Without a turret, gunners have nothing to do.
+            let useful = count(&kinds, RoomKind::Gunnery) <= turrets;
+            if useful && self.needs.iter().all(|kind| count(&kinds, *kind) >= needed(*kind)) {
+                return Ok(kinds);
+            }
+        }
+        // Too unlikely, so what is needed goes first.
+        let mut needs = self.needs.clone();
+        let fits = |kind: &RoomKind, options: &[Choice]| options.iter().any(|o| o.kind == *kind);
+        needs.sort_by_key(|kind| options.iter().filter(|o| fits(kind, o)).count());
+        let mut chosen = vec![None; options.len()];
+        if !assign(&needs, &options, &mut chosen, rng) {
+            return Err("there aren't enough rooms for everything that the ship needs".into());
+        }
+        let rooms = chosen.into_iter().zip(options);
+        Ok(rooms.map(|(kind, options)| kind.unwrap_or_else(|| draw(options, rng))).collect())
+    }
+}
+
+fn draw(options: &[Choice], rng: &mut Rng) -> RoomKind {
+    let mut left = rng.unit() * options.iter().map(|option| option.weight).sum::<f32>();
+    let found = options.iter().find(|option| {
+        left -= option.weight;
+        left < 0.0
+    });
+    found.unwrap_or(&options[options.len() - 1]).kind
+}
+
+/// Gives each of `needs` a random room that can be it. False if that is impossible.
+fn assign(
+    needs: &[RoomKind],
+    options: &[&[Choice]],
+    chosen: &mut [Option<RoomKind>],
+    rng: &mut Rng,
+) -> bool {
+    let Some((kind, others)) = needs.split_first() else { return true };
+    let first = rng.below(options.len().max(1) as u32) as usize;
+    for i in (0..options.len()).map(|i| (first + i) % options.len()) {
+        if chosen[i].is_none() && options[i].iter().any(|option| option.kind == *kind) {
+            chosen[i] = Some(*kind);
+            if assign(others, options, chosen, rng) {
+                return true;
+            }
+            chosen[i] = None;
+        }
+    }
+    false
+}
+
+/// All walls of a deck, each only once. Those of the hull are first, and go around it.
+fn find_walls(plan: &DeckPlan, hull: &[Edge]) -> Vec<Edge> {
+    let rooms = plan.rooms.iter().flat_map(|room| trace(&room.outline));
+    let edges: Vec<Edge> = hull.iter().copied().chain(rooms).collect();
+    let corners: Vec<Vec2> = edges.iter().flat_map(|edge| edge.ends).collect();
+    let mut walls: Vec<Edge> = Vec::new();
+    for edge in &edges {
+        // Where other walls start, so that both rooms at a wall have the same pieces of it.
+        let along = |p: &Vec2| (*p - edge.ends[0]).dot(edge.along());
+        let splits = |p: &&Vec2| {
+            let inside = along(p) > SAME && along(p) < edge.length() - SAME;
+            edge.bend == 0.0 && inside && edge.distance(**p) < SAME
+        };
+        let mut stops: Vec<Vec2> = corners.iter().filter(splits).copied().collect();
+        stops.sort_by(|a, b| along(a).total_cmp(&along(b)));
+        stops.dedup_by(|a, b| a.distance(*b) < SAME);
+        stops.insert(0, edge.ends[0]);
+        stops.push(edge.ends[1]);
+        for ends in stops.windows(2) {
+            let piece = Edge { ends: [ends[0], ends[1]], ..*edge };
+            if piece.length() > SAME && !walls.iter().any(|wall| wall.is_same(&piece)) {
+                walls.push(piece);
+            }
+        }
+    }
+    walls
+}
+
+fn build_walls(
+    deck: &mut Deck,
+    plan: &DeckPlan,
+    hull: &[Edge],
+    hull_kind: WallKind,
+) -> Result<(), String> {
+    let walls = find_walls(plan, hull);
+    let closest = |at: Vec2| {
+        let away = |i: &usize| walls[*i].distance(at);
+        let closest = (0..walls.len()).min_by(|a, b| away(a).total_cmp(&away(b)));
+        closest.filter(|i| away(i) < NEAR_WALL)
+    };
+    let mut chosen: Vec<Option<WallKind>> = vec![None; walls.len()];
+    for WallChoice { at, kind } in &plan.walls {
+        let number = closest(*at).ok_or(format!("there is no wall at {at}"))?;
+        chosen[number] = Some(*kind);
+    }
+    let room_edges: Vec<Vec<Edge>> = plan.rooms.iter().map(|room| trace(&room.outline)).collect();
+    let mut openings: Vec<Vec<Opening>> = vec![Vec::new(); walls.len()];
+    for opening in &plan.openings {
+        let fail = |what| Err(format!("the {:?} at {} {what}", opening.kind, opening.at));
+        let Some(closest) = closest(opening.at) else { return fail("isn't at a wall") };
+        let wall = walls[closest];
+        if wall.bend != 0.0 {
+            // All pieces of the curve that it covers.
+            let half = opening.width * 0.5;
+            for (wall, openings) in walls.iter().zip(&mut openings) {
+                if wall.bend != 0.0 && wall.middle().distance(opening.at) <= half {
+                    openings.push(*opening);
+                }
+            }
+        } else if opening.width > wall.length() + SAME {
+            return fail("is wider than its wall");
+        } else {
+            openings[closest].push(*opening);
+        }
+        if opening.kind == OpeningKind::Hatch {
+            let out = -wall.along().perp();
+            let on_hull = hull.iter().any(|h| h.distance(wall.middle()) < SAME);
+            if wall.bend != 0.0 || !on_hull || out.abs().max_element() < 0.9999 {
+                return fail("has to be in a straight part of the hull along X or Y");
+            }
+        }
+    }
+    for (i, (wall, openings)) in walls.iter().zip(&mut openings).enumerate() {
+        let beside = |edges: &[Edge]| edges.iter().any(|edge| edge.distance(wall.middle()) < SAME);
+        let rooms = deck.rooms.iter().zip(&room_edges).filter(|(_, edges)| beside(edges));
+        let finishes: Vec<Finish> = rooms.map(|(room, _)| room.finish).collect();
+        let wear = finishes.iter().map(|finish| finish.wear).reduce(f32::max);
+        let kinds = finishes.iter().map(|finish| finish.wall);
+        let kinds = kinds.chain(beside(hull).then_some(hull_kind));
+        let kind = chosen[i].or(kinds.max()).unwrap_or_default();
+        let first = deck.segments.len();
+        let finish = |deck: &mut Deck| {
+            for segment in &mut deck.segments[first..] {
+                segment.wall = kind;
+                segment.wear = wear.unwrap_or(segment.wear);
+            }
+        };
+        if wall.bend != 0.0 {
+            // One segment, so it is all or nothing.
+            let gap = openings.first().map(|opening| match opening.kind {
+                OpeningKind::Window => Gap::Window(0.0, wall.length()),
+                _ => Gap::Door(0.0, wall.length()),
+            });
+            let curve = wall.bend / wall.length();
+            let at = |along: f32| wall.ends[0] + wall.along() * along;
+            deck.wall([0.0, wall.length()], [false; 2], curve, &Vec::from_iter(gap), at);
+            finish(deck);
+            continue;
+        }
+        let (start, along, length) = (wall.ends[0], wall.along(), wall.length());
+        let middle = |opening: &Opening| {
+            let half = opening.width.min(length) * 0.5;
+            (opening.at - start).dot(along).clamp(half, length - half)
+        };
+        openings.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+        let mut gaps = Vec::new();
+        let mut last = -SAME;
+        for opening in openings.iter() {
+            let (at, half) = (middle(opening), opening.width.min(length) * 0.5);
+            if at - half < last - SAME {
+                return Err(format!("something is in the way of the opening at {}", opening.at));
+            }
+            last = at + half;
+            gaps.push(match opening.kind {
+                OpeningKind::Window => Gap::Window(at - half, last),
+                OpeningKind::Door | OpeningKind::Hatch => Gap::Door(at - half, last),
+            });
+            if opening.kind == OpeningKind::Hatch {
+                let outwards = -along.perp().round();
+                let (at, out) = (start + along * at, outwards * WALL_THICKNESS * 0.5);
+                let rect = Rect::new(at - along * half - out, at + along * half + out);
+                deck.hatches.push(Hatch { rect, outwards });
+            }
+        }
+        // Walls get longer at corners to close them, but not where another one goes straight on.
+        let corner = |end: usize| {
+            let here = wall.ends[end];
+            let away = |other: &Edge| {
+                let [a, b] = other.ends;
+                let from =
+                    |a: Vec2, b: Vec2| (a.distance(here) < SAME).then(|| (b - a).normalize());
+                from(a, b).or(from(b, a))
+            };
+            let others = walls.iter().enumerate().filter(|(j, _)| *j != i);
+            let others: Vec<Vec2> = others.filter_map(|(_, other)| away(other)).collect();
+            let own = away(wall).unwrap_or(along);
+            let straight = |a: Vec2| others.iter().any(|b| a.dot(*b) < -0.95);
+            !others.is_empty() && !straight(own) && !others.iter().any(|a| straight(*a))
+        };
+        deck.wall([0.0, length], [corner(0), corner(1)], 0.0, &gaps, |s| start + along * s);
+        finish(deck);
+    }
+    Ok(())
+}
+
+/// Can people get to all stations, and into all rooms?
+fn is_reachable(layout: &Layout) -> Result<(), String> {
+    let nav = layout.nav_mesh();
+    if !nav.is_connected() {
+        return Err("some places can't be reached".into());
+    }
+    for (number, deck) in layout.decks.iter().enumerate() {
+        for station in &deck.stations {
+            let near = nav.nearest(NavPoint { deck: number, pos: station.pos });
+            if near.pos.distance(station.pos) > 0.6 {
+                return Err(format!("nobody gets to the {:?}", station.kind));
+            }
+        }
+    }
+    Ok(())
+}

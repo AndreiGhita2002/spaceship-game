@@ -60,13 +60,24 @@ pub enum Usable {
 
 impl World {
     pub fn demo(seed: u64) -> Self {
+        let mut world = Self::with_ship(seed, Layout::demo());
+        world.spawn.pos = vec2(0.0, 6.5);
+        world
+    }
+
+    /// Players start at the helm of this ship.
+    pub fn with_ship(seed: u64, layout: Layout) -> Self {
+        let decks = layout.decks.iter().enumerate();
+        let mut stations = decks.flat_map(|(i, deck)| deck.stations.iter().map(move |s| (i, s)));
+        let helm = stations.find(|(_, station)| station.kind == StationKind::Helm);
+        let (deck, pos) = helm.map_or((0, layout.hull.center()), |(deck, helm)| (deck, helm.pos));
         let mut entities = Entities::default();
-        let ship = spawn_ship(&mut entities, Layout::demo(), Frame::default());
+        let ship = spawn_ship(&mut entities, layout, Frame::default());
         let mut world = Self {
             tick: 0,
             seed,
             biome: Biome::default(),
-            spawn: Place { on: ship, deck: 0, pos: vec2(0.0, 6.5) },
+            spawn: Place { on: ship, deck, pos },
             crew: Anatomy::new(creatures::human()),
             players: BTreeMap::new(),
             entities,

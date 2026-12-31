@@ -1895,7 +1895,7 @@ fn the_curve_is_closed_and_covered() {
     // Everything stands on the floor.
     for deck in &layout.decks {
         assert!(deck.displays.iter().flat_map(|d| d.rect.corners()).all(|c| layout.covers(c)));
-        assert!(deck.furniture.iter().flat_map(Rect::corners).all(|c| layout.covers(c)));
+        assert!(deck.props.iter().flat_map(|p| p.shape.corners()).all(|c| layout.covers(c)));
     }
 }
 

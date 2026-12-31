@@ -25,11 +25,19 @@ impl Arena {
         let mut deck = Deck::default();
         for (a, b, kind) in walls {
             let ends = [*a, *b];
-            let segment = Segment { ends, bend: 0.0, past: [0.0; 2], kind: *kind, hull: false };
+            let segment = Segment {
+                ends,
+                bend: 0.0,
+                past: [0.0; 2],
+                kind: *kind,
+                hull: false,
+                wall: sim::WallKind::Standard,
+                wear: 0.5,
+            };
             deck.segments.push(segment);
         }
         let outline = hull.corners().to_vec();
-        let layout = Layout { outline, hull, decks: vec![deck], stairs: Vec::new(), burrow: None };
+        let layout = Layout { seed: 0, outline, hull, decks: vec![deck], stairs: Vec::new() };
         let floor = world.entities.spawn();
         world.entities.insert(floor, Frame::at(Vec3::new(200.0, 0.0, -2.6)));
         world.entities.insert(floor, Walls::whole(&layout));

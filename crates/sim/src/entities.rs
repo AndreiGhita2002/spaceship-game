@@ -91,8 +91,8 @@ pub struct Plan {
     pub layout: Layout,
     /// Where people can walk.
     pub nav: NavMesh,
-    /// The floor of each deck in convex pieces, for drawing it.
-    pub floors: Vec<Vec<Shape>>,
+    /// The floor of each deck in convex pieces, for drawing it, and which room each is in.
+    pub floors: Vec<Vec<(Shape, Option<usize>)>>,
     /// What others bump into, in convex pieces.
     pub(crate) shell: Vec<Shape>,
     /// Walls of floors that are dug into something.

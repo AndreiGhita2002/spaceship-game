@@ -1,0 +1,148 @@
+use glam::{Vec2, vec2};
+use sim::{BlockKind, Floorplan, MachineKind, NavPoint, OpeningKind, RoomKind, StationKind, World};
+
+#[test]
+fn every_seed_makes_a_ship_with_everything_it_needs() {
+    let plan = Floorplan::demo();
+    assert_eq!(plan.problem(), None);
+    let mut different = std::collections::BTreeSet::new();
+    for seed in 0..60 {
+        // This also checks that everything can be reached.
+        let ship = plan.build(seed).unwrap_or_else(|error| panic!("{seed}: {error}"));
+        assert_eq!(ship, plan.build(seed).unwrap());
+        let mut kinds: Vec<RoomKind> =
+            ship.decks.iter().flat_map(|deck| &deck.rooms).map(|room| room.kind).collect();
+        different.insert(kinds.clone());
+        for need in &plan.needs {
+            let found = kinds.iter().position(|kind| kind == need);
+            kinds.remove(found.unwrap_or_else(|| panic!("{seed}: no {need:?}")));
+        }
+        let stations: Vec<StationKind> =
+            ship.decks.iter().flat_map(|deck| &deck.stations).map(|s| s.kind).collect();
+        for kind in [StationKind::Helm, StationKind::Turret(0), StationKind::Turret(1)] {
+            assert_eq!(stations.iter().filter(|k| **k == kind).count(), 1, "{seed}: {kind:?}");
+        }
+        let machines = ship.decks.iter().flat_map(|deck| &deck.machines);
+        assert_eq!(machines.filter(|m| m.kind == MachineKind::Engine).count(), 2);
+        for deck in &ship.decks {
+            assert!(deck.props.iter().flat_map(|p| p.shape.corners()).all(|c| ship.covers(c)));
+        }
+    }
+    assert!(different.len() > 20, "only {} different ships", different.len());
+}
+
+#[test]
+fn the_hull_is_closed_except_for_the_hatch() {
+    let ship = Floorplan::demo().build(1).unwrap();
+    for (number, deck) in ship.decks.iter().enumerate() {
+        for i in 0..720 {
+            let dir = Vec2::from_angle(i as f32 / 720.0 * std::f32::consts::TAU);
+            // From far outside, towards the middle.
+            let from = vec2(0.0, 0.0) - dir * 40.0;
+            let hull = |kind| matches!(kind, BlockKind::Wall | BlockKind::Window);
+            let hit = from + dir * deck.raycast(from, dir, 100.0, hull);
+            let hatch = deck.hatches.iter().any(|h| h.rect.grow(0.2).raycast(from, dir).is_some());
+            // Walls are 0.3 m thick, and curves bulge a little.
+            assert!(
+                hatch || !ship.covers(hit + dir * -0.05) || !ship.covers(hit),
+                "{number}: {hit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn walls_between_rooms_exist_only_once() {
+    let ship = Floorplan::demo().build(1).unwrap();
+    for deck in &ship.decks {
+        for (i, a) in deck.segments.iter().enumerate() {
+            let same = |b: &&sim::Segment| a.middle().distance(b.middle()) < 0.1;
+            assert_eq!(deck.segments[i + 1..].iter().filter(same).count(), 0, "{}", a.middle());
+        }
+    }
+}
+
+#[test]
+fn mistakes_in_floorplans_are_found() {
+    let broken = |change: fn(&mut Floorplan)| {
+        let mut plan = Floorplan::demo();
+        change(&mut plan);
+        plan.build(1).expect_err("it is broken")
+    };
+    assert!(broken(|p| p.outline.reverse()).contains("counter-clockwise"));
+    assert!(broken(|p| p.decks[0].rooms[1].outline[1].at.x = 9.0).contains("sticks out"));
+    assert!(broken(|p| p.decks[0].rooms[0].outline[0].bend = 0.0).contains("follow the hull"));
+    assert!(broken(|p| p.needs.extend([RoomKind::Bridge; 2])).contains("enough rooms"));
+    assert!(broken(|p| p.decks[0].openings[0].at = vec2(0.0, 7.0)).contains("isn't at a wall"));
+    let no_doors = broken(|p| p.decks[0].openings.retain(|o| o.kind != OpeningKind::Door));
+    assert!(no_doors.contains("reached"), "{no_doors}");
+}
+
+#[test]
+fn people_can_walk_through_the_whole_ship() {
+    let ship = Floorplan::demo().build(3).unwrap();
+    let nav = ship.nav_mesh();
+    let world = World::with_ship(3, ship.clone());
+    let start = world.spawn.point();
+    for (deck, floor) in ship.decks.iter().enumerate() {
+        for light in &floor.lights {
+            let to = nav.nearest(NavPoint { deck, pos: *light });
+            assert!(nav.path(start, to, sim::Gates::CLOSED).is_some(), "{to:?}");
+        }
+    }
+}
+
+#[test]
+fn floorplans_survive_being_saved() {
+    let plan = Floorplan::demo();
+    let text = plan.to_file();
+    assert_eq!(Floorplan::from_file(&text).unwrap(), plan);
+    let error = |from: &str, to: &str| {
+        assert!(text.contains(from));
+        Floorplan::from_file(&text.replacen(from, to, 1)).unwrap_err()
+    };
+    assert!(error("\"version\": 1", "\"version\": 999").contains("newer version"));
+    assert!(error("\"version\"", "\"other\"").contains("which version"));
+    // Rather than ignoring something that it doesn't know.
+    assert!(error("\"hull\"", "\"hulll\"").contains("hulll"));
+}
+
+#[test]
+fn walls_are_what_the_floorplan_says() {
+    use sim::WallKind::*;
+    let mut plan = Floorplan::demo();
+    // Between the bridge and the room behind it on the port side.
+    let between = vec2(-4.0, 4.0);
+    let wall_at = |plan: &Floorplan, at: Vec2| {
+        let ship = plan.build(1).unwrap();
+        let away = |s: &&sim::Segment| s.shape().distance(at);
+        let segments = ship.decks[0].segments.iter();
+        segments.min_by(|a, b| away(a).total_cmp(&away(b))).unwrap().wall
+    };
+    let finish = |wall| Some(sim::Finish { wall, ..Default::default() });
+    plan.decks[0].rooms[0].finish = finish(Partition);
+    plan.decks[0].rooms[2].finish = finish(Partition);
+    assert_eq!(wall_at(&plan, between), Partition);
+    plan.decks[0].rooms[2].finish = finish(Reinforced);
+    assert_eq!(wall_at(&plan, between), Reinforced, "the stronger one");
+    plan.decks[0].walls.push(sim::WallChoice { at: between, kind: Standard });
+    assert_eq!(wall_at(&plan, between), Standard);
+    assert_eq!(wall_at(&plan, vec2(-7.0, -2.0)), plan.hull);
+}
+
+#[test]
+fn rooms_follow_their_chances() {
+    let mut plan = Floorplan::demo();
+    // Nothing else is needed, so that this room is free to be anything.
+    plan.needs.clear();
+    let choice = |kind, weight| sim::Choice { kind, weight };
+    plan.decks[0].rooms[2].can_be =
+        vec![choice(RoomKind::Gunnery, 30.0), choice(RoomKind::Cargo, 70.0)];
+    for (deck, room) in [(0, 3), (0, 4), (1, 2)] {
+        plan.decks[deck].rooms[room].can_be = vec![choice(RoomKind::Quarters, 1.0)];
+    }
+    let ships = (0..300).map(|seed| plan.build(seed).unwrap());
+    let kinds: Vec<RoomKind> = ships.map(|ship| ship.decks[0].rooms[2].kind).collect();
+    let gunneries = kinds.iter().filter(|kind| **kind == RoomKind::Gunnery).count();
+    assert!((65..115).contains(&gunneries), "{gunneries} of 300");
+}

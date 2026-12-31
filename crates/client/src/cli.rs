@@ -12,7 +12,7 @@ use std::{
 
 use engine::net::{Client, Listener, Server, Socket, memory_pair};
 use glam::{Vec2, vec2};
-use sim::{Biome, BodyPlan, DT, Frame, Place, TICK_RATE, World, creatures};
+use sim::{Biome, BodyPlan, DT, Floorplan, Frame, Place, TICK_RATE, World, creatures};
 use winit::keyboard::KeyCode;
 
 use crate::{
@@ -34,7 +34,8 @@ Starting point:
   --deck N            start on this deck (0 is the top one)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --outside           start on the platform outside; --pos is then relative to it
-  --network NUMBER    like --outside, but in another network of streets, counted from 0
+  --floorplan NAME    fly a ship built from this floorplan: freighter, or a file from the editor
+  --ship-seed N       what the rooms of that ship are, 1 by default
   --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
   --heading DEGREES   turn the ship, counter-clockwise
   --camera DEGREES    camera angle, 30 to 90
@@ -111,10 +112,11 @@ enum Step {
 }
 
 struct Options {
-    deck: usize,
+    deck: Option<usize>,
     pos: Option<Vec2>,
-    /// Which of the surfaces to start on.
-    outside: Option<usize>,
+    outside: bool,
+    floorplan: Option<String>,
+    ship_seed: u64,
     ship: Option<Vec2>,
     heading: f32,
     host: Option<String>,
@@ -213,7 +215,10 @@ fn start(options: &Options) -> Result<Game, String> {
 }
 
 fn world(options: &Options) -> Result<World, String> {
-    let mut world = World::demo(options.seed);
+    let mut world = match &options.floorplan {
+        Some(name) => World::with_ship(SEED, floorplan(name)?.build(options.ship_seed)?),
+        None => World::demo(SEED),
+    };
     if let Some(plan) = &options.body {
         world.crew = plan.clone().into();
     }
@@ -233,7 +238,7 @@ fn world(options: &Options) -> Result<World, String> {
         let platform = found.ok_or(format!("there are only {count} places outside"))?;
         spawn = Place { on: platform, deck: 0, pos: Vec2::ZERO };
     } else {
-        spawn.deck = options.deck;
+        spawn.deck = options.deck.unwrap_or(spawn.deck);
     }
     spawn.pos = options.pos.unwrap_or(spawn.pos);
     let layout = &world.entities.structures[spawn.on].layout;
@@ -245,6 +250,14 @@ fn world(options: &Options) -> Result<World, String> {
     }
     world.spawn = spawn;
     Ok(world)
+}
+
+fn floorplan(name: &str) -> Result<Floorplan, String> {
+    if name == "freighter" {
+        return Ok(Floorplan::demo());
+    }
+    let text = std::fs::read_to_string(name).map_err(|e| format!("could not read {name}: {e}"))?;
+    Floorplan::from_file(&text).map_err(|e| format!("{name}: {e}"))
 }
 
 /// To try numbers without building again.
@@ -266,9 +279,11 @@ fn fail(error: &str) -> ! {
 /// Returns `None` if help was asked for.
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let mut options = Options {
-        deck: 0,
+        deck: None,
         pos: None,
-        outside: None,
+        outside: false,
+        floorplan: None,
+        ship_seed: 1,
         ship: None,
         heading: 0.0,
         host: None,
@@ -335,11 +350,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 let plan = creatures::ALL.iter().map(|plan| plan()).find(|plan| plan.name == name);
                 options.body = Some(plan.ok_or(format!("there is no creature called {name}"))?);
             }
+            "--floorplan" => options.floorplan = Some(value()?),
+            "--ship-seed" => options.ship_seed = number(&value()?)?,
             "--host" => options.host = Some(value()?),
             "--connect" => options.connect = Some(value()?),
             "--heading" => options.heading = number::<f32>(&value()?)?.to_radians(),
             "--debug" => options.debug = true,
-            "--deck" => options.deck = number(&value()?)?,
+            "--deck" => options.deck = Some(number(&value()?)?),
             "--pos" => {
                 let [x, y] = pair(&value()?, ',')?;
                 options.pos = Some(vec2(x, y));

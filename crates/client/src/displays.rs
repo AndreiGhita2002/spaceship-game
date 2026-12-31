@@ -5,8 +5,8 @@ use std::f32::consts::TAU;
 
 use glam::{Mat3, Quat, Vec2, Vec3, vec2, vec3};
 use sim::{
-    Blip, BlockKind, Condition, Display, DisplayKind, Entity, FlightMode, Join, Layout, RadarMode,
-    Rect, StationKind, WALL_THICKNESS, World,
+    Blip, BlockKind, Condition, Display, DisplayKind, Entity, FlightMode, Join, Layout, Prop,
+    RadarMode, Rect, StationKind, WALL_THICKNESS, World,
 };
 
 use crate::game::clock;
@@ -358,8 +358,9 @@ fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display)
             let size = vec2(max - min, step * 1.05) * scale;
             canvas.rect(on_map(vec2((min + max) * 0.5, y)), size, 0.0, 0, DIM_GREEN * 0.6);
         }
-        for rect in &deck.furniture {
-            canvas.rect(on_map(rect.center()), rect.size() * scale, 0.0, 1, DIM_GREEN);
+        for Prop { shape, .. } in &deck.props {
+            let size = shape.half * 2.0 * scale;
+            canvas.rect(on_map(shape.middle), size, shape.along.to_angle(), 1, DIM_GREEN);
         }
         let blink = 0.65 + 0.35 * (seconds(world) * 7.2).sin();
         let conditions = entities.walls[ship].conditions(layout);

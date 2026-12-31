@@ -9,7 +9,10 @@ mod damage;
 mod debris;
 mod entities;
 mod floorplan;
+#[cfg(feature = "files")]
+mod floorplan_file;
 mod frame;
+mod furnish;
 mod geom;
 mod grid;
 mod guns;
@@ -28,6 +31,7 @@ mod sector;
 mod sector_plan;
 mod shapes;
 mod ship;
+mod shipwright;
 mod stations;
 mod surroundings;
 mod systems;
@@ -48,7 +52,8 @@ pub use debris::{Debris, DebrisPart};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
 pub use floorplan::{
-    Corner, DeckPlan, Floorplan, Mount, Opening, OpeningKind, Prop, PropKind, RoomKind, RoomPlan,
+    Choice, Corner, DeckPlan, Finish, FloorKind, Floorplan, LightKind, Mount, Opening, OpeningKind,
+    Prop, PropKind, RoomKind, RoomPlan, WallChoice, WallKind,
 };
 pub use frame::Frame;
 pub use geom::{Rect, Slat};
@@ -56,7 +61,7 @@ pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
 pub use input::{Event, GunNoise, PlayerInput};
 pub use layout::{
     Block, BlockKind, COVER_HEIGHT, DECK_HEIGHT, Deck, Display, DisplayKind, Hatch, Hole, Layout,
-    MachineKind, MachineSpot, Panel, Screen, Segment, Stairs, StationKind, StationSpot,
+    MachineKind, MachineSpot, Panel, Room, Screen, Segment, Stairs, StationKind, StationSpot,
     WALL_THICKNESS,
 };
 pub use megastructure::{Biome, Column, Obstacle};

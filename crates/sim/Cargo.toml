@@ -6,11 +6,17 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Reading and writing floorplans. The browser doesn't need it.
+files = ["dep:serde_json"]
+
 [dependencies]
 engine = { path = "../engine" }
 glam.workspace = true
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+sim = { path = ".", features = ["files"] }
 serde_json.workspace = true
 png = "0.18"
