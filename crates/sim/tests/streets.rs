@@ -36,7 +36,10 @@ fn people_can_walk_to_the_furthest_rooms_and_never_into_walls() {
 }
 
 fn visit(seed: u64) {
-    let (mut world, me, streets) = at_dock(seed);
+    let (mut world, me, _) = at_dock(seed);
+    // The largest network, for the longest ways.
+    let streets = world.surfaces().max_by_key(|on| burrow(&world, *on).floors.len()).unwrap();
+    world.entities.places[me] = Place { on: streets, deck: 0, pos: Vec2::ZERO };
     let nav = world.entities.structures[streets].nav.clone();
     let point = |pos: Vec2| nav.nearest(NavPoint { deck: 0, pos });
     let length = |path: &[NavPoint]| {

@@ -96,7 +96,7 @@ impl Street {
 }
 
 impl Streets {
-    pub fn new(bounds: Rect, cells: &Cells, entrance: Vec2, rng: &mut Rng) -> Self {
+    pub fn new(bounds: Rect, cells: &Cells, entrance: Vec2, exits: &[Rect], rng: &mut Rng) -> Self {
         let mut plan = Plan {
             districts: place_districts(bounds, rng),
             bounds: bounds.grow(-TO_EDGE),
@@ -112,7 +112,7 @@ impl Streets {
             plan.add_grid(district, rng);
         }
         plan.add_borders();
-        plan.finish(entrance, rng)
+        plan.finish(entrance, exits, rng)
     }
 
     /// The one that a place belongs to.
@@ -369,7 +369,7 @@ impl Plan<'_> {
     }
 
     /// Decides which openings there are, and takes away what can't be reached from any.
-    fn finish(mut self, entrance: Vec2, rng: &mut Rng) -> Streets {
+    fn finish(mut self, entrance: Vec2, exits: &[Rect], rng: &mut Rng) -> Streets {
         for _ in 0..3 {
             let mut uses = vec![0; self.corners.len()];
             self.streets.iter().flat_map(|(ends, _)| ends).for_each(|end| uses[*end] += 1);
@@ -389,7 +389,10 @@ impl Plan<'_> {
         let corners = &self.corners;
         let mut possible: Vec<Option<Dock>> = waiting
             .iter()
-            .map(|(corner, pos)| Dock::new(self.cells, corners[*corner], *pos))
+            .map(|(corner, pos)| {
+                Dock::new(self.cells, corners[*corner], *pos)
+                    .filter(|dock| !dock.is_at(entrance, exits))
+            })
             .collect();
         Dock::reachable(self.cells, entrance, &mut possible);
         // In any order, but always the same.
@@ -506,10 +509,28 @@ mod tests {
     }
 
     #[test]
+    fn entrances_and_exits_have_no_docks() {
+        for (seed, map) in all() {
+            for dock in &map.streets.docks {
+                for part in [dock.platform, dock.hull()] {
+                    assert!(part.distance(map.entrance) > 30.0, "{seed}: {part:?}");
+                    for exit in &map.exits {
+                        // In both directions, as either can be inside of the other.
+                        let exit = Slat::from(*exit);
+                        let far =
+                            |a: &Slat, b: &Slat| a.corners().iter().all(|c| b.distance(*c) > 0.0);
+                        assert!(far(&part, &exit) && far(&exit, &part), "{seed}: {part:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ships_fit_at_docks_with_their_hatch_at_the_platform() {
         for (seed, map) in all() {
             for dock in &map.streets.docks {
-                let hull = Slat { middle: dock.ship, along: dock.bow, half: Vec2::new(10.0, 6.0) };
+                let hull = dock.hull();
                 for corner in hull.grow(0.5).corners() {
                     assert_eq!(map.cells.at(corner), Cell::Void, "{seed}: {corner}");
                 }
