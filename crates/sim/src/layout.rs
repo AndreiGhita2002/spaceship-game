@@ -544,13 +544,17 @@ impl Layout {
 
     /// What other things bump into: the hull, and what sticks out of it. All convex.
     pub(crate) fn shell(&self) -> Vec<Shape> {
-        let machines = self.decks.iter().flat_map(|deck| &deck.machines);
+        let outside = (0..self.decks.len()).flat_map(|deck| self.bulky(deck));
+        let shapes = outside.map(|slat| slat.corners().to_vec());
+        [self.outline.clone()].into_iter().chain(shapes).collect()
+    }
+
+    /// Machines beside a deck that stick out of the hull.
+    pub(crate) fn bulky(&self, deck: usize) -> impl Iterator<Item = Slat> + '_ {
         // Cameras and turrets are too small to matter.
         let small = |kind| matches!(kind, MachineKind::Camera(_) | MachineKind::Turret(_));
-        let large = machines.filter(|spot| !small(spot.kind));
-        let outside = large.filter(|spot| !self.covers(spot.shape.middle));
-        let shapes = outside.map(|spot| spot.shape.corners().to_vec());
-        [self.outline.clone()].into_iter().chain(shapes).collect()
+        let large = self.decks[deck].machines.iter().filter(move |spot| !small(spot.kind));
+        large.filter(|spot| !self.covers(spot.shape.middle)).map(|spot| spot.shape)
     }
 
     /// The floor of a deck, without the holes for stairs, in convex pieces, and which room each is in.

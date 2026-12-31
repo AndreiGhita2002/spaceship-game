@@ -1,0 +1,410 @@
+//! Climbing on the outside of ships: getting out onto the hull, along it, and back in.
+
+use engine::{Entity, Join};
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    DECK_HEIGHT, DT, Gates, HANDS, Layout, Phase, Place, PlayerInput, Role, Tumble, WALL_THICKNESS,
+    World,
+    entities::Plan,
+    limbs::Fall,
+    shapes::{self, Shape},
+    systems::move_to,
+};
+
+/// From the middle of someone to the surface that they hang on, in metres.
+pub const HANGING: f32 = 0.35;
+/// How far away from the middle of someone the hull may be for them to grab it, in metres.
+const REACH: f32 = 1.3;
+/// How fast people pull themselves to where they hang, and through holes, in metres per second.
+const PULLING: f32 = 2.6;
+/// Of the chest above the feet. The deck beside it is the one that they are at.
+const CHEST: f32 = 0.9;
+/// How far below the end of the wall the feet stay, so that the hands hold on to its edge, in metres.
+const BELOW_TOP: f32 = 1.35;
+/// How far below the hull the feet of someone who falls can be for them to still get hold of it.
+const LAST_CHANCE: f32 = 1.4;
+/// People climb past what sticks out no further than this, in metres.
+const OVERHANG: f32 = 0.3;
+/// Of the speed that is left without any limbs. Nobody is ever stuck.
+const WORST: f32 = 0.2;
+/// Compared to climbing normally.
+const BRACED: f32 = 0.35;
+/// How high or low a floor may be for people to get in there, in metres.
+const SILL: f32 = 1.7;
+/// How fast people turn towards the wall, in radians per second.
+const TURNING: f32 = 9.0;
+
+/// Holding on to the hull of what the `Place` is on. `Place::pos` is outside of it, and
+/// `Place::deck` is the closest one. `Body::height` follows from `z`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Climb {
+    /// Of the feet, in the frame.
+    pub z: f32,
+    /// Away from the hull.
+    pub out: Vec2,
+    /// On the way back in, to this floor.
+    pub into: Option<Place>,
+}
+
+/// A place to hang on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hold {
+    pub pos: Vec2,
+    pub out: Vec2,
+}
+
+/// What people can climb on beside a deck, and how far its surface is from that shape: the hull, and what
+/// sticks out of it.
+fn faces(plan: &Plan, deck: usize) -> Vec<(Shape, f32)> {
+    let hull = (plan.layout.outline.clone(), WALL_THICKNESS * 0.5);
+    let bulky = plan.layout.bulky(deck).map(|slat| (slat.corners().to_vec(), 0.0));
+    [hull].into_iter().chain(bulky).collect()
+}
+
+/// How far below z = 0 the hull goes.
+pub(crate) fn bottom(layout: &Layout) -> f32 {
+    Layout::deck_z(layout.decks.len().saturating_sub(1))
+}
+
+/// How high the feet get on the wall. The roof starts at `DECK_HEIGHT`.
+fn top() -> f32 {
+    DECK_HEIGHT - BELOW_TOP
+}
+
+/// The deck beside the chest of someone.
+fn deck_at(layout: &Layout, z: f32) -> usize {
+    let below = (-(z + CHEST) / DECK_HEIGHT).ceil().max(0.0) as usize;
+    below.min(layout.decks.len().saturating_sub(1))
+}
+
+/// Where someone at `pos` hangs, who holds on to the side that faces `out` so far, if any. It goes around
+/// corners, and changes to whatever else gets in the way.
+pub(crate) fn hold(plan: &Plan, deck: usize, pos: Vec2, out: Option<Vec2>) -> Hold {
+    let faces = faces(plan, deck);
+    let off = |pos: Vec2| {
+        faces.iter().map(move |(shape, skin)| {
+            let near = shapes::nearest(shape, pos);
+            (near.distance - skin - HANGING, near.normal)
+        })
+    };
+    // Rather what it is already.
+    let effort =
+        |(away, normal): (f32, Vec2)| away.abs() - out.map_or(0.0, |out| normal.dot(out) * 0.5);
+    let closest = off(pos).min_by(|a, b| effort(*a).total_cmp(&effort(*b)));
+    let (away, mut out) = closest.expect("there is a hull");
+    let mut to = pos - out * away;
+    // Not inside of anything else.
+    for _ in 0..3 {
+        let deepest = off(to).min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((away, normal)) = deepest.filter(|(away, _)| *away < -0.004) else { break };
+        to -= normal * away;
+        out = normal;
+    }
+    Hold { pos: to, out }
+}
+
+impl World {
+    /// Holding on to a hull, and able to climb.
+    pub fn is_climbing(&self, person: Entity) -> bool {
+        self.entities.bodies.get(person).is_some_and(|body| body.climb.is_some())
+    }
+
+    /// Metres per second, along the wall or up.
+    pub fn climbing_speed(&self, person: Entity) -> f32 {
+        if self.hands_full(person) {
+            return 0.0;
+        }
+        let (plan, parts) = (&self.entities.anatomies[person], &self.entities.parts[person]);
+        // Arms matter most.
+        let busy = self.holding_arms(person);
+        let (mut all, mut left) = (0.0, 0.0);
+        for (i, part) in plan.parts.iter().enumerate() {
+            let weight = match part.role {
+                Role::Arm => 2.0,
+                Role::Leg => 1.0,
+                Role::Rigid => continue,
+            };
+            all += weight;
+            left += if parts.has(i) && !busy.contains(&i) { weight } else { 0.0 };
+        }
+        let limbs = WORST + (1.0 - WORST) * left / f32::max(all, 1.0);
+        let braced = if self.entities.bodies[person].crouching { BRACED } else { 1.0 };
+        plan.climbing.speed * limbs * braced
+    }
+
+    /// Height of someone's feet, relative to what they are on.
+    pub fn feet_z(&self, person: Entity) -> f32 {
+        let place = self.entities.places[person];
+        let floor = self.entities.structures[place.on].nav.height(place.point());
+        floor + self.entities.bodies[person].height
+    }
+
+    /// Moves someone who isn't on a floor. Their height is that above the closest one.
+    pub(crate) fn hover(&mut self, person: Entity, place: Place, z: f32) {
+        move_to(self, person, place);
+        let floor = self.entities.structures[place.on].nav.height(place.point());
+        self.entities.bodies[person].height = z - floor;
+    }
+
+    /// The hull of a ship close to a point in the space of `on`, and where that is in the space of the ship.
+    /// Only from outside.
+    fn hull_near(&self, on: Entity, at: Vec3) -> Option<(Entity, Vec3)> {
+        let entities = &self.entities;
+        let at = entities.frames[on].to_world(at);
+        let ships = (&entities.ships, &entities.frames, &entities.structures).join();
+        let near = ships.filter_map(|(ship, (_, frame, structure))| {
+            let local = frame.to_local(at);
+            let layout = &structure.layout;
+            let height = bottom(layout) - LAST_CHANCE..DECK_HEIGHT - 0.4;
+            let away = shapes::nearest(&layout.outline, local.truncate()).distance;
+            // Those in a hole of the hull are just outside of its middle.
+            let close = (-0.01..REACH + WALL_THICKNESS * 0.5).contains(&away);
+            (close && height.contains(&local.z)).then_some((away, ship, local))
+        });
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, ship, at)| (ship, at))
+    }
+
+    /// Holds on to the hull at this place, if there is one. `at` is relative to what they are on.
+    pub(crate) fn grab(&mut self, person: Entity, at: Vec3) -> bool {
+        let Some((ship, at)) = self.hull_near(self.entities.places[person].on, at) else {
+            return false;
+        };
+        let structure = &self.entities.structures[ship];
+        let deck = deck_at(&structure.layout, at.z);
+        let hold = hold(structure, deck, at.truncate(), None);
+        // That takes a hand.
+        self.drop_carried(person);
+        if self.hands_full(person)
+            && let Some(crew) = self.entities.crews.get_mut(person)
+        {
+            crew.selected = HANDS;
+            crew.shooting.reloading = None;
+        }
+        let body = &mut self.entities.bodies[person];
+        body.climb = Some(Climb { z: at.z, out: hold.out, into: None });
+        (body.tumble, body.rise, body.cycle) = (None, 0.0, None);
+        self.hover(person, Place { on: ship, deck, pos: at.truncate() }, at.z);
+        self.entities.bodies[person].vel = Vec2::ZERO;
+        true
+    }
+
+    /// Crouching people hold on to the hull instead of falling over the edge of a floor, and get on it
+    /// when they walk against it from outside.
+    pub(crate) fn grab_from_floor(
+        &mut self,
+        person: Entity,
+        step: Vec2,
+        to: Place,
+        fall: Fall,
+    ) -> bool {
+        let body = &self.entities.bodies[person];
+        if !body.crouching || !self.in_control(person) || body.climb.is_some() {
+            return false;
+        }
+        let from = self.entities.places[person];
+        let z = self.feet_z(person);
+        match fall {
+            Fall::Out(_) => self.grab(person, to.pos.extend(z)),
+            Fall::None if to.on == from.on && step.length() > 1e-3 => {
+                let ahead = step.normalize();
+                let blocked = (to.pos - from.pos).dot(ahead) < step.length() * 0.3;
+                let against =
+                    self.hull_near(from.on, from.pos.extend(z)).is_some_and(|(ship, at)| {
+                        let entities = &self.entities;
+                        let near = shapes::nearest(
+                            &entities.structures[ship].layout.outline,
+                            at.truncate(),
+                        );
+                        let [ours, theirs] = [from.on, ship].map(|on| entities.frames[on]);
+                        let ahead = theirs.turn_to_local(ours.turn_to_world(ahead));
+                        near.distance > WALL_THICKNESS * 0.5 && ahead.dot(near.normal) < -0.5
+                    });
+                blocked && against && self.grab(person, from.pos.extend(z))
+            }
+            _ => false,
+        }
+    }
+
+    /// Would someone who falls get hold of the hull now?
+    pub fn can_grab(&self, person: Entity) -> bool {
+        let place = self.entities.places[person];
+        self.entities.bodies[person].is_lost()
+            && self.hull_near(place.on, place.pos.extend(self.feet_z(person))).is_some()
+    }
+
+    /// Would someone get out onto the hull if they crouched and went over the edge beside them?
+    pub fn can_climb_out(&self, person: Entity) -> bool {
+        const LOOK: f32 = 0.7;
+        let from = self.entities.places[person];
+        if !self.in_control(person)
+            || self.is_climbing(person)
+            || self.entities.bodies[person].in_air()
+        {
+            return false;
+        }
+        (0..8).any(|i| {
+            let step = Vec2::from_angle(i as f32 * std::f32::consts::FRAC_PI_4) * LOOK;
+            let (to, fall) = self.advance(person, step);
+            matches!(fall, Fall::Out(_))
+                && self.hull_near(from.on, to.pos.extend(self.feet_z(person))).is_some()
+        })
+    }
+
+    /// Lets go of the hull, or is torn from it.
+    pub(crate) fn fall_off(&mut self, person: Entity, push: Vec2, up: f32) {
+        let since = self.tick;
+        let body = &mut self.entities.bodies[person];
+        body.climb = None;
+        let back = push.dot(Vec2::from_angle(body.facing)) < 0.0;
+        body.tumble = Some(Tumble { phase: Phase::Lost, since, back });
+        (body.vel, body.rise) = (push, up);
+        // They have to press it again to get hold of something.
+        body.crouching = true;
+    }
+
+    /// The floor behind a hole in the hull in front of someone who climbs, or behind an open hatch.
+    pub fn way_in(&self, person: Entity) -> Option<Place> {
+        let climb = self.entities.bodies.get(person)?.climb.filter(|climb| climb.into.is_none())?;
+        let place = self.entities.places[person];
+        let structure = &self.entities.structures[place.on];
+        let gates = self.gates(place.on);
+        let mut decks: Vec<usize> = (0..structure.layout.decks.len()).collect();
+        let away = |deck: &usize| (Layout::deck_z(*deck) - climb.z).abs();
+        decks.retain(|deck| away(deck) < SILL);
+        decks.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        let side = climb.out.perp();
+        let beside = [0.0, 0.2, -0.2, 0.4, -0.4, 0.6, -0.6, 0.8, -0.8];
+        let spots = decks.into_iter().flat_map(|deck| beside.map(move |off| (deck, off)));
+        spots.into_iter().find_map(|(deck, off)| {
+            let near = shapes::nearest(&structure.layout.outline, place.pos + side * off);
+            let floor = |depth: f32, gates: Gates| {
+                let at = near.at - near.normal * depth;
+                structure.nav.floor_at(at.extend(Layout::deck_z(deck)), 0.3, gates)
+            };
+            // Walls that are still there have no floor in them.
+            floor(0.05, gates)?;
+            let inside = [0.7, 0.5, 0.3, 0.05].into_iter().find_map(|depth| floor(depth, gates))?;
+            Some(place.at(inside))
+        })
+    }
+
+    /// Goes in through the hole in front of them.
+    pub(crate) fn climb_in(&mut self, person: Entity) -> bool {
+        let into = self.way_in(person);
+        if let Some(climb) = self.entities.bodies[person].climb.as_mut().filter(|_| into.is_some())
+        {
+            climb.into = into;
+        }
+        into.is_some()
+    }
+
+    /// Gets someone over the edge at the top of the wall. TODO: there is no roof to stand on yet. Once there
+    /// is, `Climb::into` can be a place on it, with the height of its floor.
+    fn climb_over(&mut self, _person: Entity) {}
+}
+
+/// One tick of climbing.
+pub(crate) fn step(world: &mut World, person: Entity, input: &PlayerInput) {
+    let Some(climb) = world.entities.bodies[person].climb else { return };
+    let from = world.entities.places[person];
+    let turn = Vec2::from_angle(world.entities.bodies[person].facing).angle_to(-climb.out);
+    let body = &mut world.entities.bodies[person];
+    body.facing += turn.clamp(-TURNING * DT, TURNING * DT);
+    body.hips = body.facing;
+    if let Some(to) = climb.into {
+        return go_in(world, person, climb, to);
+    }
+    body.crouching = input.crouch;
+    if input.jump {
+        world.fall_off(person, climb.out * LETTING_GO, 0.0);
+        return;
+    }
+
+    let speed = world.climbing_speed(person) * DT;
+    let wanted = input.climb.clamp_length_max(1.0) * speed;
+    let structure = &world.entities.structures[from.on];
+    let layout = &structure.layout;
+    let (lowest, highest) = (bottom(layout), top());
+    // Those who got hold of it further up or down pull themselves to where they can hang.
+    let mut z = climb.z + wanted.y;
+    let within = z.clamp(lowest.min(climb.z), highest.max(climb.z));
+    let settled = within.clamp(lowest, highest);
+    z = within + (settled - within).clamp(-PULLING * DT, PULLING * DT);
+
+    let to = from.pos + climb.out.perp() * wanted.x;
+    let mut deck = deck_at(layout, z);
+    let mut hold = hold(structure, deck, to, Some(climb.out));
+    if deck != from.deck && hold.pos.distance(to) > OVERHANG {
+        // Something above or below sticks out.
+        (z, deck) = (climb.z, from.deck);
+        hold = self::hold(structure, deck, to, Some(climb.out));
+    }
+    let pos = to + (hold.pos - to).clamp_length_max(PULLING * DT);
+    let at_top = wanted.y > 0.0 && z >= highest - 1e-3;
+
+    let before = world.entities.bodies[person].height;
+    world.hover(person, Place { deck, pos, ..from }, z);
+    let body = &mut world.entities.bodies[person];
+    body.climb = Some(Climb { z, out: hold.out, into: None });
+    if at_top {
+        world.climb_over(person);
+    }
+    // Onto a floor below, like that of a ramp.
+    if wanted.y < 0.0 {
+        let now = world.entities.bodies[person].height;
+        world.land(person, before.max(now), now - 0.03);
+    }
+}
+
+/// How fast people push themselves away from the hull, in metres per second.
+const LETTING_GO: f32 = 2.2;
+
+/// Pulls someone through a hole.
+fn go_in(world: &mut World, person: Entity, climb: Climb, to: Place) {
+    let from = world.entities.places[person];
+    // It could have closed in the meantime.
+    let structure = &world.entities.structures[to.on];
+    let floor = structure.nav.height(to.point());
+    if structure.nav.floor_at(to.pos.extend(floor), 0.1, world.gates(to.on)).is_none() {
+        world.entities.bodies[person].climb = Some(Climb { into: None, ..climb });
+        return;
+    }
+    let way = to.pos.extend(floor) - from.pos.extend(climb.z);
+    let step = way.clamp_length_max(PULLING * DT);
+    if step == way {
+        move_to(world, person, to);
+        let body = &mut world.entities.bodies[person];
+        (body.climb, body.height, body.rise, body.vel) = (None, 0.0, 0.0, Vec2::ZERO);
+        return;
+    }
+    let z = climb.z + step.z;
+    world.hover(person, Place { pos: from.pos + step.truncate(), ..from }, z);
+    world.entities.bodies[person].climb = Some(Climb { z, ..climb });
+}
+
+/// Those who fall outside can still get hold of the hull, by crouching. The dead can't hold on.
+pub(crate) fn last_chances(world: &mut World, person: Entity, input: &PlayerInput) {
+    let body = &mut world.entities.bodies[person];
+    if !body.is_lost() {
+        return;
+    }
+    if !input.crouch {
+        body.crouching = false;
+    } else if !body.crouching {
+        let at = world.entities.places[person].pos.extend(world.feet_z(person));
+        world.grab(person, at);
+    }
+}
+
+pub(crate) fn dead_let_go(world: &mut World) {
+    let bodies = world.entities.bodies.iter();
+    let holding: Vec<(Entity, Vec2)> =
+        bodies.filter_map(|(person, body)| Some((person, body.climb?.out))).collect();
+    for (person, out) in holding {
+        if !world.alive(person) {
+            world.fall_off(person, out, 0.0);
+        }
+    }
+}

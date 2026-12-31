@@ -147,12 +147,13 @@ fn ceiling_light(p: vec3<f32>, normal: vec3<f32>, gloss: f32) -> CeilingLight {
         let light = globals.ceiling_lights[i];
         let offset = light.pos_range.xyz - p;
         let dist = length(offset);
+        let range = abs(light.pos_range.w);
         // The floors between decks stop light.
-        if dist >= light.pos_range.w || offset.z < -0.1 || offset.z > 2.3 {
+        if dist >= range || (light.pos_range.w > 0.0 && (offset.z < -0.1 || offset.z > 2.3)) {
             continue;
         }
         let dir = offset / dist;
-        let edge = 1.0 - pow(dist / light.pos_range.w, 2.0);
+        let edge = 1.0 - pow(dist / range, 2.0);
         let facing = max(dot(normal, dir) * 0.85 + 0.15, 0.0);
         let strength = edge * edge / (1.0 + dist * dist * 0.12);
         if strength * facing > 0.002 {
@@ -390,7 +391,9 @@ fn hides_player(p: vec3<f32>, pixel: vec2<f32>) -> bool {
     let to_pixel = p - globals.camera.xyz;
     let ahead = normalize(to_player);
     let along = dot(to_pixel, ahead);
-    if along > length(to_player) - 0.5 {
+    // What stands behind them can't cover them, like the wall that they climb on.
+    let level = normalize(to_player.xy + vec2<f32>(1e-5, 0.0));
+    if along > length(to_player) - 0.5 || dot(to_pixel.xy - to_player.xy, level) > -0.2 {
         return false;
     }
     return 1.0 - smoothstep(1.6, 2.6, length(to_pixel - ahead * along)) > dither(pixel);

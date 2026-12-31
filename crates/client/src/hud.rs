@@ -17,6 +17,8 @@ use crate::{
     gpu::UiFrame,
     held::Model,
     look::{Choice, Look, Style},
+    orbit::CLIMB_ANGLE,
+    outside,
     picture::Unseen,
     ship_file::ShipLoader,
     vision::Vision,
@@ -28,6 +30,8 @@ pub struct Settings {
     pub hidden: bool,
     /// Degrees above the horizon: 90 looks straight down.
     pub camera_angle: f32,
+    /// The same while climbing.
+    pub climb_angle: f32,
     /// Percent. Light outside the ship that doesn't come from lamps.
     pub background_light: f32,
     /// Percent of the pixels of the screen, each way. The HUD and screens in the game stay sharp.
@@ -71,6 +75,7 @@ impl Default for Settings {
         Self {
             hidden: false,
             camera_angle: 50.0,
+            climb_angle: CLIMB_ANGLE,
             background_light: 10.0,
             render_scale: 100.0,
             detail: Detail::default(),
@@ -137,6 +142,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                 .show(ui, |ui| ui.label(RichText::new(message).size(20.0).strong()));
         });
     }
+    let outside_help = outside::help();
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
         // Readable in front of both dark and bright places.
         egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
@@ -151,6 +157,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             Some((_, StationKind::Radar)) => {
                 "1: automatic\n2: manual, scans where you look\n3: off"
             }
+            None if world.is_climbing(me) => &outside_help,
             None => {
                 if CTRL_CROUCHES {
                     "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
@@ -168,6 +175,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
 
     let prompt = being_printed(world, me)
         .or_else(|| prompt(world, me, using).map(String::from))
+        .or_else(|| outside::prompt(world, me))
         .or_else(|| repair_prompt(game));
     let prompt = prompt.or_else(|| {
         let pointed = game.pointed().filter(|panel| settings.panel != Some(*panel))?;
@@ -210,10 +218,14 @@ fn settings_window(
     egui::Window::new("Settings").anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0)).resizable(false).show(
         ctx,
         |ui| {
-            ui.label("Camera angle");
-            ui.add(
-                egui::Slider::new(&mut settings.camera_angle, 30.0..=90.0).integer().suffix("°"),
-            );
+            ui.label("Camera angle, and while climbing");
+            ui.horizontal(|ui| {
+                for (angle, lowest) in
+                    [(&mut settings.camera_angle, 30.0), (&mut settings.climb_angle, 10.0)]
+                {
+                    ui.add(egui::Slider::new(angle, lowest..=90.0).integer().suffix("°"));
+                }
+            });
             ui.label("Background light");
             ui.add(
                 egui::Slider::new(&mut settings.background_light, 0.0..=100.0)
@@ -430,6 +442,7 @@ fn prompt(world: &World, me: Entity, using: Option<(Entity, StationKind)>) -> Op
     let stuck = world.alive(me) && world.speed(me) == 0.0;
     match (using, world.in_reach(me)) {
         _ if !world.in_control(me) => None,
+        _ if world.is_climbing(me) && (stuck || world.way_in(me).is_some()) => None,
         (None, _) if carrying => Some(match world.patient(me) {
             Some(patient) if patient == me => "[E] Attach to yourself",
             Some(_) => "[E] Attach to them",

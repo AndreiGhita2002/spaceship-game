@@ -11,7 +11,7 @@ use std::{
 
 use engine::net::{Client, Connection, Listener, Server, Socket, Status, memory_pair};
 use glam::vec2;
-use sim::{Biome, DT, Entity, Event, PlayerInput, World};
+use sim::{Biome, DT, Entity, Event, Place, PlayerInput, World};
 
 /// Starts a server that ends with the test program, and returns its address.
 fn serve() -> String {
@@ -170,6 +170,45 @@ fn prediction_is_exact_when_nobody_interferes() {
         assert!(predicted == *client.now().unwrap(), "mispredicted tick {tick}");
         assert!(predicted == server.state);
     }
+}
+
+#[test]
+fn climbing_is_predicted_too() {
+    let mut world = World::demo(7);
+    let ship = world.entities.ships.entities().next().unwrap();
+    for door in world.entities.doors.values_mut() {
+        (door.opening, door.open) = (true, 1.0);
+    }
+    world.spawn = Place { on: ship, deck: 1, pos: vec2(6.9, 3.6) };
+    let platform = world.surfaces().next().unwrap();
+    world.remove(platform);
+    let mut server = Server::new(world);
+    let (ours, theirs) = memory_pair();
+    server.add_local(theirs);
+    let mut client = Client::<World>::new(ours);
+    server.tick();
+    client.receive();
+    let mut climbed = 0;
+    for tick in 0..600 {
+        let input = match tick {
+            0..18 => PlayerInput { movement: vec2(1.0, 0.0), ..Default::default() },
+            18..100 => {
+                PlayerInput { movement: vec2(0.0, -1.0), crouch: true, ..Default::default() }
+            }
+            100..400 => PlayerInput { climb: vec2(-0.6, 0.8), ..Default::default() },
+            400..410 => PlayerInput { jump: true, ..Default::default() },
+            _ => PlayerInput { crouch: tick > 415, ..Default::default() },
+        };
+        client.send(input);
+        server.tick();
+        let predicted = client.now().unwrap().clone();
+        client.receive();
+        assert!(predicted == *client.now().unwrap(), "mispredicted tick {tick}");
+        assert!(predicted == server.state);
+        let me = predicted.player(client.me().unwrap()).unwrap();
+        climbed += u32::from(predicted.is_climbing(me));
+    }
+    assert!(climbed > 400, "{climbed}");
 }
 
 #[cfg(unix)]

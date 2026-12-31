@@ -13,6 +13,10 @@ const CROUCH: &[KeyCode] = if CTRL_CROUCHES {
 } else {
     &[KeyCode::KeyC]
 };
+/// How they are called in the HUD.
+pub const CROUCH_NAME: &str = "C";
+pub const INTERACT_NAME: &str = "E";
+pub const HANDS_NAME: &str = "1";
 /// Dragging with it turns the camera, and a click without moving turns it back.
 pub const TURN_CAMERA: MouseButton = MouseButton::Middle;
 /// How far the camera turns when dragging across the height of the screen, in radians.

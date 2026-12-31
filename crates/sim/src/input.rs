@@ -12,6 +12,8 @@ use crate::{Biome, Item, Layout, Sight};
 pub struct PlayerInput {
     /// Walking direction, or ship controls while piloting.
     pub movement: Vec2,
+    /// The same while holding on to a hull: to the right for someone who faces the wall, and up.
+    pub climb: Vec2,
     pub aim: f32,
     /// How steeply up that is: metres up for each metre across. Only for shooting without `sight`.
     pub slope: f32,
@@ -50,6 +52,9 @@ impl PlayerInput {
     pub(crate) fn sanitised(mut self) -> Self {
         if !self.movement.is_finite() {
             self.movement = Vec2::ZERO;
+        }
+        if !self.climb.is_finite() {
+            self.climb = Vec2::ZERO;
         }
         if !self.aim.is_finite() {
             self.aim = 0.0;

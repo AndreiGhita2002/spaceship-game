@@ -2,8 +2,7 @@
 
 mod biomes;
 mod body;
-mod burrow;
-mod cells;
+mod climb;
 pub mod creatures;
 mod damage;
 mod debris;
@@ -16,6 +15,7 @@ mod furnish;
 mod geom;
 mod grid;
 mod guns;
+mod hanging;
 mod input;
 mod layout;
 mod limbs;
@@ -42,11 +42,10 @@ pub use biomes::{
     Street, Streets,
 };
 pub use body::{
-    Anatomy, Body, BodyPlan, Bone, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece, Posture,
-    Role, Stance, Tumble,
+    Anatomy, Body, BodyPlan, Bone, Climbing, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece,
+    Posture, Role, Stance, Tumble,
 };
-pub use burrow::{Burrow, Tunnels};
-pub use cells::{CELL, Cell, Cells};
+pub use climb::{Climb, HANGING};
 pub use damage::{Condition, Machine, Target, Toughness, Walls, after_armour};
 pub use debris::{Debris, DebrisPart};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};

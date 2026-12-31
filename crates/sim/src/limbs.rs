@@ -169,7 +169,8 @@ fn step(world: &World, person: Entity) -> (Feet, Option<f32>) {
     let (body, place) = (&entities.bodies[person], entities.places[person]);
     let mut feet = entities.feet[person].clone();
     let stance = plan.stance(parts);
-    let standing = parts.alive(plan) && !body.in_air() && body.tumble.is_none();
+    let standing =
+        parts.alive(plan) && !body.in_air() && body.tumble.is_none() && body.climb.is_none();
     let holding = world.holding_arms(person);
     let walks = |i: usize| {
         standing && parts.has(i) && plan.parts[i].role == stance.limbs && !holding.contains(&i)
@@ -321,7 +322,7 @@ impl World {
         let speed = plan.jump * plan.stance(parts).jump;
         let control = self.in_control(person);
         let body = &mut self.entities.bodies[person];
-        if control && !body.in_air() && speed > 0.0 {
+        if control && !body.in_air() && body.climb.is_none() && speed > 0.0 {
             body.rise = speed;
         }
     }
@@ -363,6 +364,10 @@ impl World {
         }
         for station in self.entities.stations.values_mut() {
             station.user.take_if(|user| *user == person);
+        }
+        if self.entities.bodies[person].is_overboard() {
+            self.fall_off(person, push, up);
+            return;
         }
         let since = self.tick;
         let body = &mut self.entities.bodies[person];
@@ -416,7 +421,7 @@ impl World {
 
     /// Someone falling outside moved between two heights, relative to the floor they left. Is there
     /// another floor between them? Then they land there.
-    fn land(&mut self, person: Entity, before: f32, now: f32) -> bool {
+    pub(crate) fn land(&mut self, person: Entity, before: f32, now: f32) -> bool {
         let from = self.entities.places[person];
         let floor = self.floor_z(from);
         let at = self.entities.frames[from.on].to_world(from.pos.extend(0.0)).truncate();
@@ -436,7 +441,7 @@ impl World {
         systems::move_to(self, person, place);
         let body = &mut self.entities.bodies[person];
         body.vel = vel;
-        (body.height, body.rise) = (0.0, 0.0);
+        (body.height, body.rise, body.climb) = (0.0, 0.0, None);
         body.tumble = body.tumble.map(|tumble| Tumble { phase: Phase::Lying, since, ..tumble });
         true
     }
@@ -489,6 +494,9 @@ impl World {
 
     /// Metres per second.
     pub fn speed(&self, person: Entity) -> f32 {
+        if self.is_climbing(person) {
+            return self.climbing_speed(person);
+        }
         let (plan, parts) = (&self.entities.anatomies[person], &self.entities.parts[person]);
         if plan.stance(parts).limbs == Role::Arm && self.hands_full(person) {
             return 0.0;
@@ -531,7 +539,7 @@ impl World {
         for i in anatomy.branch(part) {
             off.0[i] = parts.0[i].take();
         }
-        if entities.bodies[person].is_lost() {
+        if entities.bodies[person].is_overboard() {
             return None;
         }
         // The same way as it is now, so that it doesn't jump.
@@ -628,7 +636,7 @@ impl World {
     pub fn drop_carried(&mut self, person: Entity) {
         let Some(crew) = self.entities.crews.get_mut(person) else { return };
         let Some(piece) = crew.carrying.take() else { return };
-        if self.entities.bodies[person].is_lost() {
+        if self.entities.bodies[person].is_overboard() {
             self.entities.despawn(piece);
             return;
         }

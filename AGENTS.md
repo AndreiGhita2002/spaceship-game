@@ -182,6 +182,16 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   look like cover, so that nobody gets an advantage by switching them off. Those on damaged walls disappear.
   They have a buffer of their own, which is only sent when something changes, and are not drawn through screens.
 
+### Climbing
+- `Body::climb` (`climb.rs`) is someone who holds on to the hull of what their `Place` is on. `Climb::z` is the height of their feet and the
+  truth, and `Body::height` follows from it, so that whatever adds it to the floor just works. `Body::is_overboard` is for all who
+  are on no floor. `hold` finds where to hang, on `Layout::outline` and on the large machines outside, so any shape works.
+- People get out by crouching while they walk over an edge, and anything they walk against from outside. Falling, a new press on crouch
+  close to the hull does it. Jumping lets go. Limbs only change how fast it goes, and NPCs don't climb.
+- `PlayerInput::climb` is along the wall and up, because the camera turns towards the wall (`Orbit`), down to `CLIMB_ANGLE`.
+- There is no roof to stand on yet: `World::climb_over` is where getting onto it belongs.
+- `hanging.rs` has the pose, from `BodyPlan::climbing`. Climbers have a lamp, as it is dark outside (`LAMP` in `game.rs`).
+
 ### Bodies
 - A `BodyPlan` (`body.rs`) describes a kind of body as data: a tree of parts with joints, bones, health and a
   `Role`, and `Stance`s: how it moves with so many legs left. `creatures.rs` has the plans. A new creature is a new

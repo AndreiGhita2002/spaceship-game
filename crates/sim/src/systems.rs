@@ -7,7 +7,7 @@ use glam::Vec2;
 
 use crate::{
     DT, Debris, FlightMode, INVENTORY_SLOTS, MachineKind, Mood, Place, RadarMode, StationKind,
-    Usable, World, guns,
+    Usable, World, climb, guns,
     input::{Event, PlayerInput},
     limbs, minds,
     ship::Hull,
@@ -31,6 +31,7 @@ type Controls = BTreeMap<Entity, Vec2>;
 pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
     let mut events = Vec::new();
     free_stations(world);
+    climb::dead_let_go(world);
     let mut speeds = BTreeMap::new();
     for (person, body) in world.entities.bodies.iter_mut() {
         if body.tumble.is_none() {
@@ -113,11 +114,17 @@ fn players(
         if let Some(number) = input.blind {
             events.extend(world.blind(person, number));
         }
+        climb::last_chances(world, person, &input);
         if !world.in_control(person) {
             continue;
         }
         if input.interact {
             interact(world, person);
+        }
+        if world.is_climbing(person) {
+            climb::step(world, person, &input);
+            events.extend(handle_items(world, person, &input));
+            continue;
         }
         world.entities.bodies[person].facing = input.aim;
         if let Some((station, kind)) = world.station_used_by(person) {
@@ -151,6 +158,9 @@ fn interact(world: &mut World, person: Entity) {
             Some(patient) => drop(world.attach(piece, patient)),
             None => world.drop_carried(person),
         }
+        return;
+    }
+    if world.climb_in(person) {
         return;
     }
     match world.in_reach(person) {
@@ -284,6 +294,9 @@ pub(crate) fn walk(
 fn go(world: &mut World, person: Entity, step: Vec2) {
     let from = world.entities.places[person];
     let (to, fall) = world.advance(person, step);
+    if world.grab_from_floor(person, step, to, fall) {
+        return;
+    }
     let before = world.floor_z(from);
     move_to(world, person, to);
     world.drop_off(person, fall);

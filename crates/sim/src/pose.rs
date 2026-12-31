@@ -222,6 +222,9 @@ impl World {
 
     /// `now` is how many ticks after the last one, and may be negative.
     pub fn pose(&self, person: Entity, now: f32) -> Pose {
+        if let Some(pose) = self.climbing(person) {
+            return pose;
+        }
         let entities = &self.entities;
         let (plan, parts) = (&entities.anatomies[person], &entities.parts[person]);
         let (body, place) = (&entities.bodies[person], entities.places[person]);

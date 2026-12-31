@@ -439,6 +439,8 @@ impl World {
         stations
             .chain(doors)
             .chain(pieces)
+            // Not through the hull.
+            .filter(|(_, _, usable, _)| *usable == Usable::Hatch || !self.is_climbing(person))
             .filter_map(|(e, place, usable, range)| {
                 let distance = self.distance(here, *place).filter(|d| *d <= range)?;
                 Some((distance, e, usable))

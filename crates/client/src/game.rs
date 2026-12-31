@@ -1,6 +1,10 @@
 //! Plays the game through a server, which may be in this program, and prepares each picture of it.
 
-use std::{collections::BTreeMap, f32::consts::PI, f32::consts::TAU, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    f32::consts::{FRAC_PI_2, PI, TAU},
+    sync::Arc,
+};
 
 use engine::net::{Client, OTHER_VERSION, Server, Status, memory_pair};
 use glam::{Vec2, Vec3, vec2};
@@ -38,13 +42,16 @@ const MAX_CORRECTION: f32 = 3.0;
 const DARK: f32 = 25.0;
 /// Seconds until the picture has changed after going somewhere dangerous, or back.
 const DANGER_TIME: f32 = 1.5;
+/// Where the lamps of climbers are: away from the hull, and above their feet, in metres.
+const LAMP: Vec2 = vec2(0.9, 1.9);
 /// Seconds for the roof of a ship to appear after leaving it, or to disappear.
 const ROOF_TIME: f32 = 0.35;
 
 /// How dangerous it is where someone is, 0 or 1. For now only ships are safe.
 fn danger(world: &World, who: Entity) -> f32 {
     let on = world.entities.places[who].on;
-    if world.entities.ships.has(on) { 0.0 } else { 1.0 }
+    let aboard = world.entities.ships.has(on) && !world.entities.bodies[who].is_overboard();
+    if aboard { 0.0 } else { 1.0 }
 }
 
 /// The circle that shots go to, in pixels on the screen.
@@ -319,7 +326,6 @@ impl Game {
             settings.show_senses = false;
             settings.biome = self.world().biome;
         }
-        self.elevation = settings.camera_angle.to_radians();
         let dt = dt.min(MAX_CATCH_UP);
         self.effects.update(dt);
         self.heard.update(dt);
@@ -330,7 +336,11 @@ impl Game {
             *time_left > 0.0
         });
         self.shake *= (-dt * 6.0).exp();
-        self.orbit.update(input.take_turning(screen.y), dt);
+        self.orbit.update(input.take_turning(screen.y), self.wall_ahead(), dt);
+        self.elevation = {
+            let [usual, low] = [settings.camera_angle, settings.climb_angle].map(f32::to_radians);
+            self.orbit.elevation(usual, low)
+        };
         self.corrections.fade(dt);
         self.zoom.update(input.take_scroll(), if settings.debug { 120.0 } else { 19.0 }, dt);
 
@@ -359,7 +369,7 @@ impl Game {
         self.danger += change.clamp(-dt / DANGER_TIME, dt / DANGER_TIME);
         let mut view = self.interpolated();
         let me = self.me();
-        if view.in_control(me) {
+        if view.in_control(me) && !view.is_climbing(me) {
             view.entities.bodies[me].facing = aiming.facing; // don't make the mouse wait for a tick
         }
         self.panels = self.panels_in_sight(&view, screen);
@@ -377,6 +387,7 @@ impl Game {
         let biome = self.world().biome;
         let events = self.client.send(PlayerInput {
             movement,
+            climb: self.along_wall(input.movement()),
             aim: aiming.facing,
             slope: aiming.slope,
             sight: aiming.sight,
@@ -560,6 +571,20 @@ impl Game {
         self.world().entities.places[self.me()]
     }
 
+    /// The way to the hull that the player holds on to, as an angle.
+    fn wall_ahead(&self) -> Option<f32> {
+        let climb = self.world().entities.bodies[self.me()].climb?;
+        Some((-climb.out).to_angle())
+    }
+
+    /// Climbing for what the player presses. As the screen shows it, also when they look at the wall from behind.
+    fn along_wall(&self, keys: Vec2) -> Vec2 {
+        let behind = self.wall_ahead().is_some_and(|wall| {
+            Vec2::from_angle(self.orbit.yaw() + FRAC_PI_2).dot(Vec2::from_angle(wall)) < -0.1
+        });
+        if behind { keys * vec2(-1.0, 1.0) } else { keys }
+    }
+
     /// Keeps the view steady when stepping onto something that faces another way, and then turns
     /// it slowly.
     fn follow_turn(&mut self) {
@@ -589,13 +614,20 @@ impl Game {
         if !in_air(self.world()) && !self.client.before().is_some_and(in_air) {
             above = 0.0;
         }
+        // Those who let go of a wall fall from where they were.
+        let body = &self.world().entities.bodies[me];
+        if body.climb.is_some() {
+            above = body.height.max(0.0);
+        }
         self.fallen = (above, Some((me, floor)));
     }
 
     /// How far the camera is above the floor that the player belongs to, or below it, if they fell off.
     fn lift(&self, view: &World) -> f32 {
         // Jumping doesn't move it. And at some point there is nothing more to see.
-        view.entities.bodies[self.me()].height.min(self.fallen.0).max(-DARK * 1.2)
+        let body = &view.entities.bodies[self.me()];
+        let highest = if body.climb.is_some() { f32::MAX } else { self.fallen.0 };
+        body.height.min(highest).max(-DARK * 1.2)
     }
 
     fn picture(
@@ -637,8 +669,8 @@ impl Game {
         let mut shown = Vec::new();
         for (i, (on, frame)) in structures.iter().enumerate() {
             let layout = &entities.structures[*on].layout;
-            // Those who fell off aren't really on a deck.
-            let on_deck = *on == place.on && !entities.bodies[me].is_lost();
+            // Those who climb outside or fell off aren't really on a deck.
+            let on_deck = *on == place.on && !entities.bodies[me].is_overboard();
             let looks = [eye, self.camera(eye, screen).eye];
             let viewer = viewer(
                 layout,
@@ -656,7 +688,8 @@ impl Game {
             let roof = self.roofs.entry(*on).or_insert(goal);
             *roof += (goal - *roof).clamp(-dt / ROOF_TIME, dt / ROOF_TIME);
             let roof = *roof;
-            let hull = if entities.ships.has(place.on) { Layer::Outside } else { Layer::Hull };
+            let aboard = entities.ships.has(place.on) && !entities.bodies[me].is_overboard();
+            let hull = if aboard { Layer::Outside } else { Layer::Hull };
             shown.push(Shown {
                 on: *on,
                 frame: i + 1,
@@ -743,7 +776,8 @@ impl Game {
             see_all: settings.debug,
             biome: view.biome,
             unseen: settings.unseen,
-            cos_half_view: settings.vision.cos_half(danger),
+            // Climbers look at the wall, and still notice what is around them.
+            cos_half_view: settings.vision.cos_half(danger * (1.0 - self.orbit.climbing())),
             look: settings.look.shown(),
             danger,
             render_scale: settings.render_scale / 100.0,
@@ -842,24 +876,39 @@ impl Game {
     fn room_lights(&mut self, stage: &Stage) -> (Vec<Light>, Arc<[f32]>) {
         let Stage { view, place, eye, structures, .. } = *stage;
         let entities = &view.entities;
-        let (mut lights, mut light_maps) = room_lights(view, structures, eye, &mut self.light_maps);
+        let (mut lights, light_maps) = room_lights(view, structures, eye, &mut self.light_maps);
+        let mut maps = light_maps[..lights.len() * vision::RAYS].to_vec();
+        let mut extra = 0;
         // Shots light up the room, and throw shadows.
-        let mut flashes = self.effects.flashes().filter_map(|(on, deck, at, strength)| {
+        let flashes = self.effects.flashes().filter_map(|(on, deck, at, strength)| {
             let there = Place { on, deck, pos: at.truncate() };
-            let frame = structures.iter().find(|(other, _)| *other == on)?.1;
-            shows(view, place, there, at).then_some((there, frame, at, strength))
+            let color = Vec3::new(2.6, 1.7, 0.85) * strength.min(1.0);
+            shows(view, place, there, at).then_some((there, at + Vec3::Z * 0.7, 11.0, color))
         });
-        if let Some((there, frame, at, strength)) = flashes.next() {
+        // It is dark outside, so climbers have lamps.
+        let climbers = (&entities.bodies, &entities.places).join();
+        let lamps = climbers.filter_map(|(who, (body, there))| {
+            let out = body.climb?.out;
+            let there = Place { pos: there.pos + out * LAMP.x, ..*there };
+            let at = there.pos.extend(view.feet_z(who) + LAMP.y);
+            shows(view, place, there, at).then_some((there, at, -8.0, Vec3::new(0.8, 0.7, 0.52)))
+        });
+        for (there, at, range, color) in flashes.take(1).chain(lamps.take(2)) {
+            let Some((_, frame)) = structures.iter().find(|(other, _)| *other == there.on) else {
+                continue;
+            };
             // The furthest one has to make space.
-            lights.truncate(MAX_LIGHTS - 1);
-            let mut maps = light_maps[..lights.len() * vision::RAYS].to_vec();
+            if lights.len() >= MAX_LIGHTS {
+                lights.remove(MAX_LIGHTS - 1 - extra);
+                let gone = (MAX_LIGHTS - 1 - extra) * vision::RAYS;
+                maps.drain(gone..gone + vision::RAYS);
+            }
             let around = view.level(there, &entities.frames[there.on]);
             maps.extend(vision::visibility_map(&around, there.pos));
-            light_maps = maps.into();
-            let color = Vec3::new(2.6, 1.7, 0.85) * strength.min(1.0);
-            let pos = frame.to_world(at + Vec3::Z * 0.7);
-            lights.push(Light { pos, range: 11.0, color, turn: frame.heading });
+            lights.push(Light { pos: frame.to_world(at), range, color, turn: frame.heading });
+            extra += 1;
         }
+        let light_maps = if extra > 0 { maps.into() } else { light_maps };
         (lights, light_maps)
     }
 
@@ -885,7 +934,10 @@ impl Game {
             let place = world.entities.places.get(id)?;
             Some(world.floor_z(*place) + world.entities.bodies.get(id)?.height)
         };
-        let falling = |world: &World, id| world.entities.bodies.get(id).is_some_and(|b| b.in_air());
+        let falling = |world: &World, id| {
+            let body = world.entities.bodies.get(id);
+            body.is_some_and(|body| body.in_air() || body.climb.is_some())
+        };
         let heights: Vec<(Entity, f32)> = (self.world().entities.bodies.entities())
             .filter(|id| falling(self.world(), *id) || falling(previous, *id))
             .filter_map(|id| {
@@ -1229,7 +1281,7 @@ mod tests {
             let platform = world.surfaces().next().unwrap();
             world.spawn = Place { on: platform, deck: 0, pos: vec2(-2.0, 0.0) };
             let mut game = Game::alone(world);
-            game.orbit.update(Turning { by: turn, back: false }, 0.0);
+            game.orbit.update(Turning { by: turn, back: false }, None, 0.0);
             let (mut input, mut settings) = (Input::default(), Settings::default());
             input.cursor = screen * vec2(0.5, 0.2);
             input.key(KeyCode::KeyW, true);
@@ -1247,6 +1299,52 @@ mod tests {
             let facing = Vec2::from_angle(game.world().entities.bodies[game.me()].facing);
             assert!(facing.dot(walked.normalize()) > 0.99, "turned {turn}: {facing}, {walked}");
         }
+    }
+
+    #[test]
+    fn climbing_follows_the_screen_and_the_camera_without_jumps() {
+        let mut world = World::demo(SEED);
+        world.spawn = Place { pos: vec2(5.4, -5.1), ..world.spawn };
+        world.entities.debris = Default::default();
+        let mut game = Game::alone(world);
+        let mut settings = Settings { wreck: Some(1000.0), ..Default::default() };
+        let mut input = Input::scripted(0.0);
+        let mut last = None;
+        let mut run = |game: &mut Game, input: &mut Input, seconds: f32| {
+            for _ in 0..(seconds * 100.0) as u32 {
+                let picture = game.frame(input, vec2(1280.0, 800.0), &mut settings, 0.01);
+                let now = picture.base.to_world(picture.eye);
+                let step = now - last.replace(now).unwrap_or(now);
+                assert!(step.length() < 0.12, "{step}");
+            }
+        };
+        for (keys, seconds) in
+            [(vec![KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyC], 1.5), (vec![], 2.0)]
+        {
+            keys.iter().for_each(|key| input.key(*key, true));
+            run(&mut game, &mut input, seconds);
+            keys.iter().for_each(|key| input.key(*key, false));
+        }
+        assert!(game.world().is_climbing(game.me()));
+        for behind in [false, true] {
+            if behind {
+                game.orbit.update(Turning { by: PI, back: false }, game.wall_ahead(), 0.0);
+            }
+            let screen = Vec2::from_angle(game.orbit.yaw());
+            let before = game.my_place().pos;
+            input.key(KeyCode::KeyD, true);
+            run(&mut game, &mut input, 0.7);
+            input.key(KeyCode::KeyD, false);
+            let moved = game.my_place().pos - before;
+            assert!(moved.dot(screen) > 0.3, "to the right on the screen: {moved}");
+        }
+        // Down past the edge of a deck, and letting go.
+        for (key, seconds) in [(KeyCode::KeyS, 2.5), (KeyCode::Space, 1.0)] {
+            input.key(key, true);
+            run(&mut game, &mut input, seconds);
+            input.key(key, false);
+        }
+        assert!(!game.world().is_climbing(game.me()));
     }
 
     #[test]

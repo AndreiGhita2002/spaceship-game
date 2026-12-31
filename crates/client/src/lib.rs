@@ -12,6 +12,7 @@ mod held;
 mod hud;
 mod input;
 mod orbit;
+mod outside;
 mod ship_file;
 mod sounds;
 

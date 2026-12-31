@@ -93,7 +93,7 @@ const SAMPLES: [(Material, &str); 27] = [
 #[derive(Clone, Copy)]
 pub struct Light {
     pub pos: Vec3,
-    /// Nothing further away than this is lit.
+    /// Nothing further away than this is lit. Negative for those outside, which no floors are in the way of.
     pub range: f32,
     pub color: Vec3,
     /// How much the frame that it belongs to is turned. Only matters if it has a light map.

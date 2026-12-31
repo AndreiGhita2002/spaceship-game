@@ -7,7 +7,7 @@ use engine::PlayerId;
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::Senses;
+use crate::{Climb, Senses};
 
 /// Describes a kind of body. Positions are of the body at rest: x is forward, y is to its left, and
 /// z is up from the floor.
@@ -35,6 +35,7 @@ pub struct BodyPlan {
     pub lunge: f32,
     /// How fast it leaves the floor when it jumps.
     pub jump: f32,
+    pub climbing: Climbing,
     pub senses: Senses,
 }
 
@@ -124,6 +125,15 @@ pub struct Stance {
     pub push: f32,
     /// How far limbs may be from where they belong when standing still.
     pub slack: f32,
+}
+
+/// How a body holds on to walls.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Climbing {
+    /// With all limbs, in metres per second.
+    pub speed: f32,
+    /// Facing the wall. The height is above where the lowest limbs hold on.
+    pub posture: Posture,
 }
 
 /// Changes to any stance.
@@ -270,6 +280,8 @@ pub struct Body {
     pub crouching: bool,
     /// While this lasts, they have no control.
     pub tumble: Option<Tumble>,
+    /// Holding on to a hull, outside.
+    pub climb: Option<Climb>,
 }
 
 /// Being knocked down, from flying through the air until standing again.
@@ -299,7 +311,12 @@ impl Body {
     }
 
     pub fn in_air(&self) -> bool {
-        self.height > 0.0 || self.rise > 0.0 || self.is_lost()
+        self.climb.is_none() && (self.height > 0.0 || self.rise > 0.0 || self.is_lost())
+    }
+
+    /// Not on any floor, and nothing that is let go here stays.
+    pub fn is_overboard(&self) -> bool {
+        self.climb.is_some() || self.is_lost()
     }
 
     /// Falling where there is no floor. The height then goes below 0.
