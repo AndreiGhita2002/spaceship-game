@@ -7,9 +7,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-sim = { path = "../sim" }
+sim = { path = "../sim", features = ["files"] }
 glam.workspace = true
-serde_json.workspace = true
 # The same version as egui in the client, so that both share everything they depend on.
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wayland", "wgpu", "x11"] }
 winit = "0.30"

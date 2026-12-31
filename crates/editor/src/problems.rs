@@ -1,10 +1,11 @@
-//! Finds mistakes in floorplans. They can still be saved.
+//! Finds mistakes in floorplans. They can still be saved. The game has its own check, which only finds
+//! the first one: this finds all of them, and where they are.
 
 use glam::Vec2;
-use sim::{Floorplan, MachineKind, OpeningKind, RoomKind, WALL_THICKNESS};
+use sim::{Choice, Floorplan, MachineKind, Opening, OpeningKind, RoomKind, WALL_THICKNESS};
 
 use crate::{
-    document::{ObjectId, OutlineId, Selection, edges},
+    document::{ObjectId, OutlineId, Selection, edges, span_at},
     geometry::{self, SAME},
 };
 
@@ -68,24 +69,35 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
             let at = Some(Selection::Object(ObjectId::Opening { deck, index }));
             let name = format!("{:?} {index} on deck {deck}", opening.kind);
             let hatch = opening.kind == OpeningKind::Hatch;
-            let spots = edges(plan, deck).map(|(id, edge)| (id, edge, edge.closest(opening.at)));
-            let on: Vec<_> = spots.filter(|(.., s)| s.distance < WALL_THICKNESS * 0.5).collect();
+            // Where rooms meet, their edges lie on each other.
+            let on: Vec<_> = edges(plan, deck)
+                .filter(|(_, edge)| edge.closest(opening.at).distance < WALL_THICKNESS * 0.5)
+                .collect();
             let on_hull = on.iter().any(|(id, ..)| id.outline == OutlineId::Hull);
-            if on.is_empty() {
+            let Some(span) = span_at(plan, deck, opening.at).filter(|_| !on.is_empty()) else {
                 add(format!("{name} is not in a wall"), at);
-            } else if hatch && !on_hull {
+                continue;
+            };
+            let straight = |edge: &geometry::Edge| {
+                edge.is_straight() && edge.direction(0.0).abs().min_element() < 1e-3
+            };
+            if hatch && !on_hull {
                 add(format!("{name} is not in the hull"), at);
-            } else if on.iter().all(|(_, edge, spot)| {
-                let left = spot.along.min(1.0 - spot.along) * edge.length();
-                left + 0.01 < opening.width * 0.5
-            }) {
-                add(format!("{name} is too wide for its place in the wall"), at);
-            } else if hatch
-                && !on.iter().any(|(_, edge, _)| {
-                    edge.is_straight() && edge.direction(0.0).abs().min_element() < 1e-3
-                })
-            {
+            } else if hatch && !on.iter().any(|(_, edge)| straight(edge)) {
                 add(format!("{name} is not in a straight wall along X or Y"), at);
+            } else if span.edge.is_straight() && opening.width > span.length() + SAME {
+                add(format!("{name} is wider than its wall"), at);
+            }
+            // The game would move them apart from corners, but not from each other.
+            let crowded = |other: &Opening| {
+                let near = |at| span.edge.closest(at).distance < SAME;
+                let apart = other.at.distance(opening.at);
+                near(other.at)
+                    && near(opening.at)
+                    && apart < (other.width + opening.width) * 0.5 - SAME
+            };
+            if floor.openings[..index].iter().any(crowded) {
+                add(format!("{name} overlaps with another one"), at);
             }
         }
 
@@ -126,8 +138,25 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
         }
     }
 
+    for deck in 0..plan.decks.len() {
+        for (index, wall) in plan.decks[deck].walls.iter().enumerate() {
+            let away = span_at(plan, deck, wall.at).map_or(f32::INFINITY, |s| s.spot.distance);
+            if away > WALL_THICKNESS * 0.5 {
+                let at = Some(Selection::Object(ObjectId::Wall { deck, index }));
+                add(format!("Wall choice {index} on deck {deck} is not at a wall"), at);
+            }
+        }
+    }
+
     for kind in unmet_needs(plan) {
-        add(format!("There are not enough rooms for everything needed: {kind:?} is left over"), None);
+        add(
+            format!("There are not enough rooms for everything needed: {kind:?} is left over"),
+            None,
+        );
+    }
+    // The room that it means is probably in the list already, but this is what the game goes by.
+    if let Some(text) = plan.problem() {
+        found.push(Problem { text: format!("The game can't build it: {text}"), at: None });
     }
     found
 }
@@ -147,7 +176,7 @@ fn mistake(outline: &[sim::Corner], polygon: &[Vec2]) -> Option<&'static str> {
 
 /// What is left after giving a room to as many needs as possible.
 fn unmet_needs(plan: &Floorplan) -> Vec<RoomKind> {
-    let rooms: Vec<&[RoomKind]> =
+    let rooms: Vec<&[Choice]> =
         plan.decks.iter().flat_map(|d| &d.rooms).map(|r| &r.can_be[..]).collect();
     // Which need each room is for.
     let mut taken = vec![None; rooms.len()];
@@ -160,13 +189,13 @@ fn unmet_needs(plan: &Floorplan) -> Vec<RoomKind> {
 /// Gives a need a room, if necessary by moving others.
 fn find_room(
     needs: &[RoomKind],
-    rooms: &[&[RoomKind]],
+    rooms: &[&[Choice]],
     need: usize,
     taken: &mut Vec<Option<usize>>,
     tried: &mut Vec<bool>,
 ) -> bool {
     for room in 0..rooms.len() {
-        if tried[room] || !rooms[room].contains(&needs[need]) {
+        if tried[room] || !rooms[room].iter().any(|c| c.kind == needs[need]) {
             continue;
         }
         tried[room] = true;
@@ -212,18 +241,24 @@ mod tests {
         let push = |p: &mut Floorplan, by| {
             p.decks[0].rooms[2].outline.iter_mut().for_each(|c| c.at.x += by);
         };
-        assert_eq!(after(|p| push(p, -0.5)).lines().next(), Some("Room 1 on deck 0 overlaps with room 2"));
+        assert_eq!(
+            after(|p| push(p, -0.5)).lines().next(),
+            Some("Room 1 on deck 0 overlaps with room 2")
+        );
         assert!(after(|p| push(p, 0.5)).contains("Room 2 on deck 0 sticks out of the hull"));
     }
 
     #[test]
     fn mistakes_with_objects_are_found() {
-        let open = |i: usize, x, y| {
-            after(move |p| p.decks[0].openings[i].at = vec2(x, y))
-        };
+        let open = |i: usize, x, y| after(move |p| p.decks[0].openings[i].at = vec2(x, y));
         assert!(open(0, 4.0, 0.0).contains("Door 0 on deck 0 is not in a wall"));
         assert!(open(3, 1.0, 0.0).contains("not in the hull"));
-        assert!(open(3, 7.0, 5.5).contains("too wide"));
+        assert!(after(|p| p.decks[0].openings[1].width = 19.0).contains("wider than its wall"));
+        let twice = |p: &mut Floorplan| {
+            let door = p.decks[0].openings[1];
+            p.decks[0].openings.push(door);
+        };
+        assert!(after(twice).contains("Door 4 on deck 0 overlaps"));
         assert!(after(|p| p.stairs[0].upper_deck = 1).contains("no deck below"));
         assert!(after(|p| p.decks[0].props[0].shape.middle.x = 7.0).contains("sticks out"));
         assert!(after(|p| p.decks[0].mounts[0].kind = MachineKind::Battery).contains("outside"));
@@ -239,7 +274,7 @@ mod tests {
         assert!(after(|p| p.needs = vec![Gunnery]).contains("Gunnery is left over"));
         let more = |p: &mut Floorplan| {
             p.needs = vec![Cargo, Medbay];
-            p.decks[0].rooms[1].can_be = vec![Cargo];
+            p.decks[0].rooms[1].can_be = vec![Choice { kind: Cargo, weight: 1.0 }];
         };
         assert_eq!(after(more), "");
         assert!(after(|p| p.decks[0].rooms[1].can_be.clear()).contains("can't be anything"));

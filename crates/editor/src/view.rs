@@ -4,10 +4,13 @@ use eframe::egui::{
     Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2,
 };
 use glam::Vec2;
-use sim::{Floorplan, MachineKind, OpeningKind, PropKind, RoomKind, Stairs, WALL_THICKNESS};
+use sim::{
+    Choice, Floorplan, MachineKind, OpeningKind, PropKind, RoomKind, Stairs, WALL_THICKNESS,
+    WallKind,
+};
 
 use crate::{
-    document::{CornerId, ObjectId, OutlineId, Selection, edge, edges, outline, outlines},
+    document::{CornerId, ObjectId, OutlineId, Selection, edge, edges, outline, outlines, span_at},
     geometry::{self, Edge},
 };
 
@@ -35,14 +38,20 @@ impl Default for View {
 }
 
 impl View {
-    pub fn to_screen(&self, p: Vec2) -> Pos2 {
+    pub fn to_screen(self, p: Vec2) -> Pos2 {
         let from = (p - self.center) * self.scale;
         self.rect.center() + vec2(from.x, -from.y)
     }
 
-    pub fn to_plan(&self, p: Pos2) -> Vec2 {
+    pub fn to_plan(self, p: Pos2) -> Vec2 {
         let from = p - self.rect.center();
         self.center + Vec2::new(from.x, -from.y) / self.scale
+    }
+
+    /// Everything stays where it is on the screen.
+    pub fn resize(&mut self, rect: Rect) {
+        self.center = self.to_plan(rect.center());
+        self.rect = rect;
     }
 
     pub fn pan(&mut self, by: eframe::egui::Vec2) {
@@ -89,6 +98,14 @@ fn opening_color(kind: OpeningKind) -> Color32 {
     }
 }
 
+pub fn wall_color(kind: WallKind) -> Color32 {
+    match kind {
+        WallKind::Partition => Color32::from_rgb(190, 170, 130),
+        WallKind::Standard => WALL,
+        WallKind::Reinforced => Color32::from_rgb(120, 140, 200),
+    }
+}
+
 /// Draws on the canvas in metres.
 pub struct Brush<'a> {
     pub painter: &'a Painter,
@@ -97,8 +114,10 @@ pub struct Brush<'a> {
 
 impl Brush<'_> {
     pub fn grid(&self, step: f32) {
-        let (low, high) =
-            (self.view.to_plan(self.view.rect.left_bottom()), self.view.to_plan(self.view.rect.right_top()));
+        let (low, high) = (
+            self.view.to_plan(self.view.rect.left_bottom()),
+            self.view.to_plan(self.view.rect.right_top()),
+        );
         let step = [step, 1.0, 5.0].into_iter().find(|s| s * self.view.scale > 7.0).unwrap_or(10.0);
         let color = |at: f32| match at {
             _ if at.abs() < 1e-3 => Color32::from_gray(75),
@@ -106,13 +125,22 @@ impl Brush<'_> {
             _ => Color32::from_gray(38),
         };
         let lines = |low: f32, high: f32| {
-            ((low / step).ceil() as i32..=(high / step).floor() as i32).map(move |i| i as f32 * step)
+            ((low / step).ceil() as i32..=(high / step).floor() as i32)
+                .map(move |i| i as f32 * step)
         };
         for x in lines(low.x, high.x) {
-            self.painter.vline(self.view.to_screen(Vec2::new(x, 0.0)).x, self.view.rect.y_range(), (1.0, color(x)));
+            self.painter.vline(
+                self.view.to_screen(Vec2::new(x, 0.0)).x,
+                self.view.rect.y_range(),
+                (1.0, color(x)),
+            );
         }
         for y in lines(low.y, high.y) {
-            self.painter.hline(self.view.rect.x_range(), self.view.to_screen(Vec2::new(0.0, y)).y, (1.0, color(y)));
+            self.painter.hline(
+                self.view.rect.x_range(),
+                self.view.to_screen(Vec2::new(0.0, y)).y,
+                (1.0, color(y)),
+            );
         }
     }
 
@@ -131,7 +159,7 @@ impl Brush<'_> {
         self.line((0..=count).map(|i| edge.point(along(i))), stroke);
     }
 
-    fn fill(&self, polygon: &[Vec2], color: Color32) {
+    pub fn fill(&self, polygon: &[Vec2], color: Color32) {
         let mut mesh = Mesh::default();
         for triangle in geometry::triangles(polygon) {
             let first = mesh.vertices.len() as u32;
@@ -161,7 +189,13 @@ impl Brush<'_> {
             let stroke = (1.5, color(Selection::Edge(id)));
             self.painter.circle(middle, 4.0, Color32::from_gray(30), stroke);
             let square = Rect::from_center_size(self.view.to_screen(corner.at), vec2(9.0, 9.0));
-            self.painter.rect(square, 0.0, color(Selection::Corner(id)), (1.0, Color32::BLACK), StrokeKind::Outside);
+            self.painter.rect(
+                square,
+                0.0,
+                color(Selection::Corner(id)),
+                (1.0, Color32::BLACK),
+                StrokeKind::Outside,
+            );
         }
     }
 
@@ -179,7 +213,8 @@ impl Brush<'_> {
         for (room, r) in floor.rooms.iter().enumerate() {
             let polygon = geometry::polygon(&r.outline, STEP);
             let on = selection.and_then(Selection::outline) == Some(OutlineId::Room { deck, room });
-            let color = room_color(r.can_be.first().copied());
+            let likely = r.can_be.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
+            let color = room_color(likely.map(|c| c.kind));
             self.fill(&polygon, color.gamma_multiply(if on { 0.75 } else { 0.45 }));
         }
         for s in plan.stairs.iter().filter(|s| s.upper_deck == deck || s.upper_deck + 1 == deck) {
@@ -190,6 +225,16 @@ impl Brush<'_> {
         for (id, edge) in edges(plan, deck).collect::<Vec<_>>().into_iter().rev() {
             let hull = id.outline == OutlineId::Hull;
             self.edge(&edge, (thick(2.0), if hull { HULL } else { WALL }));
+        }
+        for (index, wall) in floor.walls.iter().enumerate() {
+            let color = wall_color(wall.kind);
+            let on = is(Selection::Object(ObjectId::Wall { deck, index }));
+            let span = span_at(plan, deck, wall.at);
+            if let Some(span) = span.filter(|s| s.spot.distance < WALL_THICKNESS) {
+                self.part(&span.edge, span.ends, (thick(3.0), color));
+            }
+            let at = self.view.to_screen(wall.at);
+            self.painter.circle(at, 5.0, color, (2.0, if on { SELECTED } else { Color32::BLACK }));
         }
         for (index, opening) in floor.openings.iter().enumerate() {
             let on = edges(plan, deck).map(|(_, edge)| (edge, edge.closest(opening.at)));
@@ -207,7 +252,8 @@ impl Brush<'_> {
             self.part(&edge, part, (thick(3.0), opening_color(opening.kind)));
         }
         for (index, prop) in floor.props.iter().enumerate() {
-            let color = chosen(Selection::Object(ObjectId::Prop { deck, index }), Color32::from_gray(210));
+            let color =
+                chosen(Selection::Object(ObjectId::Prop { deck, index }), Color32::from_gray(210));
             let letter = match prop.kind {
                 PropKind::Crate => "C",
                 PropKind::Bunk => "B",
@@ -217,13 +263,21 @@ impl Brush<'_> {
             self.text(prop.shape.middle, letter, 12.0, color);
         }
         for (index, mount) in floor.mounts.iter().enumerate() {
-            let color = chosen(Selection::Object(ObjectId::Mount { deck, index }), Color32::from_rgb(230, 120, 200));
+            let color = chosen(
+                Selection::Object(ObjectId::Mount { deck, index }),
+                Color32::from_rgb(230, 120, 200),
+            );
             self.mount(plan, mount.kind, mount.at, color);
         }
         for room in &floor.rooms {
             let at = geometry::label_spot(&geometry::polygon(&room.outline, STEP));
-            let kinds: Vec<String> = room.can_be.iter().map(|k| format!("{k:?}")).collect();
-            let text = if kinds.is_empty() { "nothing yet".into() } else { kinds.join("\nor ") };
+            let sum: f32 = room.can_be.iter().map(|c| c.weight).sum();
+            let name = |c: &Choice| format!("{:?} {:.0}%", c.kind, c.weight / sum * 100.0);
+            let text = match &room.can_be[..] {
+                [] => "nothing yet".into(),
+                [only] => format!("{:?}", only.kind),
+                several => several.iter().map(name).collect::<Vec<_>>().join("\n"),
+            };
             self.text(at, text, 12.0, Color32::from_gray(230));
         }
         match selection {
@@ -260,7 +314,11 @@ impl Brush<'_> {
         let label = match kind {
             MachineKind::Engine => {
                 // Wider at the end, like a nozzle.
-                self.shape(&[at - side, tip - side * 1.6, tip + side * 1.6, at + side], fill, (1.5, color));
+                self.shape(
+                    &[at - side, tip - side * 1.6, tip + side * 1.6, at + side],
+                    fill,
+                    (1.5, color),
+                );
                 "E".into()
             }
             MachineKind::Camera(number) => {
@@ -302,7 +360,13 @@ impl Brush<'_> {
         let end = pos2(start.x + metres * self.view.scale, start.y);
         self.painter.line_segment([start, end], (2.0, Color32::WHITE));
         let font = FontId::proportional(12.0);
-        self.painter.text(start - vec2(0.0, 4.0), Align2::LEFT_BOTTOM, format!("{metres} m"), font, Color32::WHITE);
+        self.painter.text(
+            start - vec2(0.0, 4.0),
+            Align2::LEFT_BOTTOM,
+            format!("{metres} m"),
+            font,
+            Color32::WHITE,
+        );
     }
 }
 

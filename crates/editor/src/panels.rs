@@ -1,0 +1,401 @@
+//! What is around the canvas: tools, properties and problems.
+
+use eframe::egui::{Color32, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
+use glam::Vec2;
+use sim::{
+    Choice, Finish, FloorKind, LightKind, MachineKind, OpeningKind, PropKind, RoomKind, WallKind,
+};
+
+use crate::{
+    app::Editor,
+    canvas::{Tool, shared_corners, with_free_number},
+    document::{self, CornerId, ObjectId, OutlineId, Selection},
+    geometry,
+};
+
+const MOUNTS: [MachineKind; 3] =
+    [MachineKind::Engine, MachineKind::Camera(0), MachineKind::Turret(0)];
+
+fn mount_name(kind: MachineKind) -> &'static str {
+    match kind {
+        MachineKind::Engine => "Engine",
+        MachineKind::Camera(_) => "Camera",
+        MachineKind::Turret(_) => "Turret",
+        _ => "Not for the hull",
+    }
+}
+
+impl Editor {
+    pub fn tools(&mut self, ui: &mut Ui) {
+        ui.heading("Tools");
+        let mut tool = |ui: &mut Ui, tool: Tool, name: &str, hint: &str| {
+            if ui.selectable_label(self.tool == tool, name).on_hover_text(hint).clicked() {
+                self.tool = tool;
+                self.drawing.clear();
+            }
+        };
+        let select = "Drag corners, the circles on edges to bend them, edges, and objects. Double-click an edge to add a corner. Delete removes, R turns, and the command key ignores the grid.";
+        tool(ui, Tool::Select, "Select", select);
+        let room = "Click its corners, then the first one again or Enter. Backspace takes the last one back.";
+        tool(ui, Tool::Room, "New room", room);
+        ui.horizontal_wrapped(|ui| {
+            for kind in OpeningKind::ALL {
+                tool(ui, Tool::Opening(kind), &format!("{kind:?}"), "Goes into the closest wall");
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Wall:");
+            for kind in WallKind::ALL {
+                let hint = "Makes one wall something else than the rooms next to it say";
+                tool(ui, Tool::Wall(kind), &format!("{kind:?}"), hint);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for kind in MOUNTS {
+                tool(ui, Tool::Mount(kind), mount_name(kind), "Goes onto the hull");
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for kind in PropKind::ALL {
+                tool(ui, Tool::Prop(kind), &format!("{kind:?}"), "Stands on the floor");
+            }
+            tool(ui, Tool::Stairs, "Stairs", "To the deck below");
+        });
+
+        ui.separator();
+        ui.heading("Decks");
+        for deck in 0..self.document.plan.decks.len() {
+            let name = match deck {
+                0 => "Deck 0 (top)".into(),
+                _ => format!("Deck {deck}"),
+            };
+            if ui.selectable_label(self.deck == deck, name).clicked() {
+                self.show_deck(deck);
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add below").clicked() {
+                document::add_deck(&mut self.document.plan, self.deck);
+                self.show_deck((self.deck + 1).min(self.document.plan.decks.len() - 1));
+            }
+            let several = self.document.plan.decks.len() > 1;
+            let remove = ui.add_enabled(several, eframe::egui::Button::new("Remove"));
+            if remove.on_hover_text("With everything on it. It can be undone.").clicked() {
+                document::remove_deck(&mut self.document.plan, self.deck);
+                self.selection = None;
+                self.drawing.clear();
+            }
+        });
+        ui.checkbox(&mut self.options.show_above, "Show the deck above");
+        ui.checkbox(&mut self.options.show_below, "Show the deck below");
+
+        ui.separator();
+        ui.heading("Editing");
+        ui.checkbox(&mut self.options.snap_to_grid, "Snap to the grid");
+        ComboBox::from_label("Grid").selected_text(format!("{} m", self.options.grid)).show_ui(
+            ui,
+            |ui| {
+                for step in [0.1, 0.25, 0.5, 1.0] {
+                    ui.selectable_value(&mut self.options.grid, step, format!("{step} m"));
+                }
+            },
+        );
+        ui.checkbox(&mut self.options.snap_to_walls, "Snap to walls and corners");
+        ui.checkbox(&mut self.options.together, "Shared walls move together")
+            .on_hover_text("Of the hull and all rooms that touch there. Switch it off to change only the selected one.");
+
+        ui.separator();
+        ui.heading("Ship");
+        ui.text_edit_singleline(&mut self.document.plan.name);
+        if ui.button("Select the hull").clicked() {
+            self.select(Selection::Outline(OutlineId::Hull));
+        }
+        ui.label("Rooms it needs at least:");
+        for kind in RoomKind::ALL {
+            let count = self.document.plan.needs.iter().filter(|k| **k == kind).count();
+            let mut new = count;
+            ui.horizontal(|ui| {
+                ui.add(DragValue::new(&mut new).range(0..=20).speed(0.05));
+                ui.label(format!("{kind:?}"));
+            });
+            if new != count {
+                document::set_need(&mut self.document.plan, kind, new);
+            }
+        }
+    }
+
+    pub fn properties(&mut self, ui: &mut Ui) {
+        match self.selection {
+            None => _ = ui.label("Nothing is selected"),
+            Some(Selection::Outline(id)) => self.outline_properties(ui, id),
+            Some(Selection::Corner(id)) => self.corner_properties(ui, id),
+            Some(Selection::Edge(id)) => self.edge_properties(ui, id),
+            Some(Selection::Object(id)) => self.object_properties(ui, id),
+        }
+        let hull = matches!(
+            self.selection,
+            None | Some(Selection::Outline(OutlineId::Hull) | Selection::Edge(_))
+        );
+        if !hull {
+            ui.separator();
+            if ui.button("Delete").clicked() {
+                self.delete_selected();
+            }
+        }
+    }
+
+    fn outline_properties(&mut self, ui: &mut Ui, id: OutlineId) {
+        let area = document::outline(&self.document.plan, id)
+            .map_or(0.0, |o| geometry::area(&geometry::polygon(o, 0.03)));
+        match id {
+            OutlineId::Hull => {
+                ui.heading("Hull");
+                ui.label("The same on all decks");
+                one_of(ui, "Wall", &mut self.document.plan.hull, &WallKind::ALL);
+            }
+            OutlineId::Room { deck, room } => {
+                ui.heading(format!("Room {room}"));
+                ui.label("The seed picks one of these:");
+                let room = &mut self.document.plan.decks[deck].rooms[room];
+                choices(ui, &mut room.can_be);
+                ui.label("What the ship needs is more likely than this.");
+                ui.separator();
+                finish(ui, &mut room.finish, &room.can_be);
+            }
+        }
+        ui.label(format!("{area:.1} square metres"));
+    }
+
+    fn corner_properties(&mut self, ui: &mut Ui, id: CornerId) {
+        ui.heading("Corner");
+        let plan = &mut self.document.plan;
+        let shared = document::shared_corners(plan, id);
+        let Some(mut at) = document::corner(plan, id).map(|c| c.at) else { return };
+        if place(ui, &mut at) {
+            let corners = shared_corners(plan, id, self.options.together);
+            self.move_corners(&[(corners, at)]);
+        }
+        shared_with(ui, id, shared.into_iter());
+    }
+
+    fn edge_properties(&mut self, ui: &mut Ui, id: CornerId) {
+        ui.heading("Edge");
+        let together = self.options.together;
+        let Some(edge) = document::edge(&self.document.plan, id) else { return };
+        // Bending can cut the edge into pieces, so meanwhile this is not the bend of the first one.
+        let mut degrees = self.bending.unwrap_or(edge.bend.to_degrees());
+        ui.label("Turns left by");
+        let slider = Slider::new(&mut degrees, -180.0..=180.0).suffix("°").max_decimals(1);
+        let mut changed = ui.add(slider).changed();
+        if ui.button("Straight").clicked() {
+            degrees = 0.0;
+            changed = true;
+        }
+        if changed {
+            self.bending = Some(degrees);
+            self.document.plan = self.document.settled().clone();
+            document::bend_wall(&mut self.document.plan, id, degrees.to_radians(), together);
+        }
+        let shared = document::shared_edges(&self.document.plan, id);
+        ui.label(format!("{:.2} m long", edge.length()));
+        if !edge.is_straight() {
+            ui.label(format!("Radius of {:.2} m", edge.radius().abs()));
+        }
+        shared_with(ui, id, shared.into_iter().map(|(id, _)| id));
+    }
+
+    fn object_properties(&mut self, ui: &mut Ui, id: ObjectId) {
+        let plan = &mut self.document.plan;
+        let Some(mut at) = document::object_place(plan, id) else { return };
+        let decks = plan.decks.len();
+        match id {
+            ObjectId::Opening { deck, index } => {
+                ui.heading("Opening");
+                let opening = &mut plan.decks[deck].openings[index];
+                ui.horizontal_wrapped(|ui| {
+                    for kind in OpeningKind::ALL {
+                        ui.selectable_value(&mut opening.kind, kind, format!("{kind:?}"));
+                    }
+                });
+                length(ui, "Width", &mut opening.width);
+            }
+            ObjectId::Wall { deck, index } => {
+                ui.heading("Wall");
+                ui.label("From where it meets another wall to the next. On curves, only one short piece.");
+                one_of(ui, "Kind", &mut plan.decks[deck].walls[index].kind, &WallKind::ALL);
+            }
+            ObjectId::Mount { deck, index } => {
+                ui.heading("Mount");
+                let old = plan.decks[deck].mounts[index].kind;
+                let mut new = old;
+                ui.horizontal_wrapped(|ui| {
+                    for kind in MOUNTS {
+                        let on = mount_name(kind) == mount_name(old);
+                        if ui.selectable_label(on, mount_name(kind)).clicked() && !on {
+                            new = with_free_number(plan, kind);
+                        }
+                    }
+                });
+                if let MachineKind::Camera(number) | MachineKind::Turret(number) = &mut new {
+                    ui.horizontal(|ui| {
+                        ui.label("Number");
+                        ui.add(DragValue::new(number).speed(0.05));
+                    });
+                }
+                plan.decks[deck].mounts[index].kind = new;
+            }
+            ObjectId::Prop { deck, index } => {
+                ui.heading("Prop");
+                let prop = &mut plan.decks[deck].props[index];
+                ui.horizontal_wrapped(|ui| {
+                    for kind in PropKind::ALL {
+                        ui.selectable_value(&mut prop.kind, kind, format!("{kind:?}"));
+                    }
+                });
+                size(ui, &mut prop.shape.half, ["Length", "Width"]);
+                let mut degrees = prop.shape.along.to_angle().to_degrees();
+                ui.horizontal(|ui| {
+                    ui.label("Turned");
+                    if ui.add(DragValue::new(&mut degrees).suffix("°")).changed() {
+                        prop.shape.along = Vec2::from_angle(degrees.to_radians());
+                    }
+                });
+            }
+            ObjectId::Stairs(index) => {
+                ui.heading("Stairs");
+                let stairs = &mut plan.stairs[index];
+                ui.horizontal(|ui| {
+                    ui.label("Down from deck");
+                    ui.add(
+                        DragValue::new(&mut stairs.upper_deck)
+                            .range(0..=decks.max(2) - 2)
+                            .speed(0.05),
+                    );
+                });
+                let (middle, mut half) = (stairs.rect.center(), stairs.rect.size() * 0.5);
+                if size(ui, &mut half, ["Along X", "Along Y"]) {
+                    stairs.rect = sim::Rect { min: middle - half, max: middle + half };
+                }
+            }
+        }
+        if matches!(id, ObjectId::Prop { .. } | ObjectId::Stairs(_))
+            && ui.button("Turn left (R)").clicked()
+        {
+            document::turn_object(plan, id);
+        }
+        if place(ui, &mut at) {
+            document::move_object(plan, id, at);
+        }
+    }
+
+    pub fn problem_list(&mut self, ui: &mut Ui) {
+        if !self.message.is_empty() {
+            ui.label(&self.message);
+        }
+        let mut clicked = None;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if self.problems().is_empty() {
+                ui.label("No problems");
+            }
+            for problem in self.problems() {
+                let text = RichText::new(&problem.text).color(Color32::from_rgb(255, 170, 110));
+                if ui.selectable_label(false, text).clicked() {
+                    clicked = problem.at;
+                }
+            }
+        });
+        if let Some(selection) = clicked {
+            self.select(selection);
+        }
+    }
+}
+
+/// How likely each kind is, as a share of all of them.
+fn choices(ui: &mut Ui, can_be: &mut Vec<Choice>) {
+    let sum: f32 = can_be.iter().map(|c| c.weight).sum();
+    for kind in RoomKind::ALL {
+        let index = can_be.iter().position(|c| c.kind == kind);
+        ui.horizontal(|ui| {
+            let mut on = index.is_some();
+            if ui.checkbox(&mut on, format!("{kind:?}")).changed() {
+                match index {
+                    Some(_) => can_be.retain(|c| c.kind != kind),
+                    // As likely as the others are on average.
+                    None if can_be.is_empty() => can_be.push(Choice { kind, weight: 10.0 }),
+                    None => can_be.push(Choice { kind, weight: sum / can_be.len() as f32 }),
+                }
+            } else if let Some(choice) = index.map(|i| &mut can_be[i]) {
+                let weight = DragValue::new(&mut choice.weight).range(0.1..=1000.0).speed(0.2);
+                ui.add(weight).on_hover_text("Compared to the others");
+                ui.label(format!("{:.0}%", choice.weight / sum * 100.0));
+            }
+        });
+    }
+}
+
+fn finish(ui: &mut Ui, finish: &mut Option<Finish>, can_be: &[Choice]) {
+    let mut usual = finish.is_none();
+    let hint = "What the kind of room that it becomes is usually made of";
+    if ui.checkbox(&mut usual, "The usual walls and floor").on_hover_text(hint).changed() {
+        let first = can_be.first().map(|c| c.kind.finish()).unwrap_or_default();
+        *finish = (!usual).then_some(first);
+    }
+    if let Some(finish) = finish {
+        one_of(ui, "Wall", &mut finish.wall, &WallKind::ALL);
+        one_of(ui, "Floor", &mut finish.floor, &FloorKind::ALL);
+        one_of(ui, "Light", &mut finish.light, &LightKind::ALL);
+        ui.add(Slider::new(&mut finish.wear, 0.0..=1.0).text("Wear"));
+    }
+}
+
+fn one_of<T: Copy + PartialEq + std::fmt::Debug>(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut T,
+    all: &[T],
+) {
+    ComboBox::from_label(name).selected_text(format!("{value:?}")).show_ui(ui, |ui| {
+        for option in all {
+            ui.selectable_value(value, *option, format!("{option:?}"));
+        }
+    });
+}
+
+fn shared_with(ui: &mut Ui, this: CornerId, ids: impl Iterator<Item = CornerId>) {
+    for other in ids.filter(|id| *id != this) {
+        ui.label(match other.outline {
+            OutlineId::Hull => "Shared with the hull".into(),
+            OutlineId::Room { deck, room } => format!("Shared with room {room} on deck {deck}"),
+        });
+    }
+}
+
+fn place(ui: &mut Ui, at: &mut Vec2) -> bool {
+    ui.horizontal(|ui| {
+        let field = |ui: &mut Ui, name: &str, value: &mut f32| {
+            ui.label(name);
+            ui.add(DragValue::new(value).speed(0.05).suffix(" m")).changed()
+        };
+        let x = field(ui, "X", &mut at.x);
+        field(ui, "Y", &mut at.y) || x
+    })
+    .inner
+}
+
+fn length(ui: &mut Ui, name: &str, value: &mut f32) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(name);
+        ui.add(DragValue::new(value).range(0.1..=30.0).speed(0.05).suffix(" m")).changed()
+    })
+    .inner
+}
+
+fn size(ui: &mut Ui, half: &mut Vec2, names: [&str; 2]) -> bool {
+    let mut size = *half * 2.0;
+    let x = length(ui, names[0], &mut size.x);
+    let changed = length(ui, names[1], &mut size.y) || x;
+    if changed {
+        *half = size * 0.5;
+    }
+    changed
+}

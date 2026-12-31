@@ -132,17 +132,17 @@ fn lines(polygon: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
 }
 
 pub fn contains(polygon: &[Vec2], p: Vec2) -> bool {
-    crossings(polygon, p.y).chunks_exact(2).any(|span| p.x >= span[0] && p.x <= span[1])
+    spans(polygon, p.y).iter().any(|span| p.x >= span[0] && p.x <= span[1])
 }
 
-/// Where a line along X at this height goes in and out of a polygon, from left to right.
-fn crossings(polygon: &[Vec2], y: f32) -> Vec<f32> {
+/// Where a line along X at this height is inside of a polygon, from left to right.
+fn spans(polygon: &[Vec2], y: f32) -> Vec<[f32; 2]> {
     let mut found: Vec<f32> = lines(polygon)
         .filter(|(a, b)| (a.y <= y) != (b.y <= y))
         .map(|(a, b)| a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x))
         .collect();
     found.sort_by(f32::total_cmp);
-    found
+    found.as_chunks().0.to_vec()
 }
 
 /// Heights to look at to measure polygons. They are odd, so that they rarely hit corners.
@@ -159,9 +159,9 @@ pub fn overlap(a: &[Vec2], b: &[Vec2]) -> f32 {
     const STEP: f32 = 0.05;
     let mut sum = 0.0;
     for y in heights(a, STEP) {
-        let others = crossings(b, y);
-        for span in crossings(a, y).chunks_exact(2) {
-            for other in others.chunks_exact(2) {
+        let others = spans(b, y);
+        for span in spans(a, y) {
+            for other in &others {
                 let width = span[1].min(other[1]) - span[0].max(other[0]);
                 sum += if width > STEP { width * STEP } else { 0.0 };
             }
@@ -175,7 +175,7 @@ pub fn label_spot(polygon: &[Vec2]) -> Vec2 {
     let middle = polygon.iter().sum::<Vec2>() / polygon.len().max(1) as f32;
     let mut best = (0.0, middle);
     for y in heights(polygon, 0.25) {
-        for span in crossings(polygon, y).chunks_exact(2) {
+        for span in spans(polygon, y) {
             // Rather in the middle, if several are as wide.
             let score = span[1] - span[0] - (y - middle.y).abs() * 0.5;
             if score > best.0 {
@@ -251,15 +251,15 @@ fn in_triangle([a, b, c]: [Vec2; 3], p: Vec2) -> bool {
 /// edges the shape of those that are already there.
 pub fn bend_along(whole: &Edge, a: Vec2, b: Vec2) -> Option<f32> {
     let (from, to) = (whole.closest(a), whole.closest(b));
-    (from.distance < SAME && to.distance < SAME).then(|| whole.bend * (to.along - from.along))
+    (from.distance < SAME && to.distance < SAME).then_some(whole.bend * (to.along - from.along))
 }
 
 /// The smallest rectangle around some points.
 pub fn bounds(points: impl IntoIterator<Item = Vec2>) -> Option<sim::Rect> {
-    points.into_iter().map(|p| sim::Rect { min: p, max: p }).reduce(|a, b| sim::Rect {
-        min: a.min.min(b.min),
-        max: a.max.max(b.max),
-    })
+    points
+        .into_iter()
+        .map(|p| sim::Rect { min: p, max: p })
+        .reduce(|a, b| sim::Rect { min: a.min.min(b.min), max: a.max.max(b.max) })
 }
 
 #[cfg(test)]
@@ -283,8 +283,7 @@ mod tests {
             let center = edge.a.midpoint(edge.b) + across * radius * (bend * 0.5).cos();
             for i in 0..=8 {
                 let along = i as f32 / 8.0;
-                let expected =
-                    center + Vec2::from_angle(bend * along).rotate(edge.a - center);
+                let expected = center + Vec2::from_angle(bend * along).rotate(edge.a - center);
                 assert!(edge.point(along).distance(expected) < 2e-3, "{bend} {along}");
                 let spot = edge.closest(edge.point(along));
                 assert!((spot.along - along).abs() < 2e-3, "{bend}: {along} is not {spot:?}");
@@ -337,7 +336,8 @@ mod tests {
 
     #[test]
     fn triangles_cover_shapes_that_are_not_convex() {
-        let l = [(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (1.0, 1.0), (1.0, 4.0), (0.0, 4.0), (0.0, 2.0)];
+        let l =
+            [(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (1.0, 1.0), (1.0, 4.0), (0.0, 4.0), (0.0, 2.0)];
         let l = polygon(&straight(&l), 0.1);
         let sum: f32 = triangles(&l).iter().map(|t| area(t)).sum();
         assert!((sum - area(&l)).abs() < 1e-4);
