@@ -22,6 +22,7 @@ use crate::{
     gpu::{Overlay, request_device},
     hud::{self, Settings},
     input::Input,
+    keybinds::Trigger,
     look::{Choice, Look, Style},
     picture::{Picture, Unseen},
     renderer::Renderer,
@@ -77,8 +78,9 @@ Without opening a window (any of these):
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, E, R, C, 1-6, SPACE, CTRL
-                          press a key. W+D:0.5 holds both for half a second
+  W, A, S, D, Q, E, F, R, C, 1-5, SPACE, CTRL
+                          press a key on the keyboard, whatever it is bound to: by default F
+                          interacts, and Q and E turn ships. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
   rclick                  right click, which opens the display on a wall below the mouse
   aim:90                  look this way from now on: 0 is starboard, 90 is the bow
@@ -493,7 +495,9 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "A" => KeyCode::KeyA,
         "S" => KeyCode::KeyS,
         "D" => KeyCode::KeyD,
+        "Q" => KeyCode::KeyQ,
         "E" => KeyCode::KeyE,
+        "F" => KeyCode::KeyF,
         "R" => KeyCode::KeyR,
         "C" => KeyCode::KeyC,
         "SPACE" => KeyCode::Space,
@@ -576,26 +580,22 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
                 settings.new_ship = Some(Box::new(ship));
                 advance(&mut input, &mut settings, 0.0)?;
             }
-            Step::Zoom(amount) => input.scroll += amount,
-            Step::Turn(degrees) => input.turn(degrees.to_radians(), screen.y),
-            Step::TurnBack => {
-                input.mouse_turn(true);
-                input.mouse_turn(false);
-            }
+            Step::Zoom(amount) => input.turn_wheel(*amount, &settings.keybinds),
             Step::Wait(seconds) => advance(&mut input, &mut settings, *seconds)?,
             Step::Click(seconds) => {
-                input.mouse_left(true);
+                input.press(Trigger::LeftClick, &settings.keybinds);
                 advance(&mut input, &mut settings, *seconds)?;
-                input.mouse_left(false);
+                input.release(Trigger::LeftClick);
             }
             Step::RightClick => {
-                input.mouse_right();
+                input.press(Trigger::RightClick, &settings.keybinds);
                 advance(&mut input, &mut settings, 0.0)?;
+                input.release(Trigger::RightClick);
             }
             Step::Keys(keys, seconds) => {
-                keys.iter().for_each(|k| input.key(*k, true));
+                keys.iter().for_each(|k| input.press(Trigger::Key(*k), &settings.keybinds));
                 advance(&mut input, &mut settings, *seconds)?;
-                keys.iter().for_each(|k| input.key(*k, false));
+                keys.iter().for_each(|k| input.release(Trigger::Key(*k)));
             }
         }
     }
@@ -817,6 +817,7 @@ fn save_png(path: &PathBuf, size: [u32; 2], rgba: &[u8]) -> Result<(), png::Enco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keybinds::Keybinds;
 
     #[test]
     fn scripts_parse() {
@@ -849,7 +850,7 @@ mod tests {
         assert!(start(&no_deck).is_err());
         let mut input = Input::scripted(0.0);
         for key in [KeyCode::KeyS, KeyCode::KeyD] {
-            input.key(key, true);
+            input.press(Trigger::Key(key), &Keybinds::default());
         }
         for _ in 0..90 {
             game.frame(&mut input, vec2(1280.0, 800.0), &mut Settings::default(), DT);

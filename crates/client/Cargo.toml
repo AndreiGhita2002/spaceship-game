@@ -17,10 +17,11 @@ sim = { path = "../sim", features = ["files"] }
 # Asks for files, also in browsers.
 rfd = "0.18"
 glam.workspace = true
+serde.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
 web-time = "1"
-winit = "0.30"
+winit = { version = "0.30", features = ["serde"] }
 # egui decides the wgpu version: bump them together.
 egui = { version = "0.38", features = ["default_fonts"] }
 egui-wgpu = "0.38"

@@ -11,9 +11,7 @@ mod heard;
 mod held;
 mod hud;
 mod input;
-mod orbit;
-mod outside;
-mod ropes;
+mod keybinds;
 mod ship_file;
 mod sounds;
 

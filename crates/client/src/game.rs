@@ -22,7 +22,7 @@ use crate::{
     held::Held,
     hud::Settings,
     input::Input,
-    orbit::Orbit,
+    keybinds::Action,
     picture::{Picture, clock, room_lights},
     ropes,
     scene::{Camera, EYE_HEIGHT, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
@@ -350,7 +350,7 @@ impl Game {
         self.crosshair = aiming.crosshair;
         self.repairing = aiming.repairing;
         self.pointed = aiming.panel;
-        if input.take_right_click()
+        if input.take(Action::Look)
             && let Some(panel) = aiming.panel
         {
             // The same again closes it.
@@ -379,11 +379,11 @@ impl Game {
 
     /// Runs one tick.
     fn tick(&mut self, input: &mut Input, settings: &mut Settings, aiming: &Aiming) {
-        // Walking follows the screen; at the helm the keys are thrust and turn.
+        // Walking follows the screen, and piloting the ship.
         let using = self.world().station_used_by(self.me());
         let movement = match using {
-            Some((_, StationKind::Helm)) => input.movement(),
-            _ => Vec2::from_angle(self.orbit.yaw()).rotate(input.movement()),
+            Some((_, StationKind::Helm)) => vec2(-input.turning(), input.piloting().y),
+            _ => Vec2::from_angle(CAMERA_YAW + self.turning).rotate(input.walking()),
         };
         let biome = self.world().biome;
         let events = self.client.send(PlayerInput {
@@ -392,12 +392,11 @@ impl Game {
             aim: aiming.facing,
             slope: aiming.slope,
             sight: aiming.sight,
-            fire: input.take_fire(),
-            interact: input.take_interact(),
-            jump: input.take_jump(),
-            crouch: input.take_crouch(),
-            reload: input.take_reload(),
-            tie: input.take_tie(),
+            fire: input.take_held(Action::Shoot),
+            interact: input.take(Action::Interact),
+            jump: input.take(Action::Jump),
+            crouch: input.take_held(Action::Crouch),
+            reload: input.take(Action::Reload),
             slot: input.take_slot(),
             noclip: settings.debug,
             biome: (settings.biome != biome).then_some(settings.biome),
@@ -408,6 +407,7 @@ impl Game {
             respawn: std::mem::take(&mut settings.respawn),
             toggle_part: settings.toggle_part.take().and_then(|part| part.try_into().ok()),
         });
+        input.forget_presses();
         self.show(events);
         self.notice_steps();
         if let Some((server, _)) = &mut self.alone {
@@ -1210,7 +1210,7 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     use super::*;
-    use crate::{orbit::Turning, scene::CAMERA_YAW};
+    use crate::keybinds::Trigger;
 
     fn impact(ship: Entity) -> Vec<Event> {
         vec![Event::Impact { ship, pos: Vec2::ZERO, severity: 1.0 }]
@@ -1397,7 +1397,7 @@ mod tests {
         let mut settings = Settings { wreck: Some(1000.0), ..Default::default() };
         let mut input = Input::scripted(0.0);
         for key in [KeyCode::KeyW, KeyCode::KeyD] {
-            input.key(key, true);
+            input.press(Trigger::Key(key), &settings.keybinds);
         }
         let fps = 100.0;
         let eyes = (0..(seconds * fps) as u32).map(|_| {
@@ -1444,7 +1444,7 @@ mod tests {
         // Walking is quiet, and only heard.
         let (screen, mut settings) = (vec2(1280.0, 800.0), Settings::default());
         let mut input = Input::scripted(0.0);
-        input.key(KeyCode::KeyW, true);
+        input.press(Trigger::Key(KeyCode::KeyW), &settings.keybinds);
         let mut steps = Vec::new();
         for _ in 0..90 {
             game.frame(&mut input, screen, &mut settings, DT);
@@ -1472,11 +1472,11 @@ mod tests {
         let mut game = Game::new();
         let (screen, mut settings) = (vec2(1280.0, 800.0), Settings::default());
         let mut input = Input::scripted(PI / 2.0);
-        input.key(KeyCode::Digit2, true);
+        input.press(Trigger::Key(KeyCode::Digit2), &settings.keybinds);
         assert!(game.crosshair().is_none());
         game.frame(&mut input, screen, &mut settings, DT);
-        input.mouse_left(true);
-        input.mouse_left(false);
+        input.press(Trigger::LeftClick, &settings.keybinds);
+        input.release(Trigger::LeftClick);
         let mut heard = Vec::new();
         for _ in 0..60 {
             game.frame(&mut input, screen, &mut settings, DT);
@@ -1505,7 +1505,7 @@ mod tests {
         settings.debug = debug;
         // Towards starboard.
         for key in [KeyCode::KeyW, KeyCode::KeyD] {
-            input.key(key, true);
+            input.press(Trigger::Key(key), &settings.keybinds);
         }
         let mut strides = Vec::new();
         // Crawling is slower, so that takes longer.

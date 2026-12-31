@@ -35,8 +35,8 @@ The native build can run scripted input and save screenshots with no window (`cr
 cargo run -- --debug --run 'zoom:-25 wait:1' --screenshot /tmp/outside.png
 cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
 cargo run -- --pos 2.6,4.2 --run 'mouse:head 3 wait:0.5 click:1' --video /tmp/rifle.mp4
-cargo run -- --pos -0.75,-1.6 --run 'aim:90 E 2 W:3 camera:1' --screenshot /tmp/helm.png
-cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 E wait:1.5 W+D:1' --screenshot /tmp/hatch.png
+cargo run -- --pos -0.75,-1.6 --run 'aim:90 F 2 W:3 camera:1' --screenshot /tmp/helm.png
+cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 F wait:1.5 W+D:1' --screenshot /tmp/hatch.png
 cargo run -- --outside --pos -4.75,-20 --senses --run 'aim:-90 3 C+S+D:1' --screenshot /tmp/maze.png
 cargo run -- --pos 5.4,-5.1 --run 'wreck:200 wait:0.3 W+D:1.2 wait:1.4' --video /tmp/fall.mp4
 ```
@@ -94,6 +94,14 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Iulia decides when. The server is usually newer than those programs, so bumping `PROTOCOL` matters.
 - `crates/server/tests/together.rs` plays with two clients over real sockets.
 
+### Keys
+- `keybinds.rs` in the client has every `Action` of players, which keys and buttons do it by default, and names for both. Nothing else may
+  name a key: read `Input` by action (`holds`, `take`), and write prompts with `Keybinds::prompt` and `Keybinds::name`. The sim and `render` only
+  know actions. To add one, add a line to `actions!`. Slots also go into `Action::SLOTS`.
+- Interacting is F, everywhere. The same key can do several things if they never work at the same time (`Group`), like walking and strafing.
+- They are in `Settings::keybinds`, ready to be saved and changed, but there is no window for that yet.
+- Scripts (`--run`) press keys, not actions.
+
 ### Coordinates and frames
 - Z is up, units are metres, angles are radians counter-clockwise.
 - Everything that moves with people on it has a `Frame`: every ship, and also the surfaces outside,
@@ -133,10 +141,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Space is 3D (`Frame::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 
-- The camera is usually turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), but players can turn it: dragging with the
-  middle button, and a middle click turns it back. `Orbit` in the client knows where it is (`turn:90` in scripts). So never assume an angle: use
-  `Orbit::yaw`, or `Viewer::yaw` in the renderer, where texts on floors flip over instead of being upside down.
-  The client rotates WASD to match the screen before sending it. The sim knows nothing about the camera.
+- The camera is turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), so the client rotates walking to match the
+  screen before sending it. The sim knows nothing about the camera.
 
 ### Walls, machines and damage
 - A ship is described by its floor plan (`Layout`), and everything drawn is made from that. The hull is `Layout::outline`, any convex
@@ -211,7 +217,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Lost limbs make things harder, never impossible: `Item::hands` says how many a tool needs. Guns still shoot with fewer, but wobble
   around the cursor (`World::wobble`) and are never accurate. Crawling needs a free arm (`World::hands_full`), so people without
   legs must put things away first. The first slot (`HANDS`) is always empty for that.
-- What comes off is an entity with a `Piece`, and the same `Anatomy` and `Parts` as a body. Use E to pick it up, and
+- What comes off is an entity with a `Piece`, and the same `Anatomy` and `Parts` as a body. Interact to pick it up, and
   again to attach it to someone who misses such a part, or put it down. It has no `Place` while carried (`Crew::carrying`).
 - Jumping doesn't get anyone over anything yet.
 - While moving, groups of limbs step in turns (`Body::cycle`). A limb stands while the body moves by `Stance::stride`, and then is
@@ -300,7 +306,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   result. It starts after each change, or only on demand. The editor has no rules of its own about what ships are like.
 
 ### Stations, displays and flight
-- A `Station` is used with E, by one person at a time (`Station::user`). While using it, number
+- A `Station` is used by interacting (F), by one person at a time (`Station::user`). While using it, number
   keys pick its mode instead of an item, and the user can't walk, jump or shoot.
 - Helm: a ship can have several, and what their pilots do is added up. Fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
   never changes the camera or what the pilot can see; they rely on the telemetry display.
@@ -308,7 +314,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   - Turrets: a seat (`StationKind::Turret(number)`) controls the machine on the hull with the same number. They shoot `Item::Turret`,
     which nobody carries, over everything on their own hull and never towards it. Each has a `Radar` of its own (`RadarMode::Directed`), narrower than that of the bridge, which
     always looks where the barrel points. What it sees is only on the display next to the seat (`DisplayKind::GunRadar`). Damaged ones shoot slower, destroyed ones not at all.
-  - Healing tube: heals what is still attached to whoever stands in it. They can't do anything else, but can leave with E.
+  - Healing tube: heals what is still attached to whoever stands in it. They can't do anything else, but can leave by interacting.
   - Clone printer: brings dead players back by itself, one after the other. They get a new body and new items, and the old ones stay
     where they died. Using it changes the colour (`Crew::suit`). It costs only time, as there are no resources yet.
   - Lockers: a number key swaps what is in that slot with what the locker has in it.

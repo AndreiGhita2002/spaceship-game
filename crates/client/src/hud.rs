@@ -8,7 +8,6 @@ use sim::{
     Target, Usable, World,
 };
 
-use crate::input::CTRL_CROUCHES;
 use crate::{
     bodies,
     decor::Detail,
@@ -16,6 +15,7 @@ use crate::{
     game::{Crosshair, Game},
     gpu::UiFrame,
     held::Model,
+    keybinds::{Action, Keybinds},
     look::{Choice, Look, Style},
     orbit::CLIMB_ANGLE,
     outside,
@@ -36,6 +36,8 @@ pub struct Settings {
     pub background_light: f32,
     /// Percent of the pixels of the screen, each way. The HUD and screens in the game stay sharp.
     pub render_scale: f32,
+    /// Which keys do what.
+    pub keybinds: Keybinds,
     /// How many decorations there are on ships.
     pub detail: Detail,
     /// For looking at the different biomes.
@@ -78,6 +80,7 @@ impl Default for Settings {
             climb_angle: CLIMB_ANGLE,
             background_light: 10.0,
             render_scale: 100.0,
+            keybinds: Keybinds::default(),
             detail: Detail::default(),
             biome: Biome::default(),
             unseen: Unseen::default(),
@@ -145,41 +148,27 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
     let outside_help = outside::help();
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
         // Readable in front of both dark and bright places.
-        egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(6).corner_radius(4).show(ui, |ui| ui.label(match using {
-            Some((_, StationKind::Turret(_))) => "Mouse: aim the turret and its radar\nHold click: shoot",
-            Some((_, StationKind::Healer)) => "Stand still to heal\nLost parts have to be put back on first",
-            Some((_, StationKind::Printer)) => "1-5: change your colour\nPrints a new body for whoever dies",
-            Some((_, StationKind::Locker)) => "2-5: swap what is in that slot",
-            Some((station, StationKind::Helm)) => match world.entities.ships[world.entities.places[station].on].mode {
-                FlightMode::Fine => "W/S: thrust\nA/D: turn\n1: fine mode\n2: cruise mode",
-                FlightMode::Cruise => "W/S: throttle\nA/D: turn\n1: fine mode\n2: cruise mode",
-            },
-            Some((_, StationKind::Radar)) => {
-                "1: automatic\n2: manual, scans where you look\n3: off"
-            }
-            None if world.wall_beside(me).is_some() => &outside_help,
-            None => {
-                if CTRL_CROUCHES {
-                    "WASD: move\nSpace: jump\nC or Ctrl: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench, 6: safety rope\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
-                } else {
-                    "WASD: move\nSpace: jump\nC: crouch, or lunge in a jump\nE: use\n1: empty hands, 2-4: guns, 5: wrench, 6: safety rope\nClick: shoot or repair\nR: reload\nWheel: zoom\nDrag with the middle button: turn the camera\nMiddle click: turn it back"
-                }
-            }
-        }));
+        egui::Frame::new()
+            .fill(Color32::from_black_alpha(150))
+            .inner_margin(6)
+            .corner_radius(4)
+            .show(ui, |ui| {
+                ui.label(help(&settings.keybinds, world, using));
+            });
     });
 
     if let Some(crosshair) = game.crosshair().filter(|_| !ctx.is_pointer_over_egui()) {
         ctx.set_cursor_icon(egui::CursorIcon::None);
-        draw_crosshair(&ctx, crosshair);
+        draw_crosshair(&ctx, &settings.keybinds, crosshair);
     }
 
     let prompt = being_printed(world, me)
-        .or_else(|| prompt(world, me, using).map(String::from))
-        .or_else(|| outside::prompt(world, me))
-        .or_else(|| repair_prompt(game));
+        .or_else(|| prompt(&settings.keybinds, world, me, using))
+        .or_else(|| repair_prompt(&settings.keybinds, game));
     let prompt = prompt.or_else(|| {
         let pointed = game.pointed().filter(|panel| settings.panel != Some(*panel))?;
-        displays::Hanging::new(world, pointed).map(|_| "[Right click] Look closer".into())
+        displays::Hanging::new(world, pointed)
+            .map(|_| settings.keybinds.prompt(Action::Look, "Look closer"))
     });
     for &(id, at) in game.panels() {
         // The mouse is in pixels too.
@@ -202,9 +191,9 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             if let Some((station, _)) = using
                 && let Some(open) = world.entities.lockers.get(station)
             {
-                locker(ui, open);
+                locker(ui, &settings.keybinds, open);
             }
-            inventory(ui, crew, world.rope_left(me));
+            inventory(ui, &settings.keybinds, crew);
         });
     }
 }
@@ -394,7 +383,7 @@ fn show_panel(ctx: &egui::Context, world: &World, panel: &mut Option<PanelId>, a
 }
 
 /// What the wrench does now.
-fn repair_prompt(game: &Game) -> Option<String> {
+fn repair_prompt(keybinds: &Keybinds, game: &Game) -> Option<String> {
     let world = game.world();
     let target = game.repairing()?;
     let name = match target {
@@ -415,7 +404,8 @@ fn repair_prompt(game: &Game) -> Option<String> {
             MachineKind::Turret(_) => "turret",
         },
     };
-    Some(format!("[Hold click] Repair {name}: {:.0}%", world.state(target) * 100.0))
+    let button = keybinds.name(Action::Shoot);
+    Some(format!("[Hold {button}] Repair {name}: {:.0}%", world.state(target) * 100.0))
 }
 
 /// For the dead, how far their new body is.
@@ -426,54 +416,127 @@ fn being_printed(world: &World, me: Entity) -> Option<String> {
 }
 
 /// What is in a locker, by slot.
-fn locker(ui: &mut Ui, locker: &Locker) {
+fn locker(ui: &mut Ui, keybinds: &Keybinds, locker: &Locker) {
     let name =
         |item: Option<(Item, u8)>| item.map_or("empty".to_string(), |(i, _)| item_name(i).into());
-    let items = locker.items.iter().enumerate().skip(1);
+    let items = Action::SLOTS.iter().zip(&locker.items).skip(1);
     let items: Vec<String> =
-        items.map(|(slot, item)| format!("{}: {}", slot + 1, name(*item))).collect();
+        items.map(|(slot, item)| format!("{}: {}", keybinds.name(*slot), name(*item))).collect();
     ui.label(RichText::new(format!("In the locker:  {}", items.join("   "))).strong());
 }
 
-/// What E does now, or why nothing works.
-fn prompt(world: &World, me: Entity, using: Option<(Entity, StationKind)>) -> Option<&'static str> {
+/// What interacting does now, or why nothing works.
+fn prompt(
+    keybinds: &Keybinds,
+    world: &World,
+    me: Entity,
+    using: Option<(Entity, StationKind)>,
+) -> Option<String> {
     let stations = &world.entities.stations;
     let carrying = world.entities.crews.get(me).is_some_and(|crew| crew.carrying.is_some());
     let stuck = world.alive(me) && world.speed(me) == 0.0;
-    match (using, world.in_reach(me)) {
-        _ if !world.in_control(me) => None,
-        _ if world.is_climbing(me) && (stuck || world.way_in(me).is_some()) => None,
-        (None, _) if carrying => Some(match world.patient(me) {
-            Some(patient) if patient == me => "[E] Attach to yourself",
-            Some(_) => "[E] Attach to them",
-            None => "[E] Put down",
-        }),
-        (Some((_, StationKind::Helm)), _) => Some("[E] Leave helm"),
-        (Some((_, StationKind::Radar)), _) => Some("[E] Leave radar"),
-        (Some((_, StationKind::Turret(_))), _) => Some("[E] Leave turret"),
-        (Some((_, StationKind::Healer)), _) => Some("[E] Step out"),
-        (Some((_, StationKind::Printer)), _) => Some("[E] Leave clone printer"),
-        (Some((_, StationKind::Locker)), _) => Some("[E] Close locker"),
-        (None, Some((station, Usable::Station(kind)))) => Some(match kind {
-            _ if stations[station].user.is_some() => "In use",
-            StationKind::Helm => "[E] Pilot ship",
-            StationKind::Radar => "[E] Control radar",
-            StationKind::Turret(_) => "[E] Control turret",
-            StationKind::Healer => "[E] Step into the healing tube",
-            StationKind::Printer => "[E] Use clone printer",
-            StationKind::Locker => "[E] Open locker",
-        }),
-        (None, Some((hatch, Usable::Hatch))) => Some(match world.entities.doors[hatch].opening {
-            true if world.is_blocked(hatch) => "Someone is in the way of the hatch",
-            true => "[E] Close hatch",
-            false => "[E] Open hatch",
-        }),
+    let hands_full =
+        || format!("Hands full: [{}] to put it away and crawl", keybinds.name(Action::Slot1));
+    let what = match (using, world.in_reach(me)) {
+        _ if !world.in_control(me) => return None,
+        (None, _) if carrying => match world.patient(me) {
+            Some(patient) if patient == me => "Attach to yourself",
+            Some(_) => "Attach to them",
+            None => "Put down",
+        },
+        (Some((_, StationKind::Helm)), _) => "Leave helm",
+        (Some((_, StationKind::Radar)), _) => "Leave radar",
+        (Some((_, StationKind::Turret(_))), _) => "Leave turret",
+        (Some((_, StationKind::Healer)), _) => "Step out",
+        (Some((_, StationKind::Printer)), _) => "Leave clone printer",
+        (Some((_, StationKind::Locker)), _) => "Close locker",
+        (None, Some((station, Usable::Station(kind)))) => match kind {
+            _ if stations[station].user.is_some() => return Some("In use".into()),
+            StationKind::Helm => "Pilot ship",
+            StationKind::Radar => "Control radar",
+            StationKind::Turret(_) => "Control turret",
+            StationKind::Healer => "Step into the healing tube",
+            StationKind::Printer => "Use clone printer",
+            StationKind::Locker => "Open locker",
+        },
+        (None, Some((hatch, Usable::Hatch))) => match world.entities.doors[hatch].opening {
+            true if world.is_blocked(hatch) => {
+                return Some("Someone is in the way of the hatch".into());
+            }
+            true => "Close hatch",
+            false => "Open hatch",
+        },
         (None, Some((_, Usable::Piece))) if stuck => {
-            Some("[E] Pick up\nHands full: [1] to put it away and crawl")
+            let pick_up = keybinds.prompt(Action::Interact, "Pick up");
+            return Some(format!("{pick_up}\n{}", hands_full()));
         }
-        (None, Some((_, Usable::Piece))) => Some("[E] Pick up"),
-        (None, None) if stuck => Some("Hands full: [1] to put it away and crawl"),
-        (None, None) => None,
+        (None, Some((_, Usable::Piece))) => "Pick up",
+        (None, None) if stuck => return Some(hands_full()),
+        (None, None) => return None,
+    };
+    Some(keybinds.prompt(Action::Interact, what))
+}
+
+/// What the keys do now, in the corner.
+fn help(keybinds: &Keybinds, world: &World, using: Option<(Entity, StationKind)>) -> String {
+    use Action::*;
+    let key = |action| keybinds.name(action);
+    let keys = |actions: &[Action]| keybinds.names(actions);
+    let Some((station, kind)) = using else {
+        let slots = Action::SLOTS;
+        return [
+            format!("{}: move", keys(&Action::WALK)),
+            format!("{}: jump", key(Jump)),
+            format!("{}: crouch, or lunge in a jump", keybinds.all_names(Crouch)),
+            format!("{}: use", key(Interact)),
+            format!(
+                "{}: empty hands, {}: guns, {}: wrench",
+                key(slots[0]),
+                keys(&slots[1..4]),
+                key(slots[4])
+            ),
+            format!("{}: shoot or repair", key(Shoot)),
+            format!("{}: reload", key(Reload)),
+            format!("{}: zoom", keys(&[ZoomIn, ZoomOut])),
+        ]
+        .join("\n");
+    };
+    match kind {
+        StationKind::Turret(_) => {
+            format!("Mouse: aim the turret and its radar\nHold {}: shoot", key(Shoot))
+        }
+        StationKind::Healer => {
+            "Stand still to heal\nLost parts have to be put back on first".into()
+        }
+        StationKind::Printer => {
+            let colours = keys(&Action::SLOTS);
+            format!("{colours}: change your colour\nPrints a new body for whoever dies")
+        }
+        StationKind::Locker => {
+            format!("{}: swap what is in that slot", keys(&Action::SLOTS[1..]))
+        }
+        StationKind::Helm => {
+            let ship = world.entities.places[station].on;
+            let thrust = match world.entities.ships[ship].mode {
+                FlightMode::Fine => "thrust",
+                FlightMode::Cruise => "throttle",
+            };
+            [
+                format!("{}: {thrust}", keys(&[Ahead, Astern])),
+                format!("{}: strafe", keys(&[StrafeLeft, StrafeRight])),
+                format!("{}: turn", keys(&[TurnLeft, TurnRight])),
+                format!("{}: fine mode", key(Slot1)),
+                format!("{}: cruise mode", key(Slot2)),
+                format!("{}: leave", key(Interact)),
+            ]
+            .join("\n")
+        }
+        StationKind::Radar => [
+            format!("{}: automatic", key(Slot1)),
+            format!("{}: manual, scans where you look", key(Slot2)),
+            format!("{}: off", key(Slot3)),
+        ]
+        .join("\n"),
     }
 }
 
@@ -562,7 +625,7 @@ fn choose<T: Choice>(ui: &mut Ui, name: &str, value: &mut T) {
 }
 
 /// The circle that shots go to. It has a dark edge, to be readable on everything.
-fn draw_crosshair(ctx: &egui::Context, crosshair: Crosshair) {
+fn draw_crosshair(ctx: &egui::Context, keybinds: &Keybinds, crosshair: Crosshair) {
     let scale = ctx.pixels_per_point();
     let at = egui::pos2(crosshair.at.x, crosshair.at.y) / scale;
     let radius = (crosshair.radius / scale).max(3.0);
@@ -589,7 +652,8 @@ fn draw_crosshair(ctx: &egui::Context, crosshair: Crosshair) {
     } else if crosshair.empty {
         let below = at + vec2(0.0, radius + 6.0);
         let font = FontId::proportional(14.0);
-        painter.text(below, Align2::CENTER_TOP, "[R] Reload", font, color);
+        let text = keybinds.prompt(Action::Reload, "Reload");
+        painter.text(below, Align2::CENTER_TOP, text, font, color);
     }
 }
 
@@ -634,8 +698,7 @@ fn body(ui: &mut Ui, world: &World, me: Entity) {
     }
 }
 
-/// `rope` is how much is left of it, for those who are tied in.
-fn inventory(ui: &mut Ui, crew: &Crew, rope: Option<f32>) {
+fn inventory(ui: &mut Ui, keybinds: &Keybinds, crew: &Crew) {
     ui.vertical_centered(|ui| {
         let name = crew.held().map_or("Hands", item_name);
         ui.label(match crew.held().and_then(Item::gun) {
@@ -676,7 +739,7 @@ fn inventory(ui: &mut Ui, crew: &Crew, rope: Option<f32>) {
                 painter.text(
                     rect.min + vec2(6.0, 4.0),
                     Align2::LEFT_TOP,
-                    i + 1,
+                    Action::SLOTS.get(i).map_or(String::new(), |slot| keybinds.name(*slot)),
                     FontId::proportional(13.0),
                     if selected { Color32::GOLD } else { Color32::GRAY },
                 );
