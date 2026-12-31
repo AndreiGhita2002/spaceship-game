@@ -646,7 +646,18 @@ fn random_input_breaks_nothing() {
                 7 => stage.key(Key::Z, Modifiers::COMMAND),
                 8 => stage.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
                 _ => {
-                    let deck = rng.below(2) as usize;
+                    let deck = rng.below(3) as usize;
+                    if deck == 2 {
+                        stage.editor.show_roof_plan();
+                        stage.editor.tool = [
+                            Tool::Select,
+                            Tool::Select,
+                            Tool::Raise,
+                            Tool::RaiseRoom,
+                            Tool::RoofItem(sim::RoofItemKind::Pipe),
+                        ][rng.below(5) as usize];
+                        continue;
+                    }
                     stage.editor.show_deck(deck);
                     stage.editor.tool = [
                         Tool::Select,
@@ -763,6 +774,22 @@ fn in_game_pictures() {
     stage.picture(&folder.join("game-roof.png")).unwrap();
     stage.editor.ship_view.roof = false;
     stage.editor.show_deck(0);
+    // From above, with something on it.
+    stage.editor.show_roof_plan();
+    let plan = &mut stage.editor.document.plan;
+    let side = [vec2(-5.0, -8.0), vec2(-1.5, -8.0), vec2(-1.5, 3.0), vec2(-4.0, 3.0)];
+    let part = crate::roof_plan::raise(plan, &side, true).unwrap();
+    crate::roof_plan::raise(plan, &side.map(|at| at * 0.5 + vec2(-1.5, -1.0)), true).unwrap();
+    let middle = [vec2(-1.0, 4.0), vec2(1.0, 4.0), vec2(0.6, 8.0), vec2(-0.6, 8.0)];
+    crate::roof_plan::raise(plan, &middle, true).unwrap();
+    assert_eq!(plan.roof_problems(), []);
+    stage.editor.select(Selection::Outline(OutlineId::RoofPart(part)));
+    (0..40).for_each(|_| _ = stage.frame(Vec::new()));
+    stage.picture(&folder.join("game-parts.png")).unwrap();
+    stage.editor.mode = Mode::Plan;
+    stage.picture(&folder.join("roof-plan.png")).unwrap();
+    stage.editor.document.undo();
+    stage.editor.ship_view.roof = false;
     // Another document must not lose the GPU.
     stage.press("Example");
     assert!(stage.editor.ship_view.is_connected());
@@ -804,4 +831,77 @@ fn the_preview_shows_what_the_game_builds() {
     // Clicks don't change anything there.
     stage.drag(vec2(7.0, 4.0), vec2(8.0, 4.0));
     assert_eq!(stage.editor.document.plan, plan);
+}
+
+const PART: OutlineId = OutlineId::RoofPart(1);
+
+#[test]
+fn raised_parts_are_drawn_on_both_sides() {
+    let mut stage = Stage::small();
+    stage.press("Roof");
+    stage.press("Raise a part");
+    let corners = [vec2(-5.0, 0.0), vec2(-2.0, 0.0), vec2(-2.0, 3.0), vec2(-5.0, 3.0)];
+    corners.iter().for_each(|at| stage.click(*at));
+    stage.click(corners[0]);
+    assert_eq!(stage.editor.selection, Some(Selection::Outline(PART)));
+    assert!(stage.has_corner(PART, corners[3]));
+    assert!(stage.has_corner(OutlineId::RoofPart(0), vec2(5.0, 3.0)));
+    // All of it is one step.
+    let drawn = stage.editor.document.plan.clone();
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, small_ship());
+    stage.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(stage.editor.document.plan, drawn);
+
+    stage.press("Select");
+    stage.click(vec2(-3.0, 1.0));
+    assert_eq!(stage.editor.selection, Some(Selection::Outline(PART)));
+    stage.drag(corners[3], vec2(-5.6, 3.9));
+    assert!(stage.has_corner(PART, vec2(-5.5, 4.0)));
+    assert!(stage.has_corner(OutlineId::RoofPart(0), vec2(5.5, 4.0)));
+    // Everything that is selected moves from its inside.
+    stage.click(vec2(-3.0, 1.0));
+    stage.drag(vec2(-3.0, 1.0), vec2(-3.0, 0.0));
+    assert!(stage.has_corner(PART, vec2(-2.0, -1.0)));
+    assert!(stage.has_corner(OutlineId::RoofPart(0), vec2(2.0, -1.0)));
+    assert_eq!(stage.editor.document.plan.roof_problems(), []);
+    assert_eq!(stage.editor.document.plan.decks, small_ship().decks);
+    stage.key(Key::Delete, Modifiers::NONE);
+    assert!(stage.editor.document.plan.roof.parts.is_empty());
+}
+
+#[test]
+fn problems_of_the_roof_show_what_is_wrong() {
+    let mut stage = Stage::small();
+    let middle = [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 2.0), vec2(-1.0, 2.0)];
+    let plan = &mut stage.editor.document.plan;
+    crate::roof_plan::raise(plan, &middle, false).unwrap();
+    plan.roof.parts[0].height = 9.0;
+    stage.editor.show_deck(1);
+    stage.frame(Vec::new());
+    let problems = stage.editor.problems();
+    let of_roof = Some(Selection::Outline(OutlineId::RoofPart(0)));
+    let problem = problems.iter().find(|problem| problem.at == of_roof).expect("it is too high");
+    stage.editor.select(problem.at.unwrap());
+    assert!(stage.editor.ship_view.roof);
+    assert_eq!(stage.editor.selection, of_roof);
+    stage.editor.show_deck(1);
+    assert_eq!(stage.editor.selection, None);
+}
+
+#[test]
+fn items_stand_on_both_sides_of_the_roof() {
+    let mut stage = Stage::small();
+    stage.press("Roof");
+    stage.press("Antenna");
+    stage.click(vec2(-3.0, 2.0));
+    stage.press("Select");
+    stage.drag(vec2(-3.0, 2.0), vec2(-4.0, 1.0));
+    stage.key(Key::R, Modifiers::NONE);
+    let items = &stage.editor.document.plan.roof.items;
+    assert_eq!([items[0].at, items[1].at], [vec2(4.0, 1.0), vec2(-4.0, 1.0)]);
+    assert!(items[1].turn > 1.5);
+    stage.press("Both sides");
+    stage.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(stage.editor.document.plan.roof.items.len(), 1);
 }

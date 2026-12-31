@@ -19,6 +19,7 @@ use crate::{
 pub enum OutlineId {
     Hull,
     Room { deck: usize, room: usize },
+    RoofPart(usize),
 }
 
 /// A corner, or the edge that starts there.
@@ -49,6 +50,7 @@ pub enum ObjectId {
         index: usize,
     },
     Stairs(usize),
+    RoofItem(usize),
     /// Of a side of a segment. These are painted, and only selected when they are a problem.
     Material {
         deck: usize,
@@ -66,13 +68,18 @@ pub enum Selection {
 }
 
 impl Selection {
-    /// None for the hull and stairs, which are on more than one.
+    pub fn is_on_roof(self) -> bool {
+        matches!(self.outline(), Some(OutlineId::RoofPart(_)))
+            || matches!(self, Self::Object(ObjectId::RoofItem(_)))
+    }
+
+    /// None for the hull and stairs, which are on more than one, and the roof.
     pub fn deck(self) -> Option<usize> {
         match self {
             Self::Outline(id)
             | Self::Corner(CornerId { outline: id, .. })
             | Self::Edge(CornerId { outline: id, .. }) => match id {
-                OutlineId::Hull => None,
+                OutlineId::Hull | OutlineId::RoofPart(_) => None,
                 OutlineId::Room { deck, .. } => Some(deck),
             },
             Self::Object(
@@ -82,7 +89,7 @@ impl Selection {
                 | ObjectId::Prop { deck, .. }
                 | ObjectId::Material { deck, .. },
             ) => Some(deck),
-            Self::Object(ObjectId::Stairs(_)) => None,
+            Self::Object(ObjectId::Stairs(_) | ObjectId::RoofItem(_)) => None,
         }
     }
 
@@ -120,6 +127,7 @@ pub fn outline(plan: &Floorplan, id: OutlineId) -> Option<&Vec<Corner>> {
     match id {
         OutlineId::Hull => Some(&plan.outline),
         OutlineId::Room { deck, room } => plan.decks.get(deck)?.rooms.get(room).map(|r| &r.outline),
+        OutlineId::RoofPart(part) => plan.roof.parts.get(part).map(|part| &part.outline),
     }
 }
 
@@ -127,6 +135,7 @@ fn outline_mut(plan: &mut Floorplan, id: OutlineId) -> &mut Vec<Corner> {
     match id {
         OutlineId::Hull => &mut plan.outline,
         OutlineId::Room { deck, room } => &mut plan.decks[deck].rooms[room].outline,
+        OutlineId::RoofPart(part) => &mut plan.roof.parts[part].outline,
     }
 }
 
@@ -159,6 +168,8 @@ pub fn edges(plan: &Floorplan, deck: usize) -> impl Iterator<Item = (CornerId, E
 fn sharing(plan: &Floorplan, id: OutlineId, on_hull: bool) -> Vec<(OutlineId, &[Corner])> {
     match id {
         OutlineId::Room { deck, .. } if !on_hull => outlines(plan, deck).skip(1).collect(),
+        // What is on the roof stands for itself.
+        OutlineId::RoofPart(part) => vec![(id, &plan.roof.parts[part].outline)],
         _ => all_outlines(plan).collect(),
     }
 }
@@ -364,7 +375,7 @@ pub fn split_edges(plan: &mut Floorplan, edges: &[(CornerId, bool)], along: f32)
     }
 }
 
-fn split(outline: &mut Vec<Corner>, index: usize, along: f32) {
+pub fn split(outline: &mut Vec<Corner>, index: usize, along: f32) {
     let edge = geometry::edge(outline, index);
     outline[index].bend = edge.bend * along;
     let corner = Corner { at: tidy(edge.point(along)), bend: edge.bend * (1.0 - along) };
@@ -384,7 +395,7 @@ pub fn remove_corners(plan: &mut Floorplan, corners: &[CornerId]) {
 }
 
 /// If the corner was only a place on an arc or a line, the shape stays.
-fn remove_corner(outline: &mut Vec<Corner>, index: usize) {
+pub fn remove_corner(outline: &mut Vec<Corner>, index: usize) {
     let before = (index + outline.len() - 1) % outline.len();
     let (first, second) = (geometry::edge(outline, before), geometry::edge(outline, index));
     let both = Edge { a: first.a, b: second.b, bend: first.bend + second.bend };
@@ -497,6 +508,15 @@ pub fn can_mirror(plan: &Floorplan, deck: usize, room: usize) -> bool {
     })
 }
 
+/// The same outline on the other side of the ship. It goes backwards, to be counter-clockwise again.
+pub fn mirrored(outline: &[Corner]) -> Vec<Corner> {
+    // Each edge starts where it has ended.
+    let before = |i: usize| outline[(i + outline.len() - 1) % outline.len()].bend;
+    let flip = |at: Vec2| tidy(vec2(-at.x, at.y));
+    let corners = (0..outline.len()).rev();
+    corners.map(|i| Corner { at: flip(outline[i].at), bend: before(i) }).collect()
+}
+
 /// Makes the same room again on the other side of the ship, with everything in it and on its walls. What
 /// is there already stays. Returns its number.
 pub fn mirror_room(plan: &mut Floorplan, deck: usize, room: usize) -> Option<usize> {
@@ -508,10 +528,7 @@ pub fn mirror_room(plan: &mut Floorplan, deck: usize, room: usize) -> Option<usi
     let mut new = floor.rooms[room].clone();
     let old = new.outline.clone();
     let polygon = geometry::polygon(&old, 0.05);
-    // Backwards, to be counter-clockwise again. Then each edge starts where it has ended.
-    let before = |i: usize| old[(i + old.len() - 1) % old.len()].bend;
-    let corners = (0..old.len()).rev();
-    new.outline = corners.map(|i| Corner { at: tidy(flip(old[i].at)), bend: before(i) }).collect();
+    new.outline = mirrored(&old);
     floor.rooms.push(new);
 
     let mut props = floor.props.clone();
@@ -691,6 +708,7 @@ pub fn object_place(plan: &Floorplan, id: ObjectId) -> Option<Vec2> {
             plan.decks.get(deck)?.props.get(index).map(|p| p.shape.middle)
         }
         ObjectId::Stairs(index) => plan.stairs.get(index).map(|s| s.rect.center()),
+        ObjectId::RoofItem(index) => plan.roof.items.get(index).map(|item| item.at),
         ObjectId::Material { deck, index } => {
             plan.decks.get(deck)?.materials.get(index).map(|m| m.at)
         }
@@ -722,6 +740,7 @@ pub fn move_object(plan: &mut Floorplan, id: ObjectId, to: Vec2) {
             let half = rect.size() * 0.5;
             *rect = sim::Rect { min: tidy(to - half), max: tidy(to + half) };
         }
+        ObjectId::RoofItem(index) => plan.roof.items[index].at = tidy(to),
         ObjectId::Material { deck, index } => {
             let at = closest_wall(plan, deck, false, to);
             let facing = plan.decks[deck].materials[index].facing;
@@ -739,6 +758,7 @@ pub fn remove_object(plan: &mut Floorplan, id: ObjectId) {
         ObjectId::Mount { deck, index } => _ = plan.decks[deck].mounts.remove(index),
         ObjectId::Prop { deck, index } => _ = plan.decks[deck].props.remove(index),
         ObjectId::Stairs(index) => _ = plan.stairs.remove(index),
+        ObjectId::RoofItem(index) => _ = plan.roof.items.remove(index),
         ObjectId::Material { deck, index } => _ = plan.decks[deck].materials.remove(index),
     }
 }
@@ -778,6 +798,7 @@ pub fn turn_object(plan: &mut Floorplan, id: ObjectId) {
             let facing = &mut plan.decks[deck].materials[index].facing;
             *facing = -*facing;
         }
+        ObjectId::RoofItem(index) => plan.roof.items[index].turn += std::f32::consts::FRAC_PI_2,
         ObjectId::Wall { .. } | ObjectId::Mount { .. } => {}
     }
 }

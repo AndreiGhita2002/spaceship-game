@@ -195,6 +195,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   share their corners. All but upright ones are gentle enough to walk on by default (`RoofFace::is_walkable`), but so far nothing collides with roofs,
   and whoever falls onto a ship still lands inside it.
 - They come from the `Floorplan`. `Roof::problems` finds what is wrong with them and where, also for the editor.
+- In the editor the roof is open while `ShipView::roof` is set. Its tools are in `roof.rs` of the editor, and the changes in `roof_plan.rs`,
+  which also makes them on the other side of the ship.
 - Roofs must never depend on what rooms became, or they would show it from outside. They have no damage.
 - `roof.rs` in `render` draws the faces with wedges: about 320 for the usual roof, in every frame where a ship is closed. Its shadow is that of a box as
   high as the roof is on average (`RoofShape::average`), and roofs cast none on themselves.

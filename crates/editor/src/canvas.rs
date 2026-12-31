@@ -6,8 +6,8 @@ use eframe::egui::{
 };
 use glam::{Vec2, vec2};
 use sim::{
-    Floorplan, MachineKind, Mount, Opening, OpeningKind, Prop, PropKind, Segment, Slat, Stairs,
-    StairsKind, WALL_THICKNESS, WallChoice, WallKind,
+    Floorplan, MachineKind, Mount, Opening, OpeningKind, Prop, PropKind, RoofItemKind, Segment,
+    Slat, Stairs, StairsKind, WALL_THICKNESS, WallChoice, WallKind,
 };
 
 use crate::{
@@ -17,11 +17,12 @@ use crate::{
     geometry::{self, Edge, same},
     materials::{self, Side},
     preview,
+    roof::RoofDrag,
     view::{Brush, SELECTED, material_color},
 };
 
 /// How close to things the mouse has to be, in points on the screen.
-const REACH: f32 = 9.0;
+pub const REACH: f32 = 9.0;
 /// The same for things on the hull, but in metres, because they are drawn next to where they are.
 const MOUNT_REACH: f32 = 0.9;
 
@@ -39,6 +40,10 @@ pub enum Tool {
     Paint,
     /// Cuts rooms in two, with two clicks.
     Cut,
+    /// These are for the roof, see `roof.rs`.
+    Raise,
+    RaiseRoom,
+    RoofItem(RoofItemKind),
 }
 
 pub enum Drag {
@@ -65,6 +70,7 @@ pub enum Drag {
         floor: bool,
         last: Vec2,
     },
+    Roof(RoofDrag),
     View,
 }
 
@@ -89,18 +95,25 @@ impl Editor {
             return;
         }
         if pressed(Key::Enter) {
-            self.finish_room();
+            if self.tool == Tool::Raise { self.finish_part() } else { self.finish_room() }
         }
         let delete = pressed(Key::Delete) || pressed(Key::Backspace);
         if delete && self.drawing.pop().is_none() {
             self.delete_selected();
         }
         if let (true, Some(Selection::Object(id))) = (pressed(Key::R), self.selection) {
-            document::turn_object(&mut self.document.plan, id);
+            if self.ship_view.roof {
+                self.turn_on_roof();
+            } else {
+                document::turn_object(&mut self.document.plan, id);
+            }
         }
     }
 
     pub fn delete_selected(&mut self) {
+        if self.ship_view.roof {
+            return self.delete_from_roof();
+        }
         let plan = &mut self.document.plan;
         match self.selection {
             Some(Selection::Corner(id)) => {
@@ -116,7 +129,10 @@ impl Editor {
                 document::remove_object(plan, id);
                 self.selection = None;
             }
-            Some(Selection::Outline(OutlineId::Hull) | Selection::Edge(_)) | None => {}
+            Some(
+                Selection::Outline(OutlineId::Hull | OutlineId::RoofPart(_)) | Selection::Edge(_),
+            )
+            | None => {}
         }
     }
 
@@ -137,6 +153,10 @@ impl Editor {
         brush.grid(self.options.grid);
         brush.ruler();
 
+        if self.mode == Mode::Preview && self.ship_view.roof {
+            self.show_roof(&brush);
+            return self.show_state(&brush);
+        }
         if self.mode == Mode::Preview {
             if let Some(ship) = self.evaluation.ship() {
                 preview::draw(&brush, ship, self.deck);
@@ -147,6 +167,9 @@ impl Editor {
             return;
         }
 
+        if self.ship_view.roof {
+            return self.roof_canvas(ui, &response, &brush);
+        }
         let free = ui.input(|i| i.modifiers.command);
         match self.tool {
             Tool::Select if self.binding => self.pick_camera(&response, free),
@@ -311,7 +334,9 @@ impl Editor {
                     let by = self.snap(from + cursor - start, free, &own) - from;
                     document::move_room(&mut self.document.plan, *deck, *room, by);
                 }
-                Drag::View | Drag::Paint { .. } => self.view.pan(response.drag_delta()),
+                Drag::View | Drag::Paint { .. } | Drag::Roof(_) => {
+                    self.view.pan(response.drag_delta())
+                }
             }
         }
         if response.drag_stopped() {
@@ -492,7 +517,7 @@ impl Editor {
         found.map(ObjectId::Stairs)
     }
 
-    fn to_grid(&self, at: Vec2, free: bool) -> Vec2 {
+    pub fn to_grid(&self, at: Vec2, free: bool) -> Vec2 {
         if self.options.snap_to_grid && !free {
             (at / self.options.grid).round() * self.options.grid
         } else {
@@ -545,6 +570,7 @@ impl Editor {
             Tool::Mount(_) => document::closest_wall(plan, deck, true, self.to_grid(at, free)),
             Tool::Cut => document::closest_wall(plan, deck, false, self.snap(at, free, &[])),
             Tool::Prop(_) | Tool::Stairs(_) | Tool::Select | Tool::Paint => self.to_grid(at, free),
+            Tool::Raise | Tool::RaiseRoom | Tool::RoofItem(_) => self.to_grid(at, free),
         }
     }
 
@@ -747,6 +773,7 @@ fn place(
 ) -> Option<ObjectId> {
     let id = match tool {
         Tool::Select | Tool::Room | Tool::Paint | Tool::Cut => return None,
+        Tool::Raise | Tool::RaiseRoom | Tool::RoofItem(_) => return None,
         Tool::Opening(kind) => {
             let width = match kind {
                 OpeningKind::Door => 1.8,

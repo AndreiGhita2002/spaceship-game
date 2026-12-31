@@ -41,6 +41,15 @@ pub fn opening_name(kind: OpeningKind) -> &'static str {
 impl Editor {
     pub fn tools(&mut self, ui: &mut Ui) {
         ui.heading("Tools");
+        if self.ship_view.roof {
+            self.roof_tools(ui);
+        } else {
+            self.deck_tools(ui);
+        }
+        self.tools_below(ui);
+    }
+
+    fn deck_tools(&mut self, ui: &mut Ui) {
         let mut tool = |ui: &mut Ui, tool: Tool, name: &str, hint: &str| {
             if ui.selectable_label(self.tool == tool, name).on_hover_text(hint).clicked() {
                 self.tool = tool;
@@ -93,15 +102,22 @@ impl Editor {
                 tool(ui, Tool::Stairs(kind), &format!("{kind:?}"), hint);
             }
         });
+    }
 
+    fn tools_below(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.heading("Decks");
+        let roof = ui.selectable_label(self.ship_view.roof, "Roof");
+        if roof.on_hover_text("What is on top of the ship").clicked() {
+            self.show_roof_plan();
+        }
         for deck in 0..self.document.plan.decks.len() {
             let name = match deck {
                 0 => "Deck 0 (top)".into(),
                 _ => format!("Deck {deck}"),
             };
-            if ui.selectable_label(self.deck == deck, name).clicked() {
+            let on = self.deck == deck && !self.ship_view.roof;
+            if ui.selectable_label(on, name).clicked() {
                 self.show_deck(deck);
             }
         }
@@ -186,10 +202,12 @@ impl Editor {
             return self.materials(ui);
         }
         match self.selection {
+            None if self.ship_view.roof => self.roof_properties(ui),
             None => _ = ui.label("Nothing is selected"),
             Some(Selection::Outline(id)) => self.outline_properties(ui, id),
             Some(Selection::Corner(id)) => self.corner_properties(ui, id),
             Some(Selection::Edge(id)) => self.edge_properties(ui, id),
+            Some(Selection::Object(ObjectId::RoofItem(item))) => self.item_properties(ui, item),
             Some(Selection::Object(id)) => self.object_properties(ui, id),
         }
         let hull = matches!(
@@ -215,6 +233,7 @@ impl Editor {
                 ui.separator();
                 self.roof_properties(ui);
             }
+            OutlineId::RoofPart(part) => self.part_properties(ui, part),
             OutlineId::Room { deck, room } => {
                 ui.heading(format!("Room {room}"));
                 ui.label("The seed picks one of these:");
@@ -253,6 +272,9 @@ impl Editor {
 
     fn corner_properties(&mut self, ui: &mut Ui, id: CornerId) {
         ui.heading("Corner");
+        if let OutlineId::RoofPart(_) = id.outline {
+            return self.part_corner_properties(ui, id);
+        }
         let plan = &mut self.document.plan;
         let shared = document::shared_corners(plan, id);
         let Some(mut at) = document::corner(plan, id).map(|c| c.at) else { return };
@@ -265,6 +287,9 @@ impl Editor {
 
     fn edge_properties(&mut self, ui: &mut Ui, id: CornerId) {
         ui.heading("Edge");
+        if let OutlineId::RoofPart(_) = id.outline {
+            return self.part_edge_properties(ui, id);
+        }
         let together = self.options.together;
         let Some(edge) = document::edge(&self.document.plan, id) else { return };
         // Bending can cut the edge into pieces, so meanwhile this is not the bend of the first one.
@@ -436,7 +461,7 @@ impl Editor {
                     stairs.rect = sim::Rect { min: middle - half, max: middle + half };
                 }
             }
-            ObjectId::Material { .. } => {}
+            ObjectId::Material { .. } | ObjectId::RoofItem(_) => {}
         }
         if let ObjectId::Material { deck, index } = id {
             ui.heading("Material");
@@ -559,12 +584,13 @@ fn shared_with(ui: &mut Ui, this: CornerId, ids: impl Iterator<Item = CornerId>)
     for other in ids.filter(|id| *id != this) {
         ui.label(match other.outline {
             OutlineId::Hull => "Shared with the hull".into(),
+            OutlineId::RoofPart(part) => format!("Shared with raised part {part}"),
             OutlineId::Room { deck, room } => format!("Shared with room {room} on deck {deck}"),
         });
     }
 }
 
-fn place(ui: &mut Ui, at: &mut Vec2) -> bool {
+pub fn place(ui: &mut Ui, at: &mut Vec2) -> bool {
     ui.horizontal(|ui| {
         let field = |ui: &mut Ui, name: &str, value: &mut f32| {
             ui.label(name);

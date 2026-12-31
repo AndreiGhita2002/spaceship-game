@@ -76,6 +76,8 @@ pub struct Options {
     pub together: bool,
     pub show_above: bool,
     pub show_below: bool,
+    /// Changes to the roof are made on both sides of the ship.
+    pub both_sides: bool,
     /// Builds the ship after every change, and not only when asked.
     pub automatic: bool,
 }
@@ -151,6 +153,7 @@ impl Editor {
                 together: true,
                 show_above: false,
                 show_below: true,
+                both_sides: true,
                 automatic: true,
             },
             mode: Mode::Plan,
@@ -305,6 +308,12 @@ impl Editor {
         self.deck = self.deck.min(plan.decks.len().saturating_sub(1));
         self.selection =
             self.selection.filter(|s| s.exists(plan) && s.deck().is_none_or(|d| d == self.deck));
+        let roof = self.ship_view.roof;
+        self.selection = self.selection.filter(|s| s.is_on_roof() == roof);
+        if self.tool.is_for_roof() != roof && self.tool != Tool::Select {
+            self.tool = Tool::Select;
+            self.drawing.clear();
+        }
         let screen = match self.selection {
             Some(Selection::Object(id)) => document::camera_of(plan, id).is_some(),
             _ => false,
@@ -317,6 +326,14 @@ impl Editor {
             self.deck = deck;
             self.drawing.clear();
         }
+        self.ship_view.roof = false;
+        self.keep_valid();
+    }
+
+    pub fn show_roof_plan(&mut self) {
+        self.show_deck(0);
+        self.drawing.clear();
+        self.ship_view.roof = true;
         self.keep_valid();
     }
 
@@ -327,6 +344,9 @@ impl Editor {
         };
         let deck = selection.deck().or(stairs.map(|s| s.upper_deck));
         self.show_deck(deck.unwrap_or(self.deck));
+        if selection.is_on_roof() {
+            self.show_roof_plan();
+        }
         self.selection = Some(selection);
         self.tool = Tool::Select;
         self.binding = false;

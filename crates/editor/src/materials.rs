@@ -292,7 +292,7 @@ fn follow(
     let rank = |(id, edge): &(CornerId, Edge)| {
         let own = edge.direction(edge.closest(middle).along).perp().dot(facing) > 0.0;
         match id.outline {
-            OutlineId::Hull => 1,
+            OutlineId::Hull | OutlineId::RoofPart(_) => 1,
             OutlineId::Room { .. } if own => 0,
             OutlineId::Room { .. } => 2,
         }

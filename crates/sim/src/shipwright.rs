@@ -5,8 +5,8 @@ use glam::Vec2;
 
 use crate::{
     Choice, Corner, Deck, DeckPlan, Finish, Floorplan, Gates, Hatch, Layout, MachineKind,
-    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, RoofPlace, Room, RoomKind, Segment,
-    Slat, WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
+    MachineSpot, NavPoint, Opening, OpeningKind, Rect, Rng, RoofPlace, RoofShape, Room, RoomKind,
+    Segment, Slat, WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
     furnish::furnish,
     layout::{Gap, SEGMENT},
     shapes,
@@ -117,6 +117,11 @@ impl Floorplan {
     /// All that is wrong with its roof, as long as the hull works.
     pub fn roof_problems(&self) -> Vec<(RoofPlace, String)> {
         self.roof.problems(&points(&trace(&self.outline)))
+    }
+
+    /// How its roof will be, whatever the rooms become. It has to have no `problem`.
+    pub fn roof_shape(&self) -> RoofShape {
+        self.roof.shape(&points(&trace(&self.outline)))
     }
 
     fn check(&self) -> Result<(), String> {

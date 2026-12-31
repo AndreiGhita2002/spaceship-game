@@ -265,7 +265,7 @@ impl Brush<'_> {
     }
 
     /// The corners of an outline as squares, and handles to bend its edges as circles.
-    fn handles(&self, plan: &Floorplan, id: OutlineId, selection: Selection) {
+    pub fn handles(&self, plan: &Floorplan, id: OutlineId, selection: Selection) {
         let Some(outline) = outline(plan, id) else { return };
         for (index, corner) in outline.iter().enumerate() {
             let id = CornerId { outline: id, index };
