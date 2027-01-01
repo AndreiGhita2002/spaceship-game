@@ -165,6 +165,8 @@ pub struct Game {
     elevation: f32,
     /// What the player stood on last time, and how it was turned.
     stood_on: Option<(Entity, f32)>,
+    /// They were on the roof, and got onto the wall with keys that still mean walking. Those do nothing until they are let go.
+    off_roof: (bool, bool),
     orbit: Orbit,
     /// 0 where the player is safe, 1 elsewhere, and in between for a moment after a change.
     danger: f32,
@@ -230,6 +232,7 @@ impl Game {
             unsimulated: 0.0,
             elevation: 0.0, // set every frame
             stood_on: None,
+            off_roof: (false, false),
             orbit: Orbit::default(),
             danger,
             focus: None,
@@ -405,9 +408,11 @@ impl Game {
             _ => Vec2::from_angle(CAMERA_YAW + self.turning).rotate(input.walking()),
         };
         let biome = self.world().biome;
+        let climb = self.along_wall(input.walking());
         let events = self.client.send(PlayerInput {
             movement,
             turn: input.turning(),
+            climb,
             aim: aiming.facing,
             slope: aiming.slope,
             sight: aiming.sight,
@@ -602,7 +607,14 @@ impl Game {
     }
 
     /// Climbing for what the player presses. As the screen shows it, also when they look at the wall from behind.
-    fn along_wall(&self, keys: Vec2) -> Vec2 {
+    fn along_wall(&mut self, keys: Vec2) -> Vec2 {
+        let (me, (was_on_roof, held)) = (self.me(), self.off_roof);
+        let climbs = self.world().is_climbing(me) && !self.world().is_on_roof(me);
+        let held = climbs && keys != Vec2::ZERO && (was_on_roof || held);
+        self.off_roof = (self.world().is_on_roof(me), held);
+        if held {
+            return Vec2::ZERO;
+        }
         let behind = self.wall_ahead().is_some_and(|wall| {
             Vec2::from_angle(self.orbit.yaw() + FRAC_PI_2).dot(Vec2::from_angle(wall)) < -0.1
         });

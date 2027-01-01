@@ -326,7 +326,7 @@ impl Body {
 
     /// Not on any floor, and nothing that is let go here stays.
     pub fn is_overboard(&self) -> bool {
-        self.climb.is_some() || self.is_lost()
+        self.climb.is_some_and(|climb| !climb.inside) || self.is_lost()
     }
 
     /// Falling where there is no floor. The height then goes below 0.

@@ -225,7 +225,7 @@ impl World {
         let from = self.entities.places[person];
         let body = &mut self.entities.bodies[person];
         let ahead = (to.pos - from.pos).normalize_or(Vec2::from_angle(body.facing));
-        body.climb = Some(Climb { z, out: -ahead, into: Some(to) });
+        body.climb = Some(Climb { z, out: -ahead, into: Some(to), inside: false });
         body.rise = 0.0;
         self.hover(person, from, z);
     }

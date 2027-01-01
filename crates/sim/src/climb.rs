@@ -5,8 +5,8 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DECK_HEIGHT, DT, Gates, HANDS, Layout, Phase, Place, PlayerInput, Role, Tumble, WALL_THICKNESS,
-    World,
+    DECK_HEIGHT, DT, Gates, HANDS, Layout, Line, MachineKind, Phase, Place, PlayerInput, Rect,
+    Role, Slat, Stairs, StairsKind, Tumble, WALL_THICKNESS, World,
     entities::Plan,
     layout::CLIMBING,
     limbs::Fall,
@@ -18,6 +18,16 @@ use crate::{
 pub const HANGING: f32 = 0.35;
 /// How far away from the middle of someone the hull may be for them to grab it, in metres.
 const REACH: f32 = 1.3;
+/// The same for rungs, for those who jump at them.
+const FAR_REACH: f32 = 1.9;
+/// How far beside rungs people get hold of them, walking and jumping, in metres.
+const BESIDE_RUNGS: [f32; 2] = [0.6, 1.3];
+/// Whoever walks over an edge beside rungs takes them if it is further down than this, in metres.
+const DEEP: f32 = 0.5;
+/// How far away ladders inside can be, for those who walk against them and those who jump, in metres.
+const LADDER_REACH: [f32; 2] = [0.6, 1.3];
+/// Nobody gets onto the very ends of a ladder that way. 0 is the top and 1 the bottom.
+const LADDER_ENDS: [f32; 2] = [0.08, 0.92];
 /// How fast people pull themselves to where they hang, and through holes, in metres per second.
 const PULLING: f32 = 2.6;
 /// Of the chest above the feet. The deck beside it is the one that they are at.
@@ -47,6 +57,8 @@ pub struct Climb {
     pub out: Vec2,
     /// On the way back in, to this floor, or over something to this place on the roof.
     pub into: Option<Place>,
+    /// On the way onto a ladder inside, so they were never out on the hull.
+    pub inside: bool,
 }
 
 /// A place to hang on.
@@ -160,7 +172,7 @@ impl World {
 
     /// The hull of a ship close to a point in the space of `on`, and where that is in the space of the ship.
     /// Only from outside.
-    fn hull_near(&self, on: Entity, at: Vec3) -> Option<(Entity, Vec3)> {
+    fn hull_near(&self, on: Entity, at: Vec3, reach: f32) -> Option<(Entity, Vec3)> {
         let entities = &self.entities;
         let at = entities.frames[on].to_world(at);
         let ships = (&entities.ships, &entities.frames, &entities.structures).join();
@@ -173,7 +185,7 @@ impl World {
             let height = bottom(layout) - LAST_CHANCE..rim + above;
             let away = shapes::nearest(&layout.outline, local.truncate()).distance;
             // Those in a hole of the hull are just outside of its middle.
-            let close = (-0.01..REACH + WALL_THICKNESS * 0.5).contains(&away);
+            let close = (-0.01..reach + WALL_THICKNESS * 0.5).contains(&away);
             (close && height.contains(&local.z)).then_some((away, ship, local))
         });
         near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, ship, at)| (ship, at))
@@ -181,7 +193,11 @@ impl World {
 
     /// Holds on to the hull at this place, if there is one. `at` is relative to what they are on.
     pub(crate) fn grab(&mut self, person: Entity, at: Vec3) -> bool {
-        let Some((ship, at)) = self.hull_near(self.entities.places[person].on, at) else {
+        self.grab_within(person, at, REACH)
+    }
+
+    fn grab_within(&mut self, person: Entity, at: Vec3, reach: f32) -> bool {
+        let Some((ship, at)) = self.hull_near(self.entities.places[person].on, at, reach) else {
             return false;
         };
         let structure = &self.entities.structures[ship];
@@ -189,7 +205,7 @@ impl World {
         let hold = hold(structure, deck, at.truncate(), None);
         self.free_a_hand(person);
         let body = &mut self.entities.bodies[person];
-        body.climb = Some(Climb { z: at.z, out: hold.out, into: None });
+        body.climb = Some(Climb { z: at.z, out: hold.out, into: None, inside: false });
         (body.tumble, body.rise, body.cycle) = (None, 0.0, None);
         self.hover(person, Place { on: ship, deck, pos: at.truncate() }, at.z);
         self.entities.bodies[person].vel = Vec2::ZERO;
@@ -217,18 +233,25 @@ impl World {
         fall: Fall,
     ) -> bool {
         let body = &self.entities.bodies[person];
-        if !body.crouching || !self.in_control(person) || body.climb.is_some() {
+        if !self.in_control(person) || body.climb.is_some() {
             return false;
         }
         let from = self.entities.places[person];
         let z = self.feet_z(person);
+        if self.is_at_rungs(person, step, to, fall) {
+            let at = if fall == Fall::None { from } else { to };
+            return self.grab_within(person, at.pos.extend(z), FAR_REACH);
+        }
+        if !body.crouching {
+            return false;
+        }
         match fall {
             Fall::Out(_) => self.grab(person, to.pos.extend(z)),
             Fall::None if to.on == from.on && step.length() > 1e-3 => {
                 let ahead = step.normalize();
                 let blocked = (to.pos - from.pos).dot(ahead) < step.length() * 0.3;
                 let against =
-                    self.hull_near(from.on, from.pos.extend(z)).is_some_and(|(ship, at)| {
+                    self.hull_near(from.on, from.pos.extend(z), REACH).is_some_and(|(ship, at)| {
                         let entities = &self.entities;
                         let near = shapes::nearest(
                             &entities.structures[ship].layout.outline,
@@ -244,11 +267,97 @@ impl World {
         }
     }
 
+    /// Does this step take someone to rungs on the outside of a ship: against them, over an edge beside them, or
+    /// anywhere close in a jump?
+    fn is_at_rungs(&self, person: Entity, step: Vec2, to: Place, fall: Fall) -> bool {
+        let from = self.entities.places[person];
+        let jumps = self.entities.bodies[person].in_air();
+        let Some(ahead) = step.try_normalize() else { return false };
+        let (at, least) = match fall {
+            Fall::None if jumps => (from.pos, 0.3),
+            Fall::None if (to.pos - from.pos).dot(ahead) < step.length() * 0.3 => (from.pos, 0.5),
+            Fall::None => return false,
+            Fall::Onto(drop) if drop < DEEP => return false,
+            // Those who jump away from the ship want to get away.
+            Fall::Onto(_) | Fall::Out(_) => (to.pos, if jumps { -0.3 } else { -1.1 }),
+        };
+        self.towards_rungs(person, at, ahead, jumps).is_some_and(|towards| towards > least)
+    }
+
+    /// How directly someone at `at` moves towards the hull, from -1 to 1, if there are rungs that they can reach.
+    fn towards_rungs(&self, person: Entity, at: Vec2, ahead: Vec2, jumps: bool) -> Option<f32> {
+        let on = self.entities.places[person].on;
+        let z = self.feet_z(person);
+        let reach = if jumps { FAR_REACH } else { REACH };
+        let (ship, at) = self.hull_near(on, at.extend(z), reach)?;
+        let structure = &self.entities.structures[ship];
+        let beside = BESIDE_RUNGS[usize::from(jumps)];
+        structure.rungs_beside(at.truncate(), at.z, beside)?;
+        let out = shapes::nearest(&structure.layout.outline, at.truncate()).normal;
+        let [ours, theirs] = [on, ship].map(|on| self.entities.frames[on]);
+        Some(-theirs.turn_to_local(ours.turn_to_world(ahead)).dot(out))
+    }
+
+    /// Gets hold of a ladder inside that someone walks against, jumps at, or would fall down beside. Walking up to
+    /// its ends works without this, as it is a floor.
+    pub(crate) fn grab_ladder(
+        &mut self,
+        person: Entity,
+        step: Vec2,
+        to: Place,
+        fall: Fall,
+    ) -> bool {
+        let (from, body) = (self.entities.places[person], &self.entities.bodies[person]);
+        let Some(ahead) = step.try_normalize() else { return false };
+        let layout = &self.entities.structures[from.on].layout;
+        if !self.in_control(person)
+            || body.climb.is_some()
+            || layout.stairs_at(from.deck, from.pos).is_some()
+        {
+            return false;
+        }
+        let jumps = body.in_air();
+        let falls = matches!(fall, Fall::Onto(_));
+        let stuck = (to.pos - from.pos).dot(ahead) < step.length() * 0.3;
+        if !jumps && !falls && !stuck {
+            return false;
+        }
+        let z = self.feet_z(person);
+        let here = |ladder: &&Stairs| {
+            let Rect { min, max } = ladder.rect;
+            let way = from.pos.clamp(min, max) - from.pos;
+            ladder.kind == StairsKind::Ladder
+                && (ladder.upper_deck == from.deck || ladder.upper_deck + 1 == from.deck)
+                && way.length() < LADDER_REACH[usize::from(jumps)]
+                && way.normalize_or(ahead).dot(ahead) > if jumps { 0.3 } else { 0.6 }
+                && (!falls || jumps || ladder.rect.grow(0.05).contains(to.pos))
+        };
+        let Some(ladder) = layout.stairs.iter().find(here) else { return false };
+        // At the height that they are at.
+        let top = Layout::deck_z(ladder.upper_deck);
+        let progress = ((top - z) / DECK_HEIGHT).clamp(LADDER_ENDS[0], LADDER_ENDS[1]);
+        let length = ladder.rect.size().dot(ladder.down.abs());
+        let pos = ladder.rect.center() + ladder.down * (progress - 0.5) * length;
+        let deck = ladder.upper_deck + usize::from(progress > 0.5);
+        let into = Place { deck, pos, ..from };
+        // Not through walls.
+        let chest = |pos: Vec2, z: f32| pos.extend(z + CHEST);
+        let goal = chest(pos, top - progress * DECK_HEIGHT);
+        let space = self.space(&self.entities.frames[from.on]);
+        if !space.is_clear(chest(from.pos, z), goal, Line::Shot { past: None }) {
+            return false;
+        }
+        let body = &mut self.entities.bodies[person];
+        body.climb = Some(Climb { z, out: -ahead, into: Some(into), inside: true });
+        (body.rise, body.vel) = (0.0, Vec2::ZERO);
+        true
+    }
+
     /// Would someone who falls get hold of the hull now?
     pub fn can_grab(&self, person: Entity) -> bool {
         let place = self.entities.places[person];
         self.entities.bodies[person].is_lost()
-            && self.hull_near(place.on, place.pos.extend(self.feet_z(person))).is_some()
+            && self.hull_near(place.on, place.pos.extend(self.feet_z(person)), REACH).is_some()
     }
 
     /// Would someone get out onto the hull if they crouched and went over the edge beside them?
@@ -265,7 +374,7 @@ impl World {
             let step = Vec2::from_angle(i as f32 * std::f32::consts::FRAC_PI_4) * LOOK;
             let (to, fall) = self.advance(person, step);
             matches!(fall, Fall::Out(_))
-                && self.hull_near(from.on, to.pos.extend(self.feet_z(person))).is_some()
+                && self.hull_near(from.on, to.pos.extend(self.feet_z(person)), REACH).is_some()
         })
     }
 
@@ -356,7 +465,14 @@ pub(crate) fn step(world: &mut World, person: Entity, input: &PlayerInput) {
     let settled = within.clamp(lowest, highest);
     z = within + (settled - within).clamp(-PULLING * DT, PULLING * DT);
 
-    let to = from.pos + climb.out.perp() * wanted.x;
+    let mut to = from.pos + climb.out.perp() * wanted.x;
+    if wanted.x == 0.0
+        && wanted.y != 0.0
+        && let Some(off) = structure.rungs_beside(from.pos, climb.z, BESIDE_RUNGS[1])
+    {
+        // Onto the rungs, for those who only just got hold of the hull beside them.
+        to -= off.clamp_length_max(speed);
+    }
     let mut deck = deck_at(layout, z);
     let mut hold = hold(structure, deck, to, Some(climb.out));
     if deck != from.deck && hold.pos.distance(to) > OVERHANG {
@@ -370,7 +486,7 @@ pub(crate) fn step(world: &mut World, person: Entity, input: &PlayerInput) {
     let before = world.entities.bodies[person].height;
     world.hover(person, Place { deck, pos, ..from }, z);
     let body = &mut world.entities.bodies[person];
-    body.climb = Some(Climb { z, out: hold.out, into: None });
+    body.climb = Some(Climb { z, out: hold.out, into: None, inside: false });
     if at_top {
         world.climb_over(person);
     }
@@ -456,7 +572,8 @@ fn go_in(world: &mut World, person: Entity, climb: Climb, to: Place) {
     let structure = &world.entities.structures[to.on];
     let floor = structure.nav.height(to.point());
     if structure.nav.floor_at(to.pos.extend(floor), 0.1, world.gates(to.on)).is_none() {
-        world.entities.bodies[person].climb = Some(Climb { into: None, ..climb });
+        let out = Climb { into: None, ..climb };
+        world.entities.bodies[person].climb = (!climb.inside).then_some(out);
         return;
     }
     let way = to.pos.extend(floor) - from.pos.extend(climb.z);
@@ -483,6 +600,16 @@ pub(crate) fn last_chances(world: &mut World, person: Entity, input: &PlayerInpu
     } else if !body.crouching && (!world.is_dangling(person) || world.has_recovered(person)) {
         let at = world.entities.places[person].pos.extend(world.feet_z(person));
         world.grab(person, at);
+        return;
+    }
+    // Rungs are easy to get hold of, for those who fly towards them.
+    let (at, vel) = (world.entities.places[person].pos, world.entities.bodies[person].vel);
+    if world.alive(person)
+        && !world.is_dangling(person)
+        && let Some(ahead) = vel.try_normalize()
+        && world.towards_rungs(person, at, ahead, true).is_some_and(|towards| towards > 0.2)
+    {
+        world.grab_within(person, at.extend(world.feet_z(person)), FAR_REACH);
     }
 }
 

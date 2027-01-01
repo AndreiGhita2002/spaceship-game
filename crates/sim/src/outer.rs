@@ -274,12 +274,22 @@ impl Plan {
 
     /// Are there rungs beside someone who hangs at `pos`, with their feet at this height?
     pub(crate) fn has_rungs(&self, pos: Vec2, feet: f32) -> bool {
-        self.outer.iter().filter(|shape| shape.kind == OuterKind::Rungs).any(|shape| {
+        self.rungs_beside(pos, feet, BESIDE).is_some()
+    }
+
+    /// How far someone is beside the middle of rungs, up to `reach`, along the hull.
+    pub(crate) fn rungs_beside(&self, pos: Vec2, feet: f32, reach: f32) -> Option<Vec2> {
+        let rungs = self.outer.iter().filter(|shape| shape.kind == OuterKind::Rungs);
+        let near = rungs.filter_map(|shape| {
             let (off, [low, high]) = (pos - shape.middle, shape.heights());
-            off.dot(shape.up).abs() < BESIDE
-                && (0.0..1.5).contains(&off.dot(shape.out))
-                && (low - 1.4..high).contains(&feet)
-        })
+            let along = off.dot(shape.up);
+            (along.abs() < reach
+                && (-0.1..2.2).contains(&off.dot(shape.out))
+                // Also from the floor at the top.
+                && (low - 1.4..high + 0.4).contains(&feet))
+            .then_some(shape.up * along)
+        });
+        near.min_by(|a, b| a.length().total_cmp(&b.length()))
     }
 
     /// Someone on outer stairs who wants to go to `goal`, where there are none. Is there a wall?

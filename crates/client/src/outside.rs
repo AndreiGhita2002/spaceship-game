@@ -64,7 +64,7 @@ pub fn prompt(world: &World, me: Entity) -> Option<String> {
     if !world.alive(me) {
         return None;
     }
-    if body.climb.is_some() && !world.is_on_roof(me) {
+    if body.climb.is_some_and(|climb| !climb.inside) && !world.is_on_roof(me) {
         if world.way_in(me).is_some() {
             return Some(format!("[{INTERACT_NAME}] Climb in"));
         }

@@ -229,3 +229,140 @@ fn ships_with_stairs_can_still_be_left_over_the_ramp() {
     let place = world.entities.places[me];
     assert!(place.on != ship && world.in_control(me), "{place:?}");
 }
+
+/// Beside the usual ship, whose rungs are at 6, -4, on the platform. `x` and `y` are relative to the ship.
+fn on_platform(x: f32, y: f32) -> (World, Entity) {
+    let mut world = World::demo(7);
+    world.entities.debris = Store::default();
+    let platform = world.surfaces().next().unwrap();
+    world.join(P1);
+    let me = world.player(P1).unwrap();
+    let pos = vec2(x, y) - world.entities.frames[platform].pos.truncate();
+    world.entities.places[me] = Place { on: platform, deck: 0, pos };
+    (world, me)
+}
+
+fn jump_to(x: f32, y: f32) -> PlayerInput {
+    PlayerInput { jump: true, ..walk(x, y) }
+}
+
+#[test]
+fn people_grab_rungs_by_walking_or_jumping_at_them() {
+    // Walking over the gap between the platform and the ship.
+    for (y, holds) in [(-4.0, true), (-4.5, true), (-6.0, false), (-1.0, false)] {
+        let (mut world, me) = on_platform(7.6, y);
+        run(&mut world, 1.0, &walk(-1.0, 0.0));
+        assert_eq!(world.is_climbing(me), holds, "walking at {y}");
+    }
+    // Jumping reaches further.
+    for (y, holds) in [(-4.0, true), (-5.1, true), (-2.9, true), (-6.0, false), (-1.0, false)] {
+        let (mut world, me) = on_platform(8.0, y);
+        run(&mut world, 0.01, &jump_to(-1.0, 0.0));
+        run(&mut world, 1.0, &walk(-1.0, 0.0));
+        assert_eq!(world.is_climbing(me), holds, "jumping at {y}");
+        if holds {
+            // They end up on the rungs, on the way up.
+            run(&mut world, 1.0, &climb(0.0, 1.0));
+            assert!(world.is_on_rungs(me), "{y}");
+            let place = world.entities.places[me];
+            assert!((place.pos.y + 4.0).abs() < 0.1, "{y}: {place:?}");
+        }
+    }
+    // Neither does anything for those who go past or away.
+    let (mut world, me) = on_platform(7.6, -6.0);
+    run(&mut world, 1.0, &walk(0.0, 1.0));
+    assert!(!world.is_climbing(me) && world.in_control(me));
+    let (mut world, me) = on_platform(7.6, -4.0);
+    run(&mut world, 0.01, &jump_to(1.0, 0.0));
+    run(&mut world, 0.5, &walk(1.0, 0.0));
+    assert!(!world.is_climbing(me));
+}
+
+#[test]
+fn rungs_can_be_left_by_jumping() {
+    let (mut world, me) = on_platform(7.6, -4.0);
+    run(&mut world, 1.0, &walk(-1.0, 0.0));
+    run(&mut world, 0.5, &climb(0.0, 1.0));
+    assert!(world.is_on_rungs(me));
+    run(&mut world, 0.01, &PlayerInput { jump: true, ..climb(0.0, 1.0) });
+    for _ in 0..30 {
+        run(&mut world, 0.02, &climb(0.0, 1.0));
+        assert!(!world.is_climbing(me), "they let go");
+    }
+}
+
+#[test]
+fn people_who_walk_off_the_roof_at_rungs_hold_on_to_them() {
+    for (y, holds) in [(-6.2, true), (-5.8, true), (-1.0, false)] {
+        let (mut world, me) = freighter();
+        put(&mut world, me, Layout::ROOF, -5.5, y);
+        for _ in 0..100 {
+            run(&mut world, 0.02, &walk(-1.0, 0.0));
+            if world.entities.bodies[me].is_overboard() {
+                break;
+            }
+        }
+        assert_eq!(world.is_climbing(me), holds, "{y}");
+    }
+    // Jumping off is still possible.
+    let (mut world, me) = freighter();
+    put(&mut world, me, Layout::ROOF, -6.3, -6.2);
+    run(&mut world, 0.01, &jump_to(-1.0, 0.0));
+    run(&mut world, 0.6, &walk(-1.0, 0.0));
+    assert!(!world.is_climbing(me) && world.entities.bodies[me].is_lost());
+}
+
+#[test]
+fn people_grab_ladders_inside_from_every_side() {
+    let (world, _) = freighter();
+    let layout = &world.entities.structures[world.spawn.on].layout;
+    let ladder = *layout.stairs.iter().find(|s| s.kind == StairsKind::Ladder).unwrap();
+    let middle = ladder.rect.center();
+    for deck in [0, 1] {
+        for (way, far) in
+            [(ladder.down, 0.3), (-ladder.down, 0.3), (Vec2::X, 0.45), (Vec2::NEG_X, 0.45)]
+        {
+            for jumps in [false, true] {
+                let (mut world, me) = freighter();
+                let back = far + if jumps { 1.1 } else { 0.7 };
+                let start = middle - way * back;
+                let nav = &world.entities.structures[world.spawn.on].nav;
+                let at = NavPoint { deck, pos: start };
+                // There may be a wall.
+                if nav.nearest(at).pos.distance(start) > 0.01 {
+                    continue;
+                }
+                put(&mut world, me, deck, start.x, start.y);
+                if jumps {
+                    run(&mut world, 0.01, &jump_to(way.x, way.y));
+                }
+                let mut grabbed = false;
+                let mut last = world.feet_z(me);
+                for _ in 0..50 {
+                    run(&mut world, 0.01, &walk(way.x, way.y));
+                    let (place, feet) = (world.entities.places[me], world.feet_z(me));
+                    assert!(world.in_control(me) && (feet - last).abs() < 0.25, "{last} to {feet}");
+                    assert!(
+                        !world.is_outside_ship(me) && !world.entities.bodies[me].is_overboard()
+                    );
+                    last = feet;
+                    grabbed |= layout_has(&world, place);
+                }
+                println!("{deck} {way} {jumps}: {last}");
+                assert!(
+                    grabbed,
+                    "deck {deck}, {way}, jumps: {jumps}, {:?}",
+                    world.entities.places[me]
+                );
+                // Nobody fell to the floor below.
+                assert!(deck == 1 || last > -2.4, "{way} {jumps}: {last}");
+            }
+        }
+    }
+}
+
+/// On a ladder?
+fn layout_has(world: &World, place: Place) -> bool {
+    let layout = &world.entities.structures[place.on].layout;
+    layout.stairs_at(place.deck, place.pos).is_some_and(|s| s.kind == StairsKind::Ladder)
+}

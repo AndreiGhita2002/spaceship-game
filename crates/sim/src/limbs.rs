@@ -376,6 +376,7 @@ impl World {
         let back = push.dot(Vec2::from_angle(body.facing)) < 0.0;
         body.tumble = Some(Tumble { phase: Phase::Falling, since, back });
         (body.vel, body.rise, body.crouching) = (push, up, false);
+        body.climb = None;
     }
 
     /// Moves someone who may fall over an edge.

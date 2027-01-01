@@ -318,7 +318,7 @@ fn go(world: &mut World, person: Entity, step: Vec2) {
             (to, fall) = further;
         }
     }
-    if world.grab_from_floor(person, step, to, fall) {
+    if world.grab_ladder(person, step, to, fall) || world.grab_from_floor(person, step, to, fall) {
         return;
     }
     let on_roof = from.deck == Layout::ROOF && to.deck == Layout::ROOF;

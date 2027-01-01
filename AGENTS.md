@@ -238,6 +238,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `OuterWay` (`outer.rs`) is rungs or stairs on the hull, from one deck up to the next one or the roof, in `Floorplan::outer_ways` and in the
   `Layout`. `OuterShape` is where it is, for walking, drawing and the editor. Looks are placeholders (`Scene::add_outer_way`).
 - Rungs are as fast as ladders and easier to hold on to in a crash (`World::is_on_rungs`). The rest of the hull can still be climbed.
+- People grab rungs without crouching: by walking against them or over an edge beside them, also from the roof, and from further away by jumping or falling
+  towards them (`World::is_at_rungs`). Ladders inside are grabbed from any side in the same way (`World::grab_ladder`), but without getting
+  out onto the hull (`Climb::inside`). How far that reaches is at the start of `climb.rs`. After walking off the roof, keys do nothing until they are let go
+  (`Game::off_roof`), or people would climb right back up.
 - Stairs are slopes in the navmesh, only along straight walls. Their ends connect to other stairs and to ramps on the same wall within a few metres.
   People don't walk over their railing (`World::is_held_by_railing`), but jump, climb or are thrown over it. They are part of the
   shell of the ship, but don't stop shots or climbers, and have no damage.

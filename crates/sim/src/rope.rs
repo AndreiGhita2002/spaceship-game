@@ -106,7 +106,8 @@ impl World {
     pub fn wall_beside(&self, person: Entity) -> Option<Vec2> {
         let body = self.entities.bodies.get(person)?;
         // Not those who only climb over something on the roof.
-        let climb = body.climb.filter(|_| !self.is_on_roof(person)).map(|climb| climb.out);
+        let climb = body.climb.filter(|climb| !climb.inside && !self.is_on_roof(person));
+        let climb = climb.map(|climb| climb.out);
         let rope = self.entities.ropes.get(person).filter(|rope| rope.caught.is_some());
         climb.or_else(|| Some(rope?.hooks.last()?.out))
     }

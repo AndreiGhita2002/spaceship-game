@@ -302,7 +302,7 @@ fn each_side_of_a_segment_can_have_a_material() {
 }
 
 #[test]
-fn ladders_are_climbed_slowly_from_their_ends() {
+fn ladders_are_climbed_slowly() {
     let layout = Floorplan::demo().build(1).unwrap();
     let ladder = *layout.stairs.iter().find(|s| s.kind == sim::StairsKind::Ladder).unwrap();
     let mut world = World::with_ship(1, layout);
@@ -330,7 +330,7 @@ fn ladders_are_climbed_slowly_from_their_ends() {
         let time = climb(way, goal);
         assert!((1.0..3.0).contains(&time), "it took {time} s to {goal}");
     }
-    // Nobody gets in from the side below.
+    // From the side below, they get hold of it at the bottom.
     let side = ladder.down.perp();
     world.entities.places[me].pos = middle + side * 1.2;
     world.entities.places[me].deck = 1;
@@ -338,8 +338,8 @@ fn ladders_are_climbed_slowly_from_their_ends() {
     for _ in 0..60 {
         world.step(&std::collections::BTreeMap::from([(player, input.clone())]));
     }
-    assert!(!ladder.rect.contains(world.entities.places[me].pos));
-    assert_eq!(floor(&world), -sim::DECK_HEIGHT);
+    assert!(ladder.rect.contains(world.entities.places[me].pos));
+    assert!((floor(&world) + sim::DECK_HEIGHT).abs() < 0.3);
 }
 
 #[test]
