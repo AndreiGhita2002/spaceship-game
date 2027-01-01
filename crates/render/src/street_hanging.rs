@@ -3,14 +3,14 @@
 //! anything else that matters, see `Layer::StreetHanging`. All of them are placeholders.
 
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
-use sim::{BlockKind, Rect, Slat, Structure, Tunnels};
+use sim::{BlockKind, Burrow, Rect, Slat, Structure, Tunnels};
 
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
     street_decor::{Made, rng_at},
     street_floors::Taken,
-    street_pipes::{COPPER, DARK, GREY, PAINTED, STEEL, accent},
+    street_pipes::{COPPER, DARK, GREY, PAINTED, ROOM, STEEL, accent},
 };
 
 /// About how many metres of street there are for each thing that hangs along it.
@@ -21,8 +21,6 @@ const ACROSS_APART: f32 = 9.0;
 const ACROSS: f32 = 0.35;
 /// How long they are, unless there is a wall before that.
 const LENGTH: [f32; 2] = [5.0, 15.0];
-/// Rooms are wider than all streets.
-const ROOM: f32 = 1.1;
 /// Nobody bumps their head.
 const TRAY: f32 = 2.02;
 const PIPES: f32 = 2.16;
@@ -54,7 +52,8 @@ pub fn hang(structure: &Structure, made: &mut Vec<Made>) {
             let (x, side) = (rng.range(-1.0, 1.0), rng.range(-0.55, 0.55));
             let most = rng.range(LENGTH[0], LENGTH[1]);
             let at = floor.middle + along * x * floor.half.x + across * side * floor.half.y;
-            let [back, ahead] = [-along, along].map(|dir| to_wall(tunnels, at, dir, most * 0.5));
+            let [back, ahead] =
+                [-along, along].map(|dir| to_end(burrow, tunnels, at, dir, most * 0.5));
             let shape = Slat::between(at - along * back, at + along * ahead, 0.4);
             if chance < LIKELY && back + ahead > 2.5 && taken[usize::from(is_tray)].take(shape) {
                 let from = at - along * back;
@@ -68,9 +67,9 @@ pub fn hang(structure: &Structure, made: &mut Vec<Made>) {
             let (chance, x) = (rng.unit(), rng.range(-0.95, 0.95));
             let at = floor.middle + along * x * floor.half.x;
             let most = floor.half.y + 0.1;
-            let [back, ahead] = [-across, across].map(|dir| to_wall(tunnels, at, dir, most));
-            // Otherwise there is another street.
-            let is_closed = back < most && ahead < most;
+            let [back, ahead] = [-across, across].map(|dir| to_end(burrow, tunnels, at, dir, most));
+            // Otherwise there is another street, or a dock.
+            let is_closed = [back, ahead].iter().all(|far| (0.2..most).contains(far));
             let from = at - across * back;
             let shape = Slat::between(from, at + across * ahead, 0.4);
             if chance < ACROSS && is_closed && taken[2].take(shape) {
@@ -84,13 +83,19 @@ pub fn hang(structure: &Structure, made: &mut Vec<Made>) {
     made.append(&mut hanging);
 }
 
-/// How far the next wall is, or `most`.
-fn to_wall(tunnels: &Tunnels, at: Vec2, dir: Vec2, most: f32) -> f32 {
+/// How far the next wall is, or a dock or opening, where there is no ceiling. Or `most`.
+fn to_end(burrow: &Burrow, tunnels: &Tunnels, at: Vec2, dir: Vec2, most: f32) -> f32 {
     let end = at + dir * most;
     let area = Rect { min: at.min(end), max: at.max(end) };
     let walls = tunnels.near(area.grow(0.1)).into_iter().filter(|wall| *wall < tunnels.inside);
     let far = walls.filter_map(|wall| tunnels.walls[wall].raycast(at, dir));
-    far.fold(most, f32::min)
+    // Further away than they are wide.
+    let open = burrow.platforms.iter().chain(&burrow.open).map(|shape| shape.grow(0.25));
+    let open = open.filter_map(|shape| match shape.contains(at) {
+        true => Some(0.0),
+        false => shape.raycast(at, dir),
+    });
+    far.chain(open).fold(most, f32::min)
 }
 
 impl Hanging<'_> {

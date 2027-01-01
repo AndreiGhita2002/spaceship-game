@@ -10,7 +10,7 @@ use crate::{
     decor::Detail,
     scene::{Layer, instance},
     street_decor::{Made, rng_at},
-    street_pipes::{COPPER, DARK, GREY, Pipes, accent},
+    street_pipes::{COPPER, DARK, GREY, Pipes, ROOM, accent},
 };
 
 /// A try for each of these, in metres along streets and in square metres of rooms.
@@ -21,8 +21,6 @@ const LIKELY: f32 = 0.5;
 /// How many walls of streets have a gutter, and how long those are at most.
 const GUTTERS: f32 = 0.45;
 const LONGEST: f32 = 9.0;
-/// Rooms are wider than all streets.
-const ROOM: f32 = 1.1;
 /// To walls.
 const MARGIN: f32 = 0.08;
 

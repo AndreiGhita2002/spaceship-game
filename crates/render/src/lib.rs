@@ -18,4 +18,5 @@ mod street_decor;
 mod street_floors;
 mod street_hanging;
 mod street_pipes;
+mod street_props;
 pub mod vision;

@@ -590,6 +590,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   the right. Each kind (`Lane`) has its own height, so they never cross. Across side streets they go below a grate (`Plumber::cross`). Nothing is where
   heavy doors swing to. Keep their colours dull: only the lights of doors are red, amber or green.
   Some pieces have the colour of their area instead (`accent`), as landmarks.
+- `street_props.rs` puts hatches, fans, cabinets and so on onto walls, below the pipes, and tells `Pipes` what it takes (`take`), before the vents.
 - `street_floors.rs` puts flat things into floors. `street_hanging.rs` has what hangs from the ceiling, which is higher than the walls are drawn. That is
   `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody.
 - `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes

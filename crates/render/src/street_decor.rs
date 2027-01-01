@@ -7,7 +7,7 @@ use sim::{Rect, Rng, Slat, Structure};
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
-    street_floors, street_hanging, street_pipes,
+    street_floors, street_hanging, street_pipes, street_props,
 };
 
 /// Nothing sticks out of walls further than this, in metres.
@@ -69,9 +69,10 @@ pub fn rng_at(seed: u64, at: Vec2, purpose: u64) -> Rng {
 pub fn make(structure: &Structure) -> Vec<Made> {
     let Some(tunnels) = &structure.tunnels else { return Vec::new() };
     let mut made = Vec::new();
-    let Some(pipes) = street_pipes::lay(structure, &mut made) else { return made };
+    let Some(mut pipes) = street_pipes::lay(structure, &mut made) else { return made };
     street_floors::lay(structure, &pipes, &mut made);
     street_hanging::hang(structure, &mut made);
+    street_props::add(structure, &mut pipes, &mut made);
     for (i, wall) in tunnels.walls[..tunnels.inside].iter().enumerate() {
         let count = (wall.half.x * 2.0 / APART) as usize;
         for part in 0..count {
@@ -96,7 +97,7 @@ pub fn make(structure: &Structure) -> Vec<Made> {
 }
 
 /// Is there nothing else this far to both sides, and in front of it?
-fn is_free(structure: &Structure, wall: usize, spot: Spot, half: f32) -> bool {
+pub fn is_free(structure: &Structure, wall: usize, spot: Spot, half: f32) -> bool {
     let (Some(burrow), Some(tunnels)) = (&structure.layout.burrow, &structure.tunnels) else {
         return false;
     };
@@ -167,6 +168,9 @@ mod tests {
                 }
                 if shape.layer == Layer::StreetHanging as u8 as f32 {
                     assert!(shape.pos.z > 1.95, "people fit below: {}", shape.pos);
+                    let at = shape.pos.truncate();
+                    let platforms = &structure.layout.burrow.as_ref().unwrap().platforms;
+                    assert!(!platforms.iter().any(|dock| dock.contains(at)), "no ceiling at {at}");
                     continue;
                 }
                 assert!(

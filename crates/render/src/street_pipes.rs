@@ -30,6 +30,8 @@ const ANYWAY: f32 = 0.4;
 const WIDE: f32 = 0.44;
 /// Nothing is longer than this in one piece.
 const PIECE: f32 = 6.0;
+/// Half of how wide floors are at least to be rooms, as all streets are narrower.
+pub const ROOM: f32 = 1.1;
 /// The widest streets that they cross.
 const ACROSS: f32 = 3.2;
 
@@ -37,7 +39,7 @@ const ACROSS: f32 = 3.2;
 const BOX: Vec2 = vec2(0.3, 0.132);
 const GRATE: f32 = 0.3;
 /// Walls are drawn a bit higher than this.
-const WALL_TOP: f32 = 1.25;
+pub const WALL_TOP: f32 = 1.25;
 
 /// Dull, as lamps make everything more orange, and only the lights of doors should look red or amber.
 pub const COPPER: Vec3 = vec3(0.29, 0.25, 0.22);
@@ -45,6 +47,10 @@ pub const PAINTED: Vec3 = vec3(0.22, 0.27, 0.25);
 pub const STEEL: Vec3 = vec3(0.36, 0.38, 0.4);
 pub const GREY: Vec3 = vec3(0.3, 0.31, 0.31);
 pub const DARK: Vec3 = vec3(0.07, 0.07, 0.08);
+
+/// How many pieces of pipe have a valve.
+const VALVES: f32 = 0.3;
+const WHEEL: Vec3 = vec3(0.5, 0.5, 0.47);
 
 /// How many pieces have another colour, which is the same for all of them in an area this large, in metres. So people
 /// remember where they are by it. Nothing red, amber or green, like the lights of doors.
@@ -160,8 +166,6 @@ fn meet(a: &Slat, b: &Slat) -> (f32, f32) {
 
 /// For each floor that isn't a platform. Those that can't be reached have nothing.
 fn flows(burrow: &Burrow, grid: &Grid) -> Vec<Flow> {
-    /// Rooms are wider than all streets.
-    const ROOM: f32 = 1.1;
     let floors = &burrow.floors;
     let touch = |a: &Slat, b: &Slat| overlap(&a.corners(), &b.corners()).is_some_and(|o| o.0 > 0.2);
     let mut flows = vec![Flow::default(); floors.len()];
@@ -214,14 +218,15 @@ fn flows(burrow: &Burrow, grid: &Grid) -> Vec<Flow> {
 
 /// What is along one straight piece of wall.
 #[derive(Clone)]
-struct Run {
+pub struct Run {
     /// At the surface, with the floor to the left of `along`.
     start: Vec2,
-    along: Vec2,
-    length: f32,
+    pub along: Vec2,
+    pub length: f32,
     lanes: u8,
     /// Is it at the side of a floor, and not at its end?
-    beside: bool,
+    pub beside: bool,
+    pub is_room: bool,
     before: Option<usize>,
     after: Option<usize>,
 }
@@ -231,7 +236,7 @@ impl Run {
         self.start + self.along * self.length
     }
 
-    fn spot(&self, at: f32) -> Spot {
+    pub fn spot(&self, at: f32) -> Spot {
         Spot { at: self.start + self.along * at, along: self.along }
     }
 }
@@ -259,6 +264,7 @@ fn runs(structure: &Structure, burrow: &Burrow, tunnels: &Tunnels, grid: &Grid) 
                 length: half * 2.0,
                 lanes: lanes.unwrap_or(0),
                 beside: beside.is_some(),
+                is_room: beside.is_some_and(|i| burrow.floors[i].half.y > ROOM),
                 before: None,
                 after: None,
             }
@@ -364,9 +370,9 @@ fn connect(runs: &mut [Run]) {
 /// What others have to keep clear of.
 pub struct Pipes {
     /// By the number of the wall.
-    runs: Vec<Run>,
-    /// Where boxes are, in metres along each of them.
-    boxes: Vec<Vec<f32>>,
+    pub runs: Vec<Run>,
+    /// Where boxes and other things are, in metres along each of them: their middle and half of their width.
+    boxes: Vec<Vec<(f32, f32)>>,
     /// In floors.
     pub grates: Vec<Slat>,
 }
@@ -377,9 +383,16 @@ impl Pipes {
         let run = &self.runs[wall];
         let at = (at - run.start).dot(run.along);
         let is_on_it = at > half && at + half < run.length;
-        let is_clear = self.boxes[wall].iter().all(|other| (other - at).abs() > half + BOX.x * 0.5);
+        let is_clear =
+            self.boxes[wall].iter().all(|(other, wide)| (other - at).abs() > half + wide);
         let top = all_heights(run.lanes)[0].min(WALL_TOP);
         if is_on_it && is_clear { top } else { 0.0 }
+    }
+
+    /// Nothing else goes there from now on.
+    pub fn take(&mut self, wall: usize, at: Vec2, half: f32) {
+        let run = &self.runs[wall];
+        self.boxes[wall].push(((at - run.start).dot(run.along), half));
     }
 }
 
@@ -387,7 +400,7 @@ struct Plumber<'a> {
     burrow: &'a Burrow,
     tunnels: &'a Tunnels,
     runs: Vec<Run>,
-    boxes: Vec<Vec<f32>>,
+    boxes: Vec<Vec<(f32, f32)>>,
     grates: Vec<Slat>,
     seed: u64,
     made: &'a mut Vec<Made>,
@@ -561,6 +574,12 @@ impl Plumber<'_> {
                     }
                 }
             }
+            if matches!(lane, Lane::Small | Lane::Big)
+                && length > 1.0
+                && rng_at(self.seed, spot.at, 20).unit() < VALVES
+            {
+                self.valve(run.spot(middle + length * 0.2), lane);
+            }
             if matches!(lane, Lane::Big | Lane::Tray) {
                 // What holds them.
                 let brackets = (length / 2.0) as usize;
@@ -571,6 +590,25 @@ impl Plumber<'_> {
                     self.made.push(spot.made(Detail::High, at, size, DARK));
                 }
             }
+        }
+    }
+
+    /// Its wheel lies above the pipe, where people see it from above.
+    fn valve(&mut self, spot: Spot, lane: Lane) {
+        let [low, high] = lane.heights();
+        let [gap, thick] = lane.depth();
+        let body = thick + 0.03;
+        let shape = spot.place(vec2(0.0, low - 0.015), vec3(0.12, body, body), GREY);
+        self.made.push(Made {
+            detail: Detail::Medium,
+            round: false,
+            shape: away(shape, gap - 0.01),
+        });
+        // On thin ones it stands out, or it would be inside of the wall.
+        for (wide, up, tall, color) in [(0.025, 0.0, 0.035, DARK), (0.13, 0.028, 0.014, WHEEL)] {
+            let off = (gap + thick * 0.5 - wide * 0.5).max(0.004);
+            let shape = spot.place(vec2(0.0, high + up), vec3(wide, wide, tall), color);
+            self.made.push(Made { detail: Detail::Medium, round: true, shape: away(shape, off) });
         }
     }
 
@@ -635,7 +673,7 @@ impl Plumber<'_> {
     /// Something that ends goes into the wall, or through the floor.
     fn end_box(&mut self, i: usize, at: f32, lanes: u8, below: bool) {
         let run = &self.runs[i];
-        let near = |other: &f32| (other - at).abs() < BOX.x;
+        let near = |(other, _): &(f32, f32)| (other - at).abs() < BOX.x;
         let [low, high] = all_heights(lanes);
         let low = if below { 0.0 } else { low - 0.04 };
         if self.boxes[i].iter().any(near) && !below {
@@ -646,7 +684,7 @@ impl Plumber<'_> {
         self.made.push(spot.made(Detail::Low, vec2(0.0, low), size, GREY));
         let size = vec3(BOX.x - 0.08, BOX.y + 0.006, size.z - 0.08);
         self.made.push(spot.made(Detail::Medium, vec2(0.0, low + 0.04), size, GREY * 0.8));
-        self.boxes[i].push(at);
+        self.boxes[i].push((at, BOX.x * 0.5));
     }
 
     /// Goes on straight ahead, to the other side of a street, if the same things are there.
@@ -724,7 +762,7 @@ impl Plumber<'_> {
 }
 
 /// Moved away from the wall that it is on.
-fn away(shape: Instance, far: f32) -> Instance {
+pub fn away(shape: Instance, far: f32) -> Instance {
     let out = Quat::from_array(shape.rotation) * Vec3::Y;
     let torn = [shape.torn[0] + far, 0.0, 0.0, 0.0];
     Instance { pos: shape.pos + out * far, torn, ..shape }
