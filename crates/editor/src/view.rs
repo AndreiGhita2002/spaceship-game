@@ -111,6 +111,9 @@ fn opening_color(kind: OpeningKind) -> Color32 {
     }
 }
 
+/// Behind the dashes where there is no wall.
+const NO_WALL: Color32 = Color32::from_gray(40);
+
 pub fn wall_color(kind: WallKind) -> Color32 {
     match kind {
         WallKind::Partition => Color32::from_rgb(190, 170, 130),
@@ -437,10 +440,21 @@ impl Brush<'_> {
         match id {
             ObjectId::Wall { deck, index } => {
                 let wall = plan.decks[deck].walls[index];
-                let color = wall_color(wall.kind);
+                let color = wall.kind.map_or(NO_WALL, wall_color);
                 let span = span_at(plan, deck, wall.at);
                 if let Some(span) = span.filter(|s| s.spot.distance < WALL_THICKNESS) {
                     self.part(&span.edge, span.ends, (thick(3.0), color));
+                    if wall.kind.is_none() {
+                        let length = span.edge.length() * (span.ends[1] - span.ends[0]);
+                        let dashes = (length / 0.5).ceil().max(1.0);
+                        for dash in 0..dashes as u32 {
+                            let at = |part: f32| {
+                                let along = (dash as f32 + part) / dashes;
+                                span.ends[0] + (span.ends[1] - span.ends[0]) * along
+                            };
+                            self.part(&span.edge, [at(0.2), at(0.8)], (1.5, WALL));
+                        }
+                    }
                 }
                 let at = self.view.to_screen(wall.at);
                 self.painter.circle(at, 5.0, color, (2.0, chosen(Color32::BLACK)));

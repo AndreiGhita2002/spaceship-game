@@ -33,7 +33,8 @@ pub enum Tool {
     Select,
     Room,
     Opening(OpeningKind),
-    Wall(WallKind),
+    /// Or no wall at all.
+    Wall(Option<WallKind>),
     /// With the number 0, which is replaced by one that is free.
     Mount(MachineKind),
     Prop(PropKind),

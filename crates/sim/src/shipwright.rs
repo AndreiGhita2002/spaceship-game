@@ -120,6 +120,19 @@ impl Floorplan {
         self.roof.problems(&points(&trace(&self.outline)))
     }
 
+    /// Where rooms end without a wall.
+    pub(crate) fn open_walls(&self, deck: usize) -> Vec<Edge> {
+        let plan = &self.decks[deck];
+        // Usually there are none.
+        if plan.walls.iter().all(|wall| wall.kind.is_some()) {
+            return Vec::new();
+        }
+        let walls = find_walls(plan, &trace(&self.outline));
+        let chosen = choose_walls(plan, &walls).unwrap_or_default();
+        let open = walls.into_iter().zip(chosen).filter(|(_, chosen)| *chosen == Some(None));
+        open.map(|(wall, _)| wall).collect()
+    }
+
     /// The hull in straight pieces.
     pub(crate) fn hull_points(&self) -> Vec<Vec2> {
         points(&trace(&self.outline))
@@ -463,21 +476,18 @@ fn find_walls(plan: &DeckPlan, hull: &[Edge]) -> Vec<Edge> {
     walls
 }
 
-fn build_walls(
-    deck: &mut Deck,
-    plan: &DeckPlan,
-    hull: &[Edge],
-    hull_kind: WallKind,
-) -> Result<(), String> {
-    let walls = find_walls(plan, hull);
-    let closest = |at: Vec2| {
-        let away = |i: &usize| walls[*i].distance(at);
-        let closest = (0..walls.len()).min_by(|a, b| away(a).total_cmp(&away(b)));
-        closest.filter(|i| away(i) < NEAR_WALL)
-    };
-    let mut chosen: Vec<Option<WallKind>> = vec![None; walls.len()];
+/// The number of the wall that something at this place belongs to.
+fn closest_wall(walls: &[Edge], at: Vec2) -> Option<usize> {
+    let away = |i: &usize| walls[*i].distance(at);
+    let closest = (0..walls.len()).min_by(|a, b| away(a).total_cmp(&away(b)));
+    closest.filter(|i| away(i) < NEAR_WALL)
+}
+
+/// What the floorplan says about each of its walls, where it says anything.
+fn choose_walls(plan: &DeckPlan, walls: &[Edge]) -> Result<Vec<Option<Option<WallKind>>>, String> {
+    let mut chosen: Vec<Option<Option<WallKind>>> = vec![None; walls.len()];
     for WallChoice { at, kind } in &plan.walls {
-        let number = closest(*at).ok_or(format!("there is no wall at {at}"))?;
+        let number = closest_wall(walls, *at).ok_or(format!("there is no wall at {at}"))?;
         chosen[number] = Some(*kind);
         // The other pieces of the same curve, as far as the next wall that meets it.
         for step in [1, walls.len() - 1] {
@@ -501,12 +511,32 @@ fn build_walls(
             }
         }
     }
+    Ok(chosen)
+}
+
+fn build_walls(
+    deck: &mut Deck,
+    plan: &DeckPlan,
+    hull: &[Edge],
+    hull_kind: WallKind,
+) -> Result<(), String> {
+    let walls = find_walls(plan, hull);
+    let closest = |at: Vec2| closest_wall(&walls, at);
+    let chosen = choose_walls(plan, &walls)?;
+    let is_open = |i: usize| chosen[i] == Some(None);
     let room_edges: Vec<Vec<Edge>> = plan.rooms.iter().map(|room| trace(&room.outline)).collect();
     let mut openings: Vec<Vec<Opening>> = vec![Vec::new(); walls.len()];
     for opening in &plan.openings {
         let fail = |what| Err(format!("the {:?} at {} {what}", opening.kind, opening.at));
         let Some(closest) = closest(opening.at) else { return fail("isn't at a wall") };
         let wall = walls[closest];
+        if is_open(closest) {
+            // People walk through there anyway.
+            if opening.kind == OpeningKind::Door {
+                continue;
+            }
+            return fail("needs a wall");
+        }
         if wall.bend != 0.0 {
             // All pieces of the curve that it covers.
             let half = opening.width * 0.5;
@@ -539,12 +569,18 @@ fn build_walls(
     }
     for (i, (wall, openings)) in walls.iter().zip(&mut openings).enumerate() {
         let beside = |edges: &[Edge]| edges.iter().any(|edge| edge.distance(wall.middle()) < SAME);
+        if is_open(i) {
+            if beside(hull) {
+                return Err(format!("the hull needs a wall at {}", wall.middle()));
+            }
+            continue;
+        }
         let rooms = deck.rooms.iter().zip(&room_edges).filter(|(_, edges)| beside(edges));
         let finishes: Vec<Finish> = rooms.map(|(room, _)| room.finish).collect();
         let wear = finishes.iter().map(|finish| finish.wear).reduce(f32::max);
         let kinds = finishes.iter().map(|finish| finish.wall);
         let kinds = kinds.chain(beside(hull).then_some(hull_kind));
-        let kind = chosen[i].or(kinds.max()).unwrap_or_default();
+        let kind = chosen[i].flatten().or(kinds.max()).unwrap_or_default();
         let first = deck.segments.len();
         let finish = |deck: &mut Deck| {
             for segment in &mut deck.segments[first..] {
@@ -589,7 +625,7 @@ fn build_walls(
                     |a: Vec2, b: Vec2| (a.distance(here) < SAME).then(|| (b - a).normalize());
                 from(a, b).or(from(b, a))
             };
-            let others = walls.iter().enumerate().filter(|(j, _)| *j != i);
+            let others = walls.iter().enumerate().filter(|(j, _)| *j != i && !is_open(*j));
             let others: Vec<Vec2> = others.filter_map(|(_, other)| away(other)).collect();
             let own = away(wall).unwrap_or(along);
             let straight = |a: Vec2| others.iter().any(|b| a.dot(*b) < -0.95);

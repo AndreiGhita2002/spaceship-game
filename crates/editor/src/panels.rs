@@ -109,8 +109,10 @@ impl Editor {
             ui.label("Wall:");
             for kind in WallKind::ALL {
                 let hint = "Makes one wall something else than the rooms next to it say";
-                tool(ui, Tool::Wall(kind), &format!("{kind:?}"), hint);
+                tool(ui, Tool::Wall(Some(kind)), wall_name(Some(kind)), hint);
             }
+            let hint = "Separates two rooms without anything in between: people walk, see and shoot through";
+            tool(ui, Tool::Wall(None), wall_name(None), hint);
         });
         ui.horizontal_wrapped(|ui| {
             for kind in MOUNTS {
@@ -459,7 +461,12 @@ impl Editor {
             ObjectId::Wall { deck, index } => {
                 ui.heading("Wall");
                 ui.label("From where it meets another wall to the next. On curves, only one short piece.");
-                one_of(ui, "Kind", &mut plan.decks[deck].walls[index].kind, &WallKind::ALL);
+                let kind = &mut plan.decks[deck].walls[index].kind;
+                ComboBox::from_label("Kind").selected_text(wall_name(*kind)).show_ui(ui, |ui| {
+                    for option in WallKind::ALL.map(Some).into_iter().chain([None]) {
+                        ui.selectable_value(kind, option, wall_name(option));
+                    }
+                });
             }
             ObjectId::Mount { deck, index } => {
                 ui.heading("Mount");
@@ -706,6 +713,15 @@ fn finish(ui: &mut Ui, finish: &mut Option<Finish>, can_be: &[Choice]) {
         one_of(ui, "Floor", &mut finish.floor, &FloorKind::ALL);
         one_of(ui, "Light", &mut finish.light, &LightKind::ALL);
         ui.add(Slider::new(&mut finish.wear, 0.0..=1.0).text("Wear"));
+    }
+}
+
+fn wall_name(kind: Option<WallKind>) -> &'static str {
+    match kind {
+        Some(WallKind::Partition) => "Partition",
+        Some(WallKind::Standard) => "Standard",
+        Some(WallKind::Reinforced) => "Reinforced",
+        None => "No wall",
     }
 }
 

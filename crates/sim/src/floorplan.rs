@@ -365,7 +365,9 @@ pub struct RoomPlan {
 pub struct WallChoice {
     /// It belongs to the closest wall, between the two closest places where that meets others.
     pub at: Vec2,
-    pub kind: WallKind,
+    /// Without one there is no wall: it only says where one room ends and the next one starts. Only
+    /// between rooms, as the hull has to be closed.
+    pub kind: Option<WallKind>,
 }
 
 /// For one side of a single segment of wall, as each side belongs to another room. Later ones replace
@@ -402,13 +404,19 @@ pub struct Opening {
 }
 
 impl Opening {
-    /// Hatches don't get narrower than this by themselves.
+    /// Hatches and doors don't get narrower than this by themselves, so that people still fit.
     pub const SHORTEST_HATCH: f32 = 1.5;
+    pub const SHORTEST_DOOR: f32 = 1.2;
 
     /// How wide it is in a straight wall of this length. None if it doesn't fit.
     pub fn fitted(&self, wall: f32) -> Option<f32> {
         const SLACK: f32 = 0.01;
-        let shrinks = self.kind == OpeningKind::Hatch && wall > Self::SHORTEST_HATCH - SLACK;
+        let shortest = match self.kind {
+            OpeningKind::Hatch => Self::SHORTEST_HATCH,
+            OpeningKind::Door => Self::SHORTEST_DOOR,
+            OpeningKind::Window | OpeningKind::Screen { .. } => f32::INFINITY,
+        };
+        let shrinks = wall > shortest - SLACK;
         (shrinks || self.width <= wall + SLACK).then_some(self.width.min(wall))
     }
 }

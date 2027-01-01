@@ -346,9 +346,103 @@ fn walls_are_what_the_floorplan_says() {
     assert_eq!(wall_at(&plan, between), Partition);
     plan.decks[0].rooms[2].finish = finish(Reinforced);
     assert_eq!(wall_at(&plan, between), Reinforced, "the stronger one");
-    plan.decks[0].walls.push(sim::WallChoice { at: between, kind: Standard });
+    plan.decks[0].walls.push(sim::WallChoice { at: between, kind: Some(Standard) });
     assert_eq!(wall_at(&plan, between), Standard);
     assert_eq!(wall_at(&plan, vec2(-7.0, -2.0)), plan.hull);
+}
+
+#[test]
+fn doors_get_narrower_in_short_walls() {
+    // Two rooms that share only a short piece of wall, with walls across both of its ends.
+    let with = |length: f32| {
+        let corner = |x, y| sim::Corner { at: vec2(x, y), bend: 0.0 };
+        let square = |from: Vec2, to: Vec2| {
+            vec![
+                corner(from.x, from.y),
+                corner(to.x, from.y),
+                corner(to.x, to.y),
+                corner(from.x, to.y),
+            ]
+        };
+        let room = |from, to| sim::RoomPlan {
+            outline: square(from, to),
+            can_be: vec![],
+            finish: None,
+            floor: None,
+            handmade: false,
+        };
+        let deck = sim::DeckPlan {
+            rooms: vec![
+                room(vec2(-4.0, -4.0), vec2(0.0, 0.0)),
+                room(vec2(-length, 0.0), vec2(4.0, 4.0)),
+                room(vec2(-4.0, 0.0), vec2(-length, 4.0)),
+                room(vec2(0.0, -4.0), vec2(4.0, 0.0)),
+            ],
+            openings: vec![
+                sim::Opening { kind: OpeningKind::Door, at: vec2(-0.2, 0.0), width: 1.8 },
+                sim::Opening { kind: OpeningKind::Door, at: vec2(2.0, 0.0), width: 1.8 },
+                sim::Opening { kind: OpeningKind::Door, at: vec2(-length, 2.0), width: 1.8 },
+            ],
+            ..Default::default()
+        };
+        let outline = square(vec2(-4.0, -4.0), vec2(4.0, 4.0));
+        Floorplan { outline, decks: vec![deck], ..Floorplan::default() }
+    };
+    for length in [1.2, 1.5, 1.8, 3.0] {
+        let ship = with(length).build(1).unwrap();
+        // Nothing of the wall is left if it is shorter than the door.
+        let left = ship.decks[0].segments.iter().filter(|s| {
+            let middle = s.middle();
+            middle.y.abs() < 1e-3 && middle.x < 0.0 && middle.x > -length
+        });
+        let left: f32 = left.map(|s| s.length()).sum();
+        assert!((left - (length - 1.8).max(0.0)).abs() < 0.2, "{length}: {left}");
+        let nav = ship.nav_mesh();
+        let spot = |pos| sim::NavPoint { deck: 0, pos };
+        let (from, to) = (spot(vec2(-1.0, -2.0)), spot(vec2(1.0, 2.0)));
+        let way = nav.path(from, to, &sim::Gates::CLOSED).unwrap();
+        assert!(way.last().unwrap().pos.distance(to.pos) < 1e-3, "{length}: {way:?}");
+    }
+    assert!(with(1.1).build(1).err().unwrap().contains("wider than its wall"));
+}
+
+#[test]
+fn rooms_can_have_no_wall_between_them() {
+    let mut plan = Floorplan::demo();
+    // Between the bridge and the room behind it on the port side.
+    let between = vec2(-4.0, 4.0);
+    let walls = |ship: &sim::Layout| ship.decks[0].segments.len();
+    let usual = plan.build(1).unwrap();
+    plan.decks[0].walls.push(sim::WallChoice { at: between, kind: None });
+    assert!(plan.build(1).unwrap_err().contains("needs a wall"), "there is a screen on it");
+    plan.decks[0].openings.retain(|o| !matches!(o.kind, OpeningKind::Screen { .. }));
+    let count = plan.build(1).unwrap().decks[0].rooms.len();
+    assert_eq!(count, usual.decks[0].rooms.len(), "they stay apart");
+    for_seeds(40, |seed| {
+        let ship = plan.build(seed).unwrap();
+        let deck = &ship.decks[0];
+        assert!(walls(&ship) < walls(&usual));
+        assert!(deck.segments.iter().all(|s| s.shape().distance(between) > 0.5));
+        let (ahead, behind) = (between + Vec2::Y * 0.4, between - Vec2::Y * 0.4);
+        assert_eq!(deck.room_at(ahead).unwrap().kind, RoomKind::Bridge);
+        assert_ne!(deck.room_at(behind).unwrap().kind, RoomKind::Bridge);
+        // Nothing stands with its back to it.
+        for prop in &deck.props {
+            assert!(prop.shape.distance(between) > 0.4, "{seed}: {prop:?}");
+        }
+        // People walk straight through, and see and shoot, without opening anything.
+        let floor = ship.nav_mesh().floor_at(between.extend(0.0), 0.1, &sim::Gates::CLOSED);
+        assert!(floor.is_some(), "{seed}");
+    });
+    // It needs a wall for some things.
+    let opening = |kind| sim::Opening { kind, at: between, width: 1.0 };
+    plan.decks[0].openings.push(opening(OpeningKind::Door));
+    assert!(plan.build(1).is_ok());
+    plan.decks[0].openings.push(opening(OpeningKind::Window));
+    assert!(plan.build(1).unwrap_err().contains("needs a wall"));
+    plan.decks[0].openings.pop();
+    plan.decks[0].walls[0].at = vec2(-7.0, -2.0);
+    assert!(plan.build(1).unwrap_err().contains("hull needs a wall"));
 }
 
 #[test]
@@ -399,7 +493,7 @@ fn screens_show_the_camera_that_they_are_bound_to() {
 fn walls_and_openings_on_curves_are_not_lost() {
     let mut plan = Floorplan::demo();
     let at = vec2(-5.7, 8.3);
-    plan.decks[1].walls.push(sim::WallChoice { at, kind: sim::WallKind::Partition });
+    plan.decks[1].walls.push(sim::WallChoice { at, kind: Some(sim::WallKind::Partition) });
     // Between the middles of two pieces.
     plan.decks[1].openings.push(sim::Opening { kind: OpeningKind::Window, at, width: 0.2 });
     let ship = plan.build(1).unwrap();

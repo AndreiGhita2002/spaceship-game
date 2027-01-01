@@ -582,6 +582,33 @@ fn walls_and_floors_are_painted() {
 }
 
 #[test]
+fn rooms_can_be_next_to_each_other_without_a_wall() {
+    let mut stage = Stage::small();
+    // Painted on both sides, and with a door, which doesn't matter any more.
+    stage.editor.tool = Tool::Paint;
+    stage.click_with(vec2(4.0, 0.0), Modifiers::SHIFT);
+    let before = stage.editor.document.plan.clone();
+    let rooms = before.decks[0].rooms.len();
+    stage.editor.tool = Tool::Wall(None);
+    stage.click(vec2(1.0, -5.0));
+    assert_eq!(stage.editor.problems(), []);
+    let plan = stage.editor.document.plan.clone();
+    assert_eq!((plan.decks[0].walls.len(), plan.decks[0].walls[0].kind), (1, None));
+    assert!(plan.decks[0].materials.len() < before.decks[0].materials.len());
+    let ship = plan.build(1).unwrap();
+    assert!(ship.decks[0].segments.iter().all(|s| (s.middle() - vec2(1.0, -5.0)).length() > 1.0));
+    assert!(ship.decks[0].rooms.len() >= rooms);
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, before);
+    // Not in the hull.
+    let wall = sim::WallChoice { at: vec2(7.0, -5.0), kind: None };
+    stage.editor.document.plan.decks[0].walls.push(wall);
+    stage.frame(Vec::new());
+    let problems = stage.editor.problems();
+    assert!(problems.iter().any(|p| p.text.contains("hull needs a wall")), "{problems:?}");
+}
+
+#[test]
 fn paint_survives_walls_that_do_not_work_for_a_while() {
     let mut stage = Stage::small();
     stage.editor.tool = Tool::Paint;
@@ -699,7 +726,8 @@ fn random_input_breaks_nothing() {
                         Tool::Room,
                         Tool::Opening(OpeningKind::Hatch),
                         Tool::Opening(OpeningKind::ALL[3]),
-                        Tool::Wall(sim::WallKind::Partition),
+                        Tool::Wall(Some(sim::WallKind::Partition)),
+                        Tool::Wall(None),
                         Tool::Mount(MachineKind::Camera(0)),
                         Tool::Stairs(sim::StairsKind::Ladder),
                         Tool::Outer(sim::OuterKind::Stairs),
@@ -708,7 +736,7 @@ fn random_input_breaks_nothing() {
                         Tool::Cut,
                         Tool::Fitting(Fitting::all()[rng.below(12) as usize]),
                         Tool::Fitting(Fitting::all()[rng.below(12) as usize]),
-                    ][rng.below(13) as usize];
+                    ][rng.below(14) as usize];
                     stage.editor.binding = rng.below(3) == 0;
                 }
             }
@@ -920,6 +948,11 @@ fn pictures() {
     take(&mut stage, "room.png");
     stage.editor.select(Selection::Object(ObjectId::Prop { deck: 0, index: 0 }));
     take(&mut stage, "prop.png");
+    stage.editor.tool = Tool::Wall(None);
+    stage.click(vec2(1.0, -5.0));
+    take(&mut stage, "no-wall.png");
+    std::fs::write(folder.join("no-wall.json"), stage.editor.document.plan.to_file()).unwrap();
+    stage.key(Key::Z, Modifiers::COMMAND);
     for (name, x, y) in [
         ("Helm", 0.0, 7.2),
         ("Flight display", 0.0, 9.0),

@@ -54,6 +54,9 @@ pub(crate) fn furnish(layout: &mut Layout, plan: &Floorplan, rng: &mut Rng) -> R
         let mut clear = doors(deck);
         let here = stairs.iter().filter(|s| s.upper_deck == number || s.upper_deck + 1 == number);
         clear.extend(here.map(|stairs| Slat::from(stairs.rect.grow(AISLE))));
+        // Nothing leans against walls that aren't there, and people can walk through.
+        let open = plan.open_walls(number);
+        clear.extend(open.iter().map(|wall| Slat::between(wall.ends[0], wall.ends[1], AISLE)));
         // What was placed by hand.
         clear.extend(deck.displays.iter().map(|display| Slat::from(display.rect)));
         let reach = Vec2::splat(AISLE);

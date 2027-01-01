@@ -173,7 +173,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Floorplan::build(seed)` makes a `Layout` from it. The walls are always the same, but the seed decides what the rooms are, from their weighted
   `Choice`s, and where things in them go. Ships always get what they `needs`. It is meant for ships of enemies as well, and the player's ship
   should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
-- Hatches get narrower where their wall is too short, down to 1.5 m (`Opening::fitted`). The file keeps how wide they should be.
+- Hatches and doors get narrower where their wall is too short, down to 1.5 m and 1.2 m (`Opening::fitted`). The file keeps how wide they should be.
 - `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
   the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
 - `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.
@@ -185,6 +185,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `RoomPlan::handmade`: `furnish.rs` only puts lights into those. The editor makes rooms handmade when such a thing is placed in them. A seat or display for a turret needs that turret. `Prop`s that are lockers get
   their station by themselves. Displays can't be turned freely, as they are a `Rect`.
 - `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
+- A `WallChoice` without a kind is no wall: nothing is built there, but it still separates two rooms (`Floorplan::open_walls`). Only inside, never in the hull.
 - Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
 - Any side of any segment of wall, and the floor of any room, can have a `Material` (`DeckPlan::materials`, `RoomPlan::floor`). That is only how it
   looks: how strong a wall is comes from its `WallKind`. Without one it is worn metal.
