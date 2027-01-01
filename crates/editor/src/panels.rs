@@ -3,8 +3,8 @@
 use eframe::egui::{Color32, ComboBox, DragValue, RichText, ScrollArea, Sense, Slider, Ui, vec2};
 use glam::Vec2;
 use sim::{
-    Choice, Finish, FloorKind, LightKind, MachineKind, Material, OpeningKind, OuterKind, PropKind,
-    RoomKind, StairsKind, WallKind,
+    Choice, DisplayKind, Finish, Fitting, FloorKind, LightKind, MachineKind, Material, OpeningKind,
+    OuterKind, PropKind, RoomKind, StairsKind, StationKind, WallKind,
 };
 
 use crate::{
@@ -38,6 +38,31 @@ pub fn opening_name(kind: OpeningKind) -> &'static str {
     }
 }
 
+pub fn fitting_name(fitting: &Fitting) -> &'static str {
+    match fitting {
+        Fitting::Station(station) => match station.kind {
+            StationKind::Helm => "Helm",
+            StationKind::Radar => "Radar",
+            StationKind::Turret(_) => "Gun controls",
+            StationKind::Healer => "Healing tube",
+            StationKind::Printer => "Clone printer",
+            StationKind::Locker => "Locker",
+        },
+        Fitting::Display(display) => match display.kind {
+            DisplayKind::Telemetry => "Flight display",
+            DisplayKind::EnvironmentMap => "Radar map",
+            DisplayKind::ShipMap => "Ship map",
+            DisplayKind::GunRadar(_) => "Gun display",
+            DisplayKind::Air => "Air display",
+        },
+        Fitting::Machine(machine) => match machine.kind {
+            MachineKind::Battery => "Battery",
+            MachineKind::LifeSupport => "Life support",
+            _ => "Not for rooms",
+        },
+    }
+}
+
 impl Editor {
     pub fn tools(&mut self, ui: &mut Ui) {
         ui.heading("Tools");
@@ -54,6 +79,11 @@ impl Editor {
             if ui.selectable_label(self.tool == tool, name).on_hover_text(hint).clicked() {
                 self.tool = tool;
                 self.drawing.clear();
+                self.turns = 0;
+                // So that R turns what is placed next.
+                if tool != Tool::Select {
+                    self.selection = None;
+                }
             }
         };
         let select = "Drag corners, the circles on edges to bend them, edges, objects, and rooms that are selected. Double-click an edge to add a corner. Delete removes, R turns, and the command key ignores the grid.";
@@ -95,13 +125,34 @@ impl Editor {
         });
         ui.horizontal_wrapped(|ui| {
             for kind in PropKind::ALL {
-                tool(ui, Tool::Prop(kind), &format!("{kind:?}"), "Stands on the floor");
+                let hint = match kind {
+                    PropKind::Locker => "People use it from the front. R turns it.",
+                    _ => "Stands on the floor. R turns it.",
+                };
+                tool(ui, Tool::Prop(kind), &format!("{kind:?}"), hint);
             }
             for kind in StairsKind::ALL {
                 let hint = "To the deck below. R turns it.";
                 tool(ui, Tool::Stairs(kind), &format!("{kind:?}"), hint);
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("In rooms:");
+            for fitting in Fitting::all() {
+                let hint = match fitting {
+                    Fitting::Station(_) => {
+                        "People stand here to use it. The generator then leaves the room alone."
+                    }
+                    Fitting::Display(_) => {
+                        "Lies on the floor. R turns it. The generator then leaves the room alone."
+                    }
+                    Fitting::Machine(_) => "R turns it. The generator then leaves the room alone.",
+                };
+                tool(ui, Tool::Fitting(fitting), fitting_name(&fitting), hint);
+            }
+        });
+        ui.checkbox(&mut self.document.plan.by_hand, "Only what I place")
+            .on_hover_text("Nothing is put into rooms because of their kind, apart from lights. Otherwise only rooms with something from \"In rooms\" are left alone.");
         ui.horizontal_wrapped(|ui| {
             ui.label("Outside:");
             for kind in OuterKind::ALL {
@@ -437,13 +488,31 @@ impl Editor {
                     }
                 });
                 size(ui, &mut prop.shape.half, ["Length", "Width"]);
-                let mut degrees = prop.shape.along.to_angle().to_degrees();
-                ui.horizontal(|ui| {
-                    ui.label("Turned");
-                    if ui.add(DragValue::new(&mut degrees).suffix("°")).changed() {
-                        prop.shape.along = Vec2::from_angle(degrees.to_radians());
+                turned(ui, &mut prop.shape.along);
+            }
+            ObjectId::Fitting { deck, index } => {
+                let turrets: Vec<u8> = document::turrets(plan).collect();
+                let fitting = &mut plan.decks[deck].fittings[index];
+                ui.heading(fitting_name(fitting));
+                if let Some(number) = fitting.turret() {
+                    let missing = if turrets.contains(number) { "" } else { " (missing)" };
+                    let shown = format!("Turret {number}{missing}");
+                    ComboBox::from_label("For").selected_text(shown).show_ui(ui, |ui| {
+                        for turret in turrets {
+                            ui.selectable_value(number, turret, format!("Turret {turret}"));
+                        }
+                    });
+                }
+                match fitting {
+                    Fitting::Station(_) => _ = ui.label("People stand here while they use it."),
+                    Fitting::Display(display) => {
+                        let (middle, mut half) = (display.rect.center(), display.rect.size() * 0.5);
+                        if size(ui, &mut half, ["Along X", "Along Y"]) {
+                            display.rect = sim::Rect::new(middle - half, middle + half);
+                        }
                     }
-                });
+                    Fitting::Machine(machine) => turned(ui, &mut machine.shape.along),
+                }
             }
             ObjectId::Stairs(index) => {
                 let stairs = &mut plan.stairs[index];
@@ -509,9 +578,14 @@ impl Editor {
             let material = &mut plan.decks[deck].materials[index].material;
             one_of(ui, "Material", material, &Material::ALL);
         }
-        if matches!(id, ObjectId::Prop { .. } | ObjectId::Stairs(_))
-            && ui.button("Turn left (R)").clicked()
-        {
+        let turns = match id {
+            ObjectId::Prop { .. } | ObjectId::Stairs(_) => true,
+            ObjectId::Fitting { deck, index } => {
+                !matches!(plan.decks[deck].fittings[index], Fitting::Station(_))
+            }
+            _ => false,
+        };
+        if turns && ui.button("Turn left (R)").clicked() {
             document::turn_object(plan, id);
         }
         if place(ui, &mut at) {
@@ -563,6 +637,16 @@ pub fn material_name(material: Option<Material>) -> String {
         }
     }
     name
+}
+
+fn turned(ui: &mut Ui, along: &mut Vec2) {
+    let mut degrees = along.to_angle().to_degrees();
+    ui.horizontal(|ui| {
+        ui.label("Turned");
+        if ui.add(DragValue::new(&mut degrees).suffix("°")).changed() {
+            *along = Vec2::from_angle(degrees.to_radians());
+        }
+    });
 }
 
 /// How likely each kind is, as a share of all of them.

@@ -5,8 +5,8 @@ use eframe::egui::{
 };
 use glam::Vec2;
 use sim::{
-    Choice, Floorplan, MachineKind, Material, OpeningKind, OuterKind, OuterShape, PropKind,
-    RoomKind, Segment, Stairs, StairsKind, WALL_THICKNESS, WallKind,
+    Choice, Fitting, Floorplan, MachineKind, Material, Opening, OpeningKind, OuterKind, OuterShape,
+    PropKind, RoomKind, Segment, Stairs, StairsKind, WALL_THICKNESS, WallKind,
 };
 
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
     },
     geometry::{self, Edge},
     materials::{edge_of, looks},
+    panels::fitting_name,
 };
 
 /// How finely arcs are drawn, in radians.
@@ -354,52 +355,34 @@ impl Brush<'_> {
             self.edge(&edge, (thick(2.0), if hull { HULL } else { WALL }));
         }
         self.materials(plan, deck, segments);
-        for (index, wall) in floor.walls.iter().enumerate() {
-            let color = wall_color(wall.kind);
-            let on = is(Selection::Object(ObjectId::Wall { deck, index }));
-            let span = span_at(plan, deck, wall.at);
-            if let Some(span) = span.filter(|s| s.spot.distance < WALL_THICKNESS) {
-                self.part(&span.edge, span.ends, (thick(3.0), color));
-            }
-            let at = self.view.to_screen(wall.at);
-            self.painter.circle(at, 5.0, color, (2.0, if on { SELECTED } else { Color32::BLACK }));
+        // Displays are on the floor, below everything else.
+        let fittings = |is_display: bool| {
+            let all = floor.fittings.iter().enumerate();
+            let some = all.filter(move |(_, f)| matches!(f, Fitting::Display(_)) == is_display);
+            some.map(move |(index, _)| ObjectId::Fitting { deck, index })
+        };
+        let objects = fittings(true)
+            .chain((0..floor.walls.len()).map(|index| ObjectId::Wall { deck, index }))
+            .chain((0..floor.openings.len()).map(|index| ObjectId::Opening { deck, index }))
+            .chain((0..floor.props.len()).map(|index| ObjectId::Prop { deck, index }))
+            .chain((0..floor.mounts.len()).map(|index| ObjectId::Mount { deck, index }))
+            .chain(fittings(false));
+        for id in objects {
+            self.object(plan, deck, id, is(Selection::Object(id)));
         }
-        for (index, opening) in floor.openings.iter().enumerate() {
-            let on = edges(plan, deck).map(|(_, edge)| (edge, edge.closest(opening.at)));
-            let on = on.min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance));
-            let Some((edge, spot)) = on.filter(|(_, s)| s.distance < WALL_THICKNESS) else {
-                let at = self.view.to_screen(opening.at);
-                self.painter.circle_filled(at, 6.0, opening_color(opening.kind));
-                continue;
-            };
-            let half = opening.width * 0.5 / edge.length().max(geometry::SAME);
-            let part = [(spot.along - half).max(0.0), (spot.along + half).min(1.0)];
-            if is(Selection::Object(ObjectId::Opening { deck, index })) {
-                self.part(&edge, part, (thick(3.0) + 6.0, SELECTED));
-            }
-            self.part(&edge, part, (thick(3.0), opening_color(opening.kind)));
-            if let OpeningKind::Screen { camera, facing } = opening.kind {
-                self.screen(&edge, part, spot.at, facing);
-                self.text(spot.at + facing * 0.9, format!("C{camera}"), 11.0, SCREEN);
-            }
-        }
-        for (index, prop) in floor.props.iter().enumerate() {
-            let color =
-                chosen(Selection::Object(ObjectId::Prop { deck, index }), Color32::from_gray(210));
-            let letter = match prop.kind {
-                PropKind::Crate => "C",
-                PropKind::Bunk => "B",
-                PropKind::Locker => "L",
-            };
-            self.shape(&prop.shape.corners(), Color32::from_gray(80), (1.5, color));
-            self.text(prop.shape.middle, letter, 12.0, color);
-        }
-        for (index, mount) in floor.mounts.iter().enumerate() {
-            let color = chosen(Selection::Object(ObjectId::Mount { deck, index }), MOUNT);
-            self.mount(plan, mount.kind, mount.at, color);
-        }
+        // With space for the names below stations.
+        let furniture = floor.props.iter().map(|prop| (prop.shape, 0.0));
+        let fittings = floor.fittings.iter().map(|fitting| {
+            (fitting.shape(), if matches!(fitting, Fitting::Station(_)) { 0.5 } else { 0.0 })
+        });
+        let taken: Vec<sim::Rect> = furniture
+            .chain(fittings)
+            .filter_map(|(shape, below)| {
+                let sim::Rect { min, max } = geometry::bounds(shape.corners())?;
+                Some(sim::Rect { min: min - Vec2::Y * below, max })
+            })
+            .collect();
         for room in &floor.rooms {
-            let at = geometry::label_spot(&geometry::polygon(&room.outline, STEP));
             let sum: f32 = room.can_be.iter().map(|c| c.weight).sum();
             let name = |c: &Choice| format!("{:?} {:.0}%", c.kind, c.weight / sum * 100.0);
             let text = match &room.can_be[..] {
@@ -411,6 +394,9 @@ impl Brush<'_> {
                 Some(material) => format!("{text}\n{material:?}"),
                 None => text,
             };
+            let lines = text.lines().count() as f32;
+            let half = glam::vec2(35.0, 8.0 * lines) / self.view.scale;
+            let at = geometry::free_spot(&geometry::polygon(&room.outline, STEP), &taken, half);
             self.text(at, text, 12.0, Color32::from_gray(230));
         }
         for outline in &corridors {
@@ -438,6 +424,97 @@ impl Brush<'_> {
             }
             self.handles(plan, id, selection);
         }
+    }
+
+    /// A single thing that stands or hangs somewhere, as it looks from this deck.
+    pub fn object(&self, plan: &Floorplan, deck: usize, id: ObjectId, selected: bool) {
+        let chosen = |color| if selected { SELECTED } else { color };
+        let thick = |least: f32| (WALL_THICKNESS * self.view.scale).max(least);
+        match id {
+            ObjectId::Wall { deck, index } => {
+                let wall = plan.decks[deck].walls[index];
+                let color = wall_color(wall.kind);
+                let span = span_at(plan, deck, wall.at);
+                if let Some(span) = span.filter(|s| s.spot.distance < WALL_THICKNESS) {
+                    self.part(&span.edge, span.ends, (thick(3.0), color));
+                }
+                let at = self.view.to_screen(wall.at);
+                self.painter.circle(at, 5.0, color, (2.0, chosen(Color32::BLACK)));
+            }
+            ObjectId::Opening { deck, index } => {
+                self.opening(plan, deck, &plan.decks[deck].openings[index], selected);
+            }
+            ObjectId::Prop { deck, index } => {
+                let prop = &plan.decks[deck].props[index];
+                let color = chosen(Color32::from_gray(210));
+                let letter = match prop.kind {
+                    PropKind::Crate => "C",
+                    PropKind::Bunk => "B",
+                    PropKind::Locker => "L",
+                };
+                self.shape(&prop.shape.corners(), Color32::from_gray(80), (1.5, color));
+                self.text(prop.shape.middle, letter, 12.0, color);
+            }
+            ObjectId::Fitting { deck, index } => {
+                self.fitting(&plan.decks[deck].fittings[index], selected);
+            }
+            ObjectId::Mount { deck, index } => {
+                let mount = plan.decks[deck].mounts[index];
+                self.mount(plan, mount.kind, mount.at, chosen(MOUNT));
+            }
+            ObjectId::Stairs(index) => {
+                let stairs = &plan.stairs[index];
+                self.stairs(stairs, stairs.upper_deck == deck);
+            }
+            ObjectId::Outer(index) => {
+                if let Some(shape) = plan.outer_shapes().get(index) {
+                    self.outer_way(shape, deck, chosen(OUTER));
+                }
+            }
+            ObjectId::RoofItem(_) | ObjectId::Material { .. } => {}
+        }
+    }
+
+    fn opening(&self, plan: &Floorplan, deck: usize, opening: &Opening, selected: bool) {
+        let thick = (WALL_THICKNESS * self.view.scale).max(3.0);
+        let on = edges(plan, deck).map(|(_, edge)| (edge, edge.closest(opening.at)));
+        let on = on.min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance));
+        let Some((edge, spot)) = on.filter(|(_, s)| s.distance < WALL_THICKNESS) else {
+            let at = self.view.to_screen(opening.at);
+            self.painter.circle_filled(at, 6.0, opening_color(opening.kind));
+            return;
+        };
+        let half = opening.width * 0.5 / edge.length().max(geometry::SAME);
+        let part = [(spot.along - half).max(0.0), (spot.along + half).min(1.0)];
+        if selected {
+            self.part(&edge, part, (thick + 6.0, SELECTED));
+        }
+        self.part(&edge, part, (thick, opening_color(opening.kind)));
+        if let OpeningKind::Screen { camera, facing } = opening.kind {
+            self.screen(&edge, part, spot.at, facing);
+            self.text(spot.at + facing * 0.9, format!("C{camera}"), 11.0, SCREEN);
+        }
+    }
+
+    fn fitting(&self, fitting: &Fitting, selected: bool) {
+        let chosen = |color| if selected { SELECTED } else { color };
+        let (shape, mut name) = (fitting.shape(), fitting_name(fitting).to_string());
+        if let Some(number) = fitting.clone().turret() {
+            name = format!("{name} T{number}");
+        }
+        let (fill, line) = match fitting {
+            Fitting::Station(_) => {
+                let at = self.view.to_screen(shape.middle);
+                let radius = shape.half.x * self.view.scale;
+                let yellow = Color32::from_rgb(255, 225, 90);
+                self.painter.circle(at, radius, yellow.gamma_multiply(0.35), (2.0, chosen(yellow)));
+                return self.text(shape.middle - Vec2::Y * 0.65, name, 11.0, chosen(yellow));
+            }
+            Fitting::Display(_) => (Color32::from_rgb(20, 55, 45), Color32::from_rgb(90, 220, 130)),
+            Fitting::Machine(_) => (MOUNT.gamma_multiply(0.4), MOUNT),
+        };
+        self.shape(&shape.corners(), fill, (1.5, chosen(line)));
+        self.text(shape.middle, name, 11.0, chosen(Color32::WHITE));
     }
 
     /// Outside of the hull, facing away from it.

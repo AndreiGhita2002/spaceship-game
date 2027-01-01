@@ -3,13 +3,14 @@
 
 use glam::Vec2;
 use sim::{
-    Choice, Floorplan, MachineKind, Opening, OpeningKind, RoomKind, StairsKind, WALL_THICKNESS,
+    Choice, Fitting, Floorplan, MachineKind, Opening, OpeningKind, RoomKind, StairsKind,
+    WALL_THICKNESS,
 };
 
 use crate::{
-    document::{ObjectId, OutlineId, Selection, cameras, edges, span_at},
+    document::{ObjectId, OutlineId, Selection, cameras, edges, span_at, turrets},
     geometry::{self, SAME},
-    panels::opening_name,
+    panels::{fitting_name, opening_name},
 };
 
 /// Sharing less than this is not worth mentioning, in square metres.
@@ -121,6 +122,26 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
                     }
                 }
                 kind => add(format!("{kind:?} can't be on the outside"), at),
+            }
+        }
+
+        for (index, mut fitting) in floor.fittings.iter().copied().enumerate() {
+            let at = Some(Selection::Object(ObjectId::Fitting { deck, index }));
+            let name = format!("{} {index} on deck {deck}", fitting_name(&fitting));
+            if !fitting.shape().corners().iter().all(|c| geometry::contains(&hull, *c)) {
+                add(format!("{name} sticks out of the hull"), at);
+            }
+            let Some(number) = fitting.turret().copied() else { continue };
+            if !turrets(plan).any(|turret| turret == number) {
+                add(format!("{name} is for turret {number}, which isn't there"), at);
+            }
+            let before = plan.decks[..deck].iter().flat_map(|d| &d.fittings);
+            let mut before = before.chain(&floor.fittings[..index]).copied();
+            let is_seat = |f: &Fitting| matches!(f, Fitting::Station(_));
+            if is_seat(&fitting)
+                && before.any(|mut f| is_seat(&f) && f.turret().is_some_and(|n| *n == number))
+            {
+                add(format!("{name} is not the only one for turret {number}"), at);
             }
         }
 

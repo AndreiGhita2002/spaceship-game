@@ -4,8 +4,8 @@
 use glam::{Vec2, vec2};
 
 use crate::{
-    BlockKind, Deck, Display, DisplayKind, Layout, MachineKind, MachineSpot, Panel, Prop, PropKind,
-    Rect, Rng, RoomKind, Slat, StationKind, StationSpot, WALL_THICKNESS,
+    BlockKind, Deck, Display, DisplayKind, Floorplan, Layout, MachineKind, MachineSpot, Panel,
+    Prop, PropKind, Rect, Rng, RoomKind, Slat, StationKind, StationSpot, WALL_THICKNESS,
     shapes::{self, encloses},
 };
 
@@ -30,7 +30,8 @@ struct Furnisher {
     clear: Vec<Slat>,
 }
 
-pub(crate) fn furnish(layout: &mut Layout, rng: &mut Rng) -> Result<(), String> {
+/// Puts nothing into rooms that somebody has done by hand, apart from lights.
+pub(crate) fn furnish(layout: &mut Layout, plan: &Floorplan, rng: &mut Rng) -> Result<(), String> {
     let mut turrets: Vec<(u8, usize, Vec2)> = Vec::new();
     for (number, deck) in layout.decks.iter().enumerate() {
         for MachineSpot { kind, shape } in &deck.machines {
@@ -39,6 +40,10 @@ pub(crate) fn furnish(layout: &mut Layout, rng: &mut Rng) -> Result<(), String> 
             }
         }
     }
+    // Those that have a seat already.
+    let seats = layout.decks.iter().flat_map(|deck| &deck.stations).map(|station| station.kind);
+    let seats: Vec<StationKind> = seats.collect();
+    turrets.retain(|(number, ..)| !seats.contains(&StationKind::Turret(*number)));
     let stairs = layout.stairs.clone();
     let seed = rng.bits();
     for (number, deck) in layout.decks.iter_mut().enumerate() {
@@ -54,8 +59,12 @@ pub(crate) fn furnish(layout: &mut Layout, rng: &mut Rng) -> Result<(), String> 
                 clear: clear.clone(),
             };
             let kind = deck.rooms[room].kind;
-            fill(&mut furnisher, deck, kind, (number, &mut turrets))
-                .ok_or(format!("there is no space for everything in the {kind:?}"))?;
+            let fittings = &plan.decks[number].fittings;
+            let done = fittings.iter().any(|f| encloses(&furnisher.outline, f.at()));
+            if !plan.by_hand && !done {
+                fill(&mut furnisher, deck, kind, (number, &mut turrets))
+                    .ok_or(format!("there is no space for everything in the {kind:?}"))?;
+            }
             let lights = furnisher.lights();
             deck.lights.extend(lights);
         }

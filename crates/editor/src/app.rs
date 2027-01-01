@@ -28,6 +28,8 @@ pub struct Editor {
     pub deck: usize,
     pub selection: Option<Selection>,
     pub tool: Tool,
+    /// How often things are turned by 90 degrees before they are placed.
+    pub turns: u8,
     pub drag: Option<Drag>,
     /// The next click on a camera is for the selected screen.
     pub binding: bool,
@@ -143,6 +145,7 @@ impl Editor {
             deck: 0,
             selection: None,
             tool: Tool::Select,
+            turns: 0,
             drag: None,
             binding: false,
             bending: None,

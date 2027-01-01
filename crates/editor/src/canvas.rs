@@ -6,8 +6,8 @@ use eframe::egui::{
 };
 use glam::{Vec2, vec2};
 use sim::{
-    Floorplan, MachineKind, Mount, Opening, OpeningKind, OuterKind, OuterShape, OuterWay, Prop,
-    PropKind, RoofItemKind, Segment, Slat, Stairs, StairsKind, WALL_THICKNESS, WallChoice,
+    Fitting, Floorplan, MachineKind, Mount, Opening, OpeningKind, OuterKind, OuterShape, OuterWay,
+    Prop, PropKind, RoofItemKind, Segment, Slat, Stairs, StairsKind, WALL_THICKNESS, WallChoice,
     WallKind,
 };
 
@@ -37,6 +37,8 @@ pub enum Tool {
     /// With the number 0, which is replaced by one that is free.
     Mount(MachineKind),
     Prop(PropKind),
+    /// Of the usual size, anywhere.
+    Fitting(Fitting),
     Stairs(StairsKind),
     /// On the hull, up from the deck that is open.
     Outer(OuterKind),
@@ -48,6 +50,13 @@ pub enum Tool {
     Raise,
     RaiseRoom,
     RoofItem(RoofItemKind),
+}
+
+impl Tool {
+    /// What it places can be turned before that.
+    fn turns(self) -> bool {
+        matches!(self, Self::Prop(_) | Self::Fitting(_) | Self::Stairs(_) | Self::Outer(_))
+    }
 }
 
 pub enum Drag {
@@ -106,13 +115,32 @@ impl Editor {
         if delete && self.drawing.pop().is_none() {
             self.delete_selected();
         }
-        if let (true, Some(Selection::Object(id))) = (pressed(Key::R), self.selection) {
+        let turn = pressed(Key::R);
+        if turn && self.turn_preview(ctx) {
+            return;
+        }
+        if let (true, Some(Selection::Object(id))) = (turn, self.selection) {
             if self.ship_view.roof {
                 self.turn_on_roof();
             } else {
                 document::turn_object(&mut self.document.plan, id);
             }
         }
+    }
+
+    /// Turns what would be placed next. False if what is selected should turn as well, or instead: right after
+    /// placing something, it is still under the cursor.
+    fn turn_preview(&mut self, ctx: &Context) -> bool {
+        let (cursor, free) = ctx.input(|i| (i.pointer.hover_pos(), i.modifiers.command));
+        let cursor = cursor.filter(|p| self.view.rect.contains(*p) && self.mode == Mode::Plan);
+        let Some(cursor) = cursor.filter(|_| self.tool.turns()) else { return false };
+        self.turns = (self.turns + 1) % 4;
+        let at = self.target(self.view.to_plan(cursor), free);
+        let selected = match self.selection {
+            Some(Selection::Object(id)) => document::object_place(&self.document.plan, id),
+            _ => None,
+        };
+        !selected.is_some_and(|place| place.distance(at) < 0.01)
     }
 
     pub fn delete_selected(&mut self) {
@@ -214,9 +242,17 @@ impl Editor {
         let hover = response.hover_pos().map(|p| self.view.to_plan(p));
         if painting {
             self.show_brush(&brush, hover, ui.input(|i| i.modifiers.shift));
-        } else if let Some(at) = hover.filter(|_| self.tool != Tool::Select) {
-            let at = self.target(at, free);
-            painter.circle_stroke(self.view.to_screen(at), 5.0, (1.5, Color32::WHITE));
+        } else if let Some(cursor) = hover.filter(|_| self.tool != Tool::Select) {
+            let at = self.target(cursor, free);
+            // What a click would place, as it would be.
+            let mut with = plan.clone();
+            if let Some(id) = place(&mut with, self.deck, self.tool, at, cursor, self.turns) {
+                let mut faint = painter.clone();
+                faint.multiply_opacity(0.55);
+                Brush { painter: &faint, view: &view }.object(&with, self.deck, id, false);
+            } else {
+                painter.circle_stroke(self.view.to_screen(at), 5.0, (1.5, Color32::WHITE));
+            }
             let mut points = self.drawing.clone();
             points.push(at);
             for pair in points.windows(2) {
@@ -507,6 +543,14 @@ impl Editor {
     fn object_at(&self, at: Vec2, reach: f32) -> Option<ObjectId> {
         let (deck, floor) = (self.deck, self.document.plan.decks.get(self.deck)?);
         let prop = floor.props.iter().rposition(|p| geometry::contains(&p.shape.corners(), at));
+        // People stand on displays, and things can too.
+        let fitting = |is_display: bool| {
+            let index = floor.fittings.iter().rposition(|f| {
+                matches!(f, Fitting::Display(_)) == is_display
+                    && geometry::contains(&f.shape().corners(), at)
+            });
+            index.map(|index| ObjectId::Fitting { deck, index })
+        };
         let wall = floor.walls.iter().rposition(|w| w.at.distance(at) < reach);
         // They are drawn outside of the hull.
         let mount = floor.mounts.iter().rposition(|m| m.at.distance(at) < reach.max(MOUNT_REACH));
@@ -524,12 +568,14 @@ impl Editor {
         });
         let opening =
             floor.openings.iter().rposition(|o| o.at.distance(at) < reach.max(o.width * 0.3));
-        None.or(prop.map(|index| ObjectId::Prop { deck, index }))
+        fitting(false)
+            .or(prop.map(|index| ObjectId::Prop { deck, index }))
             .or(opening.map(|index| ObjectId::Opening { deck, index }))
             .or(wall.map(|index| ObjectId::Wall { deck, index }))
             .or(mount.map(|index| ObjectId::Mount { deck, index }))
             .or(outer.map(ObjectId::Outer))
             .or(stray.map(|index| ObjectId::Material { deck, index }))
+            .or_else(|| fitting(true))
     }
 
     fn stairs_at(&self, at: Vec2) -> Option<ObjectId> {
@@ -592,7 +638,8 @@ impl Editor {
                 document::closest_wall(plan, deck, true, self.to_grid(at, free))
             }
             Tool::Cut => document::closest_wall(plan, deck, false, self.snap(at, free, &[])),
-            Tool::Prop(_) | Tool::Stairs(_) | Tool::Select | Tool::Paint => self.to_grid(at, free),
+            Tool::Prop(_) | Tool::Fitting(_) | Tool::Stairs(_) => self.to_grid(at, free),
+            Tool::Select | Tool::Paint => self.to_grid(at, free),
             Tool::Raise | Tool::RaiseRoom | Tool::RoofItem(_) => self.to_grid(at, free),
         }
     }
@@ -777,7 +824,7 @@ impl Editor {
         let Some(at) = response.interact_pointer_pos() else { return };
         let cursor = self.view.to_plan(at);
         let at = self.target(cursor, free);
-        let placed = place(&mut self.document.plan, self.deck, self.tool, at, cursor);
+        let placed = place(&mut self.document.plan, self.deck, self.tool, at, cursor, self.turns);
         self.selection = placed.map(Selection::Object);
     }
 }
@@ -786,13 +833,14 @@ pub fn shared_corners(plan: &Floorplan, id: CornerId, together: bool) -> Vec<Cor
     if together { document::shared_corners(plan, id) } else { vec![id] }
 }
 
-/// Adds something of the usual size. Screens face the cursor.
+/// Adds something of the usual size, turned this often. Screens face the cursor.
 fn place(
     plan: &mut Floorplan,
     deck: usize,
     tool: Tool,
     at: Vec2,
     cursor: Vec2,
+    turns: u8,
 ) -> Option<ObjectId> {
     let id = match tool {
         Tool::Select | Tool::Room | Tool::Paint | Tool::Cut => return None,
@@ -835,6 +883,10 @@ fn place(
             props.push(Prop { kind, shape: Slat { middle: at, along: Vec2::X, half } });
             ObjectId::Prop { deck, index: props.len() - 1 }
         }
+        Tool::Fitting(mut fitting) => {
+            fitting.move_to(at);
+            ObjectId::Fitting { deck, index: document::add_fitting(plan, deck, fitting) }
+        }
         Tool::Stairs(kind) => {
             // On the last deck, they are those from the one above.
             let upper_deck =
@@ -849,6 +901,9 @@ fn place(
             ObjectId::Outer(plan.outer_ways.len() - 1)
         }
     };
+    if tool.turns() {
+        (0..turns).for_each(|_| document::turn_object(plan, id));
+    }
     Some(id)
 }
 

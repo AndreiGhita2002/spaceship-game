@@ -179,6 +179,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   A new kind of room needs an entry there, in `RoomKind::finish` and in `recipe` in `decor.rs`.
 - Whatever is enclosed by walls and isn't a room is a corridor (`corridors.rs`), and so are rooms without any choice. The first ones are worked
   out from the walls and never saved. In a `Deck` they come after the rooms of the floorplan, which keep their numbers. The editor shows them fainter.
+- `Fitting`s (`DeckPlan::fittings`) are stations, displays, batteries and life support placed by hand. `furnish.rs` leaves rooms with any of them
+  alone, apart from lights, and with `Floorplan::by_hand` all rooms. A seat or display for a turret needs that turret. `Prop`s that are lockers get
+  their station by themselves. Displays can't be turned freely, as they are a `Rect`.
 - `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
 - Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
 - Any side of any segment of wall, and the floor of any room, can have a `Material` (`DeckPlan::materials`, `RoomPlan::floor`). That is only how it
@@ -377,6 +380,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
 - Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
+- Before a click, `Editor::canvas` places the thing in a copy of the floorplan, and draws only that with `Brush::object`, faintly. So new tools get a
+  preview once `place` and `Brush::object` know them. R turns it (`Editor::turns`).
 - "In game" (`ship_view.rs`) shows the ship with the renderer of the game, in a world where nothing happens. It sees everything, like the debug
   setting. "Full brightness" there is `Picture::full_bright`, which the game never uses. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
 - The game and the editor only share `sim` and `render`. `PICTURES=folder cargo test -p editor -- --ignored pictures` saves pictures of both.

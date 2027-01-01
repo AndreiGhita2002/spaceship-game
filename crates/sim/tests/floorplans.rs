@@ -159,6 +159,67 @@ fn stays_empty(kind: Option<RoomKind>) {
 }
 
 #[test]
+fn only_what_was_placed_by_hand_is_there() {
+    use sim::{DisplayKind, Fitting, StationSpot};
+    let mut plan = Floorplan::demo();
+    let mut helm = Fitting::all()[0];
+    helm.move_to(vec2(0.0, 7.0));
+    let mut map = *Fitting::all()
+        .iter()
+        .find(|f| matches!(f, Fitting::Display(display) if display.kind == DisplayKind::ShipMap))
+        .unwrap();
+    map.move_to(vec2(-3.0, 8.0));
+    map.turn();
+    assert!((map.shape().half - vec2(1.3, 1.5)).length() < 1e-5);
+    plan.decks[0].fittings = vec![helm, map];
+    let count = |plan: &Floorplan| {
+        let ship = plan.build(1).unwrap();
+        let all = |deck: &sim::Deck| (deck.stations.len(), deck.displays.len());
+        (all(&ship.decks[0]), ship.decks.iter().map(|d| d.props.len()).sum::<usize>(), ship)
+    };
+    // Only the bridge is left alone by the generator.
+    let (_, props, ship) = count(&plan);
+    let inside = |at| ship.decks[0].room_at(at).is_some_and(|room| room.kind == RoomKind::Bridge);
+    let stations = ship.decks[0].stations.iter().filter(|s| inside(s.pos));
+    let helm = StationSpot { kind: StationKind::Helm, pos: vec2(0.0, 7.0) };
+    assert_eq!(stations.copied().collect::<Vec<_>>(), [helm]);
+    assert_eq!(ship.decks[0].displays.iter().filter(|d| inside(d.rect.center())).count(), 1);
+    assert!(props > 0 && ship.decks[1].stations.len() + ship.decks[0].stations.len() > 3);
+
+    plan.by_hand = true;
+    let (things, props, ship) = count(&plan);
+    assert_eq!((things, props), ((1, 1), 0));
+    assert!(ship.decks.iter().all(|deck| deck.lights.len() >= deck.rooms.len()));
+    // Lockers work, and are used from the side that is in the room.
+    for along in [Vec2::X, Vec2::NEG_X] {
+        let shape = sim::Slat { middle: vec2(0.0, 4.5), along, half: vec2(0.5, 0.3) };
+        plan.decks[0].props = vec![sim::Prop { kind: sim::PropKind::Locker, shape }];
+        let (.., ship) = count(&plan);
+        let locker = ship.decks[0].stations.iter().find(|s| s.kind == StationKind::Locker);
+        assert!((locker.unwrap().pos - vec2(0.0, 5.35)).length() < 1e-4);
+    }
+}
+
+#[test]
+fn seats_and_displays_need_their_turret() {
+    use sim::{Fitting, StationSpot};
+    let mut plan = Floorplan::demo();
+    let seat =
+        |number, pos| Fitting::Station(StationSpot { kind: StationKind::Turret(number), pos });
+    plan.decks[0].fittings = vec![seat(1, vec2(4.0, 2.0))];
+    for seed in 0..5 {
+        let ship = plan.build(seed).unwrap();
+        let stations = ship.decks.iter().flat_map(|deck| &deck.stations);
+        let seats = stations.filter(|s| s.kind == StationKind::Turret(1)).count();
+        assert_eq!(seats, 1, "the generator makes no second one");
+    }
+    plan.decks[0].fittings = vec![seat(7, vec2(4.0, 2.0))];
+    assert!(plan.problem().unwrap().contains("turret 7"));
+    plan.decks[0].fittings = vec![seat(1, vec2(14.0, 2.0))];
+    assert!(plan.problem().unwrap().contains("sticks out"));
+}
+
+#[test]
 fn people_can_walk_through_the_whole_ship() {
     let ship = Floorplan::demo().build(3).unwrap();
     let nav = ship.nav_mesh();
@@ -300,6 +361,9 @@ fn files_of_older_versions_can_still_be_read() {
     let plan = Floorplan::from_file(include_str!("files/floorplan-3.json")).unwrap();
     now.roof.clone_from(&plan.roof);
     assert!(plan == now && !plan.roof.parts.is_empty());
+    // Everything but fittings.
+    let plan = Floorplan::from_file(include_str!("files/floorplan-4.json")).unwrap();
+    assert_eq!(plan, Floorplan::demo());
 }
 
 #[test]

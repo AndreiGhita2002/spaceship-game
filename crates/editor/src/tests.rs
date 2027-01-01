@@ -12,7 +12,7 @@ use eframe::egui::{
     ViewportId,
 };
 use glam::{Vec2, vec2};
-use sim::{Floorplan, MachineKind, Material, OpeningKind, RoomKind, StairsKind};
+use sim::{Fitting, Floorplan, MachineKind, Material, OpeningKind, RoomKind, StairsKind};
 
 use crate::{
     app::{Editor, Mode},
@@ -423,7 +423,8 @@ fn unsaved_work_is_offered_the_next_time() {
 
 #[test]
 fn rooms_that_can_not_be_reached_are_a_problem() {
-    let mut stage = Stage::small();
+    // High enough for all tools, as they scroll otherwise.
+    let mut stage = Stage::new(editor(small_ship()), [1400, 1200]);
     let wait = |stage: &mut Stage| (0..60).for_each(|_| _ = stage.frame(Vec::new()));
     wait(&mut stage);
     assert_eq!(stage.editor.problems(), []);
@@ -705,7 +706,9 @@ fn random_input_breaks_nothing() {
                         Tool::Paint,
                         Tool::Paint,
                         Tool::Cut,
-                    ][rng.below(11) as usize];
+                        Tool::Fitting(Fitting::all()[rng.below(12) as usize]),
+                        Tool::Fitting(Fitting::all()[rng.below(12) as usize]),
+                    ][rng.below(13) as usize];
                     stage.editor.binding = rng.below(3) == 0;
                 }
             }
@@ -781,6 +784,100 @@ fn what_is_left_between_rooms_is_a_corridor_in_the_game() {
     assert_eq!(stage.editor.document.plan.decks[0].rooms.len(), 1, "they are not in the file");
 }
 
+fn fitting(name: &str) -> Tool {
+    let find = |f: &Fitting| crate::panels::fitting_name(f) == name;
+    Tool::Fitting(Fitting::all().into_iter().find(find).unwrap())
+}
+
+#[test]
+fn rooms_are_furnished_by_hand() {
+    let mut stage = Stage::small();
+    stage.editor.tool = fitting("Gun controls");
+    stage.click(vec2(4.0, 2.0));
+    stage.editor.tool = fitting("Gun display");
+    stage.click(vec2(4.0, 4.0));
+    stage.editor.tool = fitting("Battery");
+    stage.point_at(vec2(4.0, -4.0));
+    stage.key(Key::R, Modifiers::NONE);
+    let fittings = |stage: &Stage| stage.editor.document.plan.decks[0].fittings.clone();
+    assert_eq!(fittings(&stage).len(), 2, "turning the preview changes nothing");
+    stage.click(vec2(4.0, -4.0));
+    let all = fittings(&stage);
+    assert_eq!(
+        all.iter().map(|f| f.at()).collect::<Vec<_>>()[1..],
+        [vec2(4.0, 4.0), vec2(4.0, -4.0)]
+    );
+    assert_eq!(all[0].clone().turret(), Some(&mut 0));
+    assert_eq!(all[2].shape().along, Vec2::Y, "as the preview was");
+    assert_eq!(stage.editor.problems(), []);
+
+    // Selected, moved and deleted like everything else. What stands on a display comes first.
+    stage.editor.tool = fitting("Helm");
+    stage.click(vec2(4.0, 4.0));
+    stage.key(Key::Escape, Modifiers::NONE);
+    stage.editor.tool = Tool::Select;
+    stage.click(vec2(4.0, 4.0));
+    assert_eq!(
+        stage.editor.selection,
+        Some(Selection::Object(ObjectId::Fitting { deck: 0, index: 3 }))
+    );
+    stage.key(Key::Delete, Modifiers::NONE);
+    stage.drag(vec2(4.5, 4.5), vec2(3.5, 4.5));
+    assert!(fittings(&stage)[1].at().distance(vec2(3.0, 4.0)) < 1e-3);
+    assert_eq!(fittings(&stage).len(), 3);
+
+    // They go along with their room, and keep their turret when that gets another number.
+    let plan = &mut stage.editor.document.plan;
+    document::renumber(plan, 0, 1, MachineKind::Turret(5));
+    assert!(plan.decks[0].fittings[..2].iter().all(|f| f.clone().turret() == Some(&mut 5)));
+    document::move_room(plan, 0, 2, vec2(0.0, 1.0));
+    assert!(plan.decks[0].fittings[0].at().distance(vec2(4.0, 3.0)) < 1e-3);
+    assert!(Floorplan::from_file(&plan.to_file()).unwrap() == *plan);
+    plan.decks[0].mounts.remove(1);
+    assert!(crate::problems::problems(plan).iter().any(|p| p.text.contains("turret 5")));
+}
+
+#[test]
+fn the_generator_can_be_switched_off() {
+    let mut stage = Stage::small();
+    let things = |stage: &mut Stage| {
+        (0..60).for_each(|_| _ = stage.frame(Vec::new()));
+        let ship = stage.editor.evaluation.ship().unwrap();
+        let count = |d: &sim::Deck| d.stations.len() + d.displays.len() + d.panels.len();
+        ship.decks.iter().map(count).sum::<usize>()
+    };
+    assert!(things(&mut stage) > 0);
+    stage.press("Only what I place");
+    assert!(stage.editor.document.plan.by_hand);
+    assert_eq!(things(&mut stage), 0);
+    stage.editor.tool = fitting("Helm");
+    stage.click(vec2(0.0, 9.0));
+    assert_eq!(things(&mut stage), 1);
+}
+
+#[test]
+fn what_would_be_placed_is_shown_at_the_cursor() {
+    let mut stage = Stage::small();
+    for (tool, text) in [
+        (fitting("Ship map"), "Ship map"),
+        (fitting("Gun controls"), "Gun controls T0"),
+        (Tool::Prop(sim::PropKind::Bunk), "B"),
+    ] {
+        let before = stage.editor.document.plan.clone();
+        stage.editor.tool = Tool::Select;
+        stage.point_at(vec2(-3.0, 0.0));
+        let count = |stage: &mut Stage| {
+            let shapes = stage.frame(Vec::new()).shapes;
+            let same = |shape: &Shape| matches!(shape, Shape::Text(t) if t.galley.text() == text);
+            shapes.iter().filter(|clipped| same(&clipped.shape)).count()
+        };
+        let without = count(&mut stage);
+        stage.editor.tool = tool;
+        assert_eq!(count(&mut stage), without + 1, "{text}");
+        assert!(stage.editor.document.plan == before);
+    }
+}
+
 /// Saves pictures to look at: `PICTURES=folder cargo test -p editor -- --ignored pictures`.
 #[test]
 #[ignore = "only makes pictures"]
@@ -796,6 +893,27 @@ fn pictures() {
     take(&mut stage, "room.png");
     stage.editor.select(Selection::Object(ObjectId::Prop { deck: 0, index: 0 }));
     take(&mut stage, "prop.png");
+    for (name, x, y) in [
+        ("Helm", 0.0, 7.2),
+        ("Flight display", 0.0, 9.0),
+        ("Radar", 3.5, 6.7),
+        ("Ship map", -3.5, 8.0),
+        ("Gun controls", -5.0, 0.0),
+        ("Gun display", -5.0, 2.0),
+        ("Battery", 4.0, -3.0),
+    ] {
+        stage.editor.tool = fitting(name);
+        stage.click(vec2(x, y));
+    }
+    stage.editor.tool = fitting("Radar map");
+    stage.point_at(vec2(4.0, 3.0));
+    take(&mut stage, "preview-display.png");
+    stage.editor.tool = Tool::Prop(sim::PropKind::Bunk);
+    stage.key(Key::R, Modifiers::NONE);
+    take(&mut stage, "preview-bunk.png");
+    stage.editor.tool = Tool::Opening(OpeningKind::Window);
+    stage.point_at(vec2(-6.0, -4.0));
+    take(&mut stage, "preview-window.png");
     stage.editor.tool = Tool::Room;
     stage.click(vec2(-5.0, 2.0));
     stage.click(vec2(0.0, 2.0));

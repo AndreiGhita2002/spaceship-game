@@ -5,7 +5,10 @@
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{MachineKind, OuterKind, OuterWay, Rect, Roof, Slat, Stairs, StairsKind};
+use crate::{
+    Display, DisplayKind, MachineKind, MachineSpot, OuterKind, OuterWay, Rect, Roof, Slat, Stairs,
+    StairsKind, StationKind, StationSpot,
+};
 
 /// What a room is for. That decides what is put into it, and how it is decorated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -234,6 +237,8 @@ pub struct Floorplan {
     pub roof: Roof,
     /// Every ship has at least these. A kind can be in it more than once.
     pub needs: Vec<RoomKind>,
+    /// Nothing is put into rooms because of their kind, apart from lights: only what is in the floorplan is there.
+    pub by_hand: bool,
 }
 
 /// There are walls along the hull and around all rooms. Rooms next to each other share a wall. What is left
@@ -251,6 +256,94 @@ pub struct DeckPlan {
     pub mounts: Vec<Mount>,
     /// Placed by hand. What rooms get because of their kind is put around them.
     pub props: Vec<Prop>,
+    /// Also placed by hand. Rooms with any of these in them get nothing else because of their kind.
+    pub fittings: Vec<Fitting>,
+}
+
+/// Something in a room that has a use.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Fitting {
+    /// But no lockers: props that are lockers work by themselves.
+    Station(StationSpot),
+    Display(Display),
+    /// A battery or life support. The others are mounts.
+    Machine(MachineSpot),
+}
+
+impl Fitting {
+    /// One of each, of the usual size. Those for turrets are for the first one.
+    pub fn all() -> Vec<Self> {
+        let station = |kind| Self::Station(StationSpot { kind, pos: Vec2::ZERO });
+        let display = |kind, x: f32, y: f32| {
+            Self::Display(Display { kind, rect: Rect::new(vec2(-x, -y) * 0.5, vec2(x, y) * 0.5) })
+        };
+        let machine = |kind, x, y| {
+            let shape = Slat { middle: Vec2::ZERO, along: Vec2::X, half: vec2(x, y) * 0.5 };
+            Self::Machine(MachineSpot { kind, shape })
+        };
+        vec![
+            station(StationKind::Helm),
+            display(DisplayKind::Telemetry, 3.4, 1.7),
+            station(StationKind::Radar),
+            display(DisplayKind::EnvironmentMap, 2.6, 2.6),
+            display(DisplayKind::ShipMap, 3.0, 2.6),
+            station(StationKind::Turret(0)),
+            display(DisplayKind::GunRadar(0), 1.9, 1.9),
+            station(StationKind::Healer),
+            station(StationKind::Printer),
+            display(DisplayKind::Air, 1.8, 1.0),
+            machine(MachineKind::Battery, 2.4, 1.4),
+            machine(MachineKind::LifeSupport, 2.2, 1.2),
+        ]
+    }
+
+    /// Its middle.
+    pub fn at(&self) -> Vec2 {
+        self.shape().middle
+    }
+
+    /// What it covers. For stations, that is where people stand.
+    pub fn shape(&self) -> Slat {
+        match self {
+            Self::Station(StationSpot { pos, .. }) => {
+                Slat { middle: *pos, along: Vec2::X, half: Vec2::splat(0.4) }
+            }
+            Self::Display(display) => display.rect.into(),
+            Self::Machine(machine) => machine.shape,
+        }
+    }
+
+    pub fn move_to(&mut self, at: Vec2) {
+        match self {
+            Self::Station(station) => station.pos = at,
+            Self::Display(Display { rect, .. }) => {
+                let half = rect.size() * 0.5;
+                *rect = Rect::new(at - half, at + half);
+            }
+            Self::Machine(machine) => machine.shape.middle = at,
+        }
+    }
+
+    /// By 90 degrees to the left. What is on displays always faces the same way, and so do stations.
+    pub fn turn(&mut self) {
+        match self {
+            Self::Station(_) => {}
+            Self::Display(Display { rect, .. }) => {
+                let (middle, half) = (rect.center(), rect.size().perp().abs() * 0.5);
+                *rect = Rect::new(middle - half, middle + half);
+            }
+            Self::Machine(machine) => machine.shape.along = machine.shape.along.perp(),
+        }
+    }
+
+    /// The number of the turret that it is for.
+    pub fn turret(&mut self) -> Option<&mut u8> {
+        match self {
+            Self::Station(StationSpot { kind: StationKind::Turret(number), .. })
+            | Self::Display(Display { kind: DisplayKind::GunRadar(number), .. }) => Some(number),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -440,6 +533,7 @@ impl Floorplan {
                 mount(Camera(0), 0.0, -12.0),
             ],
             props: vec![],
+            fittings: vec![],
         };
         // Examples: the floors of the bridge and the hall, and the bow end of the hall.
         upper.rooms[0].floor = Some(Material::Planks);
@@ -489,6 +583,7 @@ impl Floorplan {
             materials: vec![],
             mounts: vec![mount(Engine, -3.0, -12.0), mount(Engine, 3.0, -12.0)],
             props: vec![],
+            fittings: vec![],
         };
         let rect = Rect::new(vec2(5.4, -5.1), vec2(6.85, -1.0));
         let outer =
@@ -521,6 +616,7 @@ impl Floorplan {
             ],
             roof: Roof::default(),
             needs: vec![Bridge, Engineering, LifeSupport, Medbay, Quarters, Gunnery, Gunnery],
+            by_hand: false,
         }
     }
 }
