@@ -3,10 +3,10 @@
 
 use std::{
     collections::BTreeMap,
-    f32::consts::{FRAC_PI_2, FRAC_PI_4},
+    f32::consts::{FRAC_PI_2, SQRT_2},
 };
 
-use glam::{Quat, Vec2, Vec3, vec3};
+use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{
     Biome, BlockKind, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
     Passages, SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
@@ -14,7 +14,7 @@ use sim::{
 };
 
 use crate::{
-    scene::{LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
+    scene::{Instance, LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
     vision::LIGHT_HEIGHT,
 };
 
@@ -48,6 +48,9 @@ const EXIT: Vec3 = vec3(0.92, 0.29, 0.29);
 const POST_DEPTH: f32 = 0.2;
 /// How far heavy doors are above the floor.
 const SILL: f32 = 0.1;
+/// Of the beam above heavy doors: how high it is at least, and how far it sticks out further than the posts.
+const BEAM: f32 = 0.14;
+const BEAM_OUT: f32 = 0.04;
 /// Where the lower one of the locks of split doors ends.
 const LOW: f32 = 0.36;
 /// Of the posts beside doors.
@@ -143,7 +146,7 @@ impl DoorsInSight {
         let mut all = Vec::new();
         for (entity, shown) in self.0.iter().filter(|(_, shown)| **shown > 0.0) {
             let (door, place) = (&entities.doors[*entity], entities.places[*entity]);
-            let DoorKind::Street(StreetDoor { shape, .. }) = door.kind else { continue };
+            let DoorKind::Street(StreetDoor { shape, style }) = door.kind else { continue };
             if place.on != on {
                 continue;
             }
@@ -154,13 +157,24 @@ impl DoorsInSight {
                 all.push(Uncovered { shape, height, shown: *shown });
             };
             // As deep as the posts.
-            add(Slat { half: Vec2::new(shape.half.x, POST_DEPTH), ..shape }, TOP - STREETS + 0.14);
+            let half = Vec2::new(shape.half.x, POST_DEPTH + BEAM_OUT);
+            add(Slat { half, ..shape }, frame_height(door, style) + 0.04);
             // Heavy ones swing away from there.
             if let Some(leaf) = door.leaf() {
                 add(leaf, leaf.half.x * 2.0 + SILL);
             }
         }
         all
+    }
+}
+
+/// How high the posts of a door are. They are a bit higher than what covers the streets, or nobody would see the top. The
+/// frame of heavy ones goes all around the disk.
+fn frame_height(door: &Door, style: DoorStyle) -> f32 {
+    let usual = TOP - STREETS + 0.1;
+    match door.leaf() {
+        Some(leaf) if style == DoorStyle::Heavy => usual.max(SILL + leaf.half.x * 2.0 + BEAM),
+        _ => usual,
     }
 }
 
@@ -218,10 +232,11 @@ impl Scene {
                 && place.on == on
                 && let Some(wear) = in_sight.0.get(&entity)
             {
-                let firsts = [self.solid_cubes.len(), self.cylinders.len()];
+                let firsts = [self.solid_cubes.len(), self.cylinders.len(), self.wedges.len()];
                 self.add_street_door(door, &street_door);
                 let cubes = self.solid_cubes[firsts[0]..].iter_mut();
                 let parts = cubes.chain(&mut self.cylinders[firsts[1]..]);
+                let parts = parts.chain(&mut self.wedges[firsts[2]..]);
                 parts.for_each(|part| part.wear = *wear);
             }
         }
@@ -239,8 +254,7 @@ impl Scene {
         let height = TOP - STREETS + 0.02;
         let lit = if door.lets_through() { OPEN } else { SHUT };
         for post in street_door.posts() {
-            // The frame is a bit higher than the door.
-            let top = height + 0.08;
+            let top = frame_height(door, *style);
             self.add_door_box(post, [0.0, top], FRAME);
             let light = Slat { half: post.half * Vec2::new(0.5, 0.6), ..post };
             self.add_door_box(light, [top, top + 0.04], lit);
@@ -251,7 +265,7 @@ impl Scene {
         match style {
             DoorStyle::Light => self.add_panels(door, height),
             DoorStyle::Split => self.add_halves(door, shape, height, lit),
-            DoorStyle::Heavy => self.add_disk(door, shape, height, lit),
+            DoorStyle::Heavy => self.add_disk(door, shape, lit),
         }
     }
 
@@ -286,35 +300,38 @@ impl Scene {
 
     /// Like in the bulkhead of a ship. Bars hold it behind the posts until it has turned. It hangs on an
     /// arm on each side, which don't turn with it.
-    fn add_disk(&mut self, door: &Door, shape: &Slat, height: f32, lit: Vec3) {
+    fn add_disk(&mut self, door: &Door, shape: &Slat, lit: Vec3) {
         const DISK: Vec3 = vec3(0.2, 0.25, 0.22);
         const BAR: Vec3 = vec3(0.55, 0.55, 0.52);
         const ARM: Vec3 = vec3(0.24, 0.25, 0.28);
-        /// Half of how thick the beam above it is.
-        const BEAM: f32 = 0.03;
+        /// Of the plates in the corners, out of the door. They end in front of its bars, which turn.
+        const PLATES: [f32; 2] = [-0.19, 0.05];
         let Some(leaf) = door.leaf() else { return };
         // Where the posts end, it starts.
         let [width, thick] = (leaf.half * 2.0).to_array();
-        // What is above and below the hole that it closes. Right behind it, as nobody sees further.
-        let sill = Slat { half: Vec2::new(shape.half.x, 0.15), ..*shape };
+        // What is above and below the hole that it closes.
+        let sill = Slat { half: Vec2::new(shape.half.x, POST_DEPTH - 0.02), ..*shape };
         self.add_door_box(sill, [0.0, SILL], FRAME);
-        let behind = shape.along.perp() * (POST_DEPTH - BEAM);
-        let beam =
-            Slat { middle: shape.middle + behind, half: Vec2::new(shape.half.x, BEAM), ..*shape };
-        self.add_door_box(beam, [(SILL + width - 0.06).min(height - 0.1), height + 0.04], FRAME);
+        let beam = Slat { half: Vec2::new(shape.half.x, POST_DEPTH + BEAM_OUT), ..*shape };
+        let top = frame_height(door, DoorStyle::Heavy) - 0.03;
+        self.add_door_box(beam, [SILL + width - 0.03, top], FRAME * 0.92);
 
-        // It is round, so there are plates in the lower corners. They end a bit behind it, and in the posts and the floor.
-        const OVERLAP: f32 = 0.06;
+        // It is round, so there are plates in all corners, which reach a bit further than its edge.
+        const OVERLAP: f32 = 0.05;
+        let leg = (width * 0.5 * (SQRT_2 - 1.0) + OVERLAP) * SQRT_2;
+        let out = shape.along.perp().extend(0.0);
         for side in [-1.0, 1.0] {
-            let corner = Vec2::new(width * 0.5 * side, 0.0);
-            let center = Vec2::new(0.0, SILL + width * 0.5);
-            let up = Vec2::new(-side, 1.0).normalize();
-            let reach = (center - corner).dot(up) - width * 0.5 + OVERLAP;
-            let turned =
-                Quat::from_rotation_z(shape.along.to_angle()) * Quat::from_rotation_y(FRAC_PI_4);
-            let at = (shape.middle + behind + shape.along * corner.x).extend(corner.y);
-            let plate = vec3(reach * 2.0, BEAM * 2.0, reach * 2.0);
-            self.solid_cubes.push(tumbling(at, plate, turned, FRAME, Layer::StreetDoor));
+            for up in [-1.0, 1.0] {
+                let (inwards, to_middle) = ((shape.along * -side).extend(0.0), Vec3::Z * -up);
+                let through = inwards.cross(to_middle);
+                let from = if through.dot(out) > 0.0 { PLATES[0] } else { PLATES[1] };
+                let corner = shape.middle + shape.along * side * width * 0.5;
+                let at = corner.extend(SILL + width * (0.5 + up * 0.5)) + out * from;
+                let size = vec3(leg, leg, PLATES[1] - PLATES[0]);
+                let turned = Quat::from_mat3(&Mat3::from_cols(inwards, to_middle, through));
+                let plate = instance(at, size, 0.0, FRAME * 0.85, Layer::StreetDoor);
+                self.wedges.push(Instance { rotation: turned.to_array(), ..plate });
+            }
         }
 
         // Along the door, out of it and up.
