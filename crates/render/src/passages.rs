@@ -237,7 +237,8 @@ impl Scene {
         let StreetDoor { shape, style } = street_door;
         // Higher than what covers the streets, or nobody would see the top.
         let height = TOP - STREETS + 0.02;
-        let lit = if door.lets_through() { OPEN } else { SHUT };
+        // At once, so that whoever uses it sees that it works.
+        let lit = if door.opening { OPEN } else { SHUT };
         for post in street_door.posts() {
             // The frame is a bit higher than the door.
             let top = height + 0.08;

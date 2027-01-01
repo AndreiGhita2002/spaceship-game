@@ -567,7 +567,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   The posts beside them (`Burrow::posts`) are solid too, and belong to the walls.
   There are three styles (`DoorStyle` in `sim/src/doors.rs`, looks in `passages.rs` of `render`): light ones slide to one side, split ones to both, and
   heavy ones turn and then swing. What swings is solid all the time (`Door::leaf`), and waits for people who are in its way (`World::swings_into_someone`).
-  Their lights are amber while they are shut and green when people fit through. Red is for locked or broken ones, which don't exist yet.
+  Their lights turn green as soon as someone opens them, and amber when someone shuts them. Red is for locked or broken ones, which don't exist yet.
   They stay the way people leave them. `World::in_reach` ignores those behind walls.
   `biomes/doors.rs` decides where they are: heavy ones between sections and wherever streets reach the void, light ones at most rooms, split ones at special
   rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. Try them with
