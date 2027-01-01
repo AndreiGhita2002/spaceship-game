@@ -12,14 +12,13 @@ use crate::{
     feeds::{FeedView, MAX_FEEDS, MAX_PANES},
     look::{Dither, Grid, Pattern},
     mesh::{self, Vertex},
-    noise,
+    msaa, noise,
     picture::{Picture, Unseen},
     scene::{Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
     vision,
 };
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SAMPLES: u32 = 4;
 /// Distances and dust. Every browser can draw to this.
 const SMALL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Holds colours as they look on screen, whatever the screen itself wants.
@@ -155,16 +154,30 @@ struct Post {
     feeds: Vec4,
 }
 
+/// Something with smooth edges, drawn with several samples for each pixel if there is MSAA.
+struct Smooth {
+    /// `None` without MSAA: then it is drawn straight into `flat`.
+    samples: Option<wgpu::TextureView>,
+    /// The finished one, for reading.
+    flat: wgpu::TextureView,
+}
+
+impl Smooth {
+    fn attachment(&self, clear: wgpu::Color) -> wgpu::RenderPassColorAttachment<'_> {
+        match &self.samples {
+            Some(samples) => attachment(samples, Some(&self.flat), clear),
+            None => attachment(&self.flat, None, clear),
+        }
+    }
+}
+
 /// Everything that depends on the size of the scene, which has fewer pixels than the screen if they
 /// are meant to be large.
 struct Targets {
     grid: Grid,
-    color: wgpu::TextureView,
+    color: Smooth,
     /// Where things are and if they are seen, for the effects.
-    facts: wgpu::TextureView,
-    /// The two above, once they are finished.
-    flat_color: wgpu::TextureView,
-    flat_facts: wgpu::TextureView,
+    facts: Smooth,
     post_input: wgpu::BindGroup,
     depth: wgpu::TextureView,
     /// How far away the outside is, for the dust. Low resolution, like the next two.
@@ -173,15 +186,15 @@ struct Targets {
     dust: wgpu::TextureView,
     dust_input: wgpu::BindGroup,
     dust_output: wgpu::BindGroup,
-    /// What is on the displays, before and after smoothing the edges. Only if the scene is less sharp
-    /// than the screen.
-    screens: Option<[wgpu::TextureView; 2]>,
+    /// What is on the displays. Only if the scene is less sharp than the screen.
+    screens: Option<Smooth>,
 }
 
 impl Targets {
     fn new(
         device: &wgpu::Device,
         grid: Grid,
+        samples: u32,
         dust: &DustResources,
         post_layout: &wgpu::BindGroupLayout,
         post: &wgpu::Buffer,
@@ -207,34 +220,32 @@ impl Targets {
         let distances = make(SMALL_FORMAT, small, 1, read);
         let dust_view = make(SMALL_FORMAT, small, 1, read);
         let texture = wgpu::BindingResource::TextureView;
-        let flat_color = make(SCENE_FORMAT, size, 1, read);
-        let flat_facts = make(SCENE_FORMAT, size, 1, read);
-        let screens = (!grid.is_sharp()).then(|| {
-            let make = |samples, usage| make(SCENE_FORMAT, grid.covered(), samples, usage);
-            [make(SAMPLES, unused), make(1, read)]
-        });
+        let smooth = |size| Smooth {
+            samples: (samples > 1).then(|| make(SCENE_FORMAT, size, samples, unused)),
+            flat: make(SCENE_FORMAT, size, 1, read),
+        };
+        let (color, facts) = (smooth(size), smooth(size));
+        let screens = (!grid.is_sharp()).then(|| smooth(grid.covered()));
         // Textures start out empty.
         let nothing = make(SCENE_FORMAT, [1, 1], 1, read);
-        let flat_screens = screens.as_ref().map_or(&nothing, |[_, flat]| flat);
+        let flat_screens = screens.as_ref().map_or(&nothing, |screens| &screens.flat);
         let post_input = bind(
             device,
             post_layout,
             [
                 post.as_entire_binding(),
-                wgpu::BindingResource::TextureView(&flat_color),
-                wgpu::BindingResource::TextureView(&flat_facts),
+                wgpu::BindingResource::TextureView(&color.flat),
+                wgpu::BindingResource::TextureView(&facts.flat),
                 wgpu::BindingResource::TextureView(flat_screens),
             ],
         );
         Self {
             grid,
             screens,
-            color: make(SCENE_FORMAT, size, SAMPLES, unused),
-            facts: make(SCENE_FORMAT, size, SAMPLES, unused),
+            color,
+            facts,
             post_input,
-            flat_color,
-            flat_facts,
-            depth: make(DEPTH_FORMAT, size, SAMPLES, unused),
+            depth: make(DEPTH_FORMAT, size, samples, unused),
             distances_depth: make(DEPTH_FORMAT, small, 1, unused),
             dust_input: bind(
                 device,
@@ -454,6 +465,8 @@ pub struct Renderer {
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     size: [u32; 2],
+    /// For each pixel: 4 with MSAA, or 1 without.
+    samples: u32,
     targets: Targets,
 
     globals: wgpu::Buffer,
@@ -507,6 +520,7 @@ impl Renderer {
         format: wgpu::TextureFormat,
         size: [u32; 2],
     ) -> Self {
+        let samples = msaa::samples(&device);
         let make_globals = || {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("globals"),
@@ -604,7 +618,7 @@ impl Renderer {
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: None,
-            samples: SAMPLES,
+            samples,
         }
         .create(&device);
         let scene_pipeline = Pipeline {
@@ -618,7 +632,7 @@ impl Renderer {
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            samples: SAMPLES,
+            samples,
         }
         .create(&device);
 
@@ -633,7 +647,7 @@ impl Renderer {
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: None,
-            samples: SAMPLES,
+            samples,
         }
         .create(&device);
 
@@ -648,7 +662,7 @@ impl Renderer {
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            samples: SAMPLES,
+            samples,
         }
         .create(&device);
 
@@ -665,7 +679,7 @@ impl Renderer {
                     depth: true,
                     formats: &[SCENE_FORMAT; 2],
                     blend,
-                    samples: SAMPLES,
+                    samples,
                 }
                 .create(&device)
             })
@@ -686,7 +700,7 @@ impl Renderer {
             depth: false,
             formats: &[SCENE_FORMAT],
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            samples: SAMPLES,
+            samples,
         }
         .create(&device);
 
@@ -718,6 +732,7 @@ impl Renderer {
             targets: Targets::new(
                 &device,
                 Grid { block: 1, scene: size, cells: size },
+                samples,
                 &dust,
                 &post_layout,
                 &post,
@@ -742,6 +757,7 @@ impl Renderer {
             queue,
             format,
             size,
+            samples,
             globals,
             visibility,
             light_maps: None,
@@ -783,8 +799,14 @@ impl Renderer {
     pub fn render(&mut self, view: &wgpu::TextureView, frame: &Picture) {
         let grid = frame.look.grid(self.size, frame.render_scale);
         if grid != self.targets.grid {
-            self.targets =
-                Targets::new(&self.device, grid, &self.dust, &self.post_layout, &self.post);
+            self.targets = Targets::new(
+                &self.device,
+                grid,
+                self.samples,
+                &self.dust,
+                &self.post_layout,
+                &self.post,
+            );
         }
         self.upload(frame);
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -821,8 +843,8 @@ impl Renderer {
         }
         {
             let black = wgpu::Color::BLACK;
-            let color = attachment(&targets.color, Some(&targets.flat_color), black);
-            let facts = attachment(&targets.facts, Some(&targets.flat_facts), black);
+            let color = targets.color.attachment(black);
+            let facts = targets.facts.attachment(black);
             let mut pass =
                 begin(&mut encoder, "main", &[Some(color), Some(facts)], Some(&targets.depth));
             pass.set_bind_group(0, &self.bind_group, &[]);
@@ -867,8 +889,8 @@ impl Renderer {
                 draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
             }
         }
-        if let Some([screens, flat]) = &targets.screens {
-            let color = attachment(screens, Some(flat), wgpu::Color::TRANSPARENT);
+        if let Some(screens) = &targets.screens {
+            let color = screens.attachment(wgpu::Color::TRANSPARENT);
             let mut pass = begin(&mut encoder, "screens", &[Some(color)], None);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.screens_pipeline);

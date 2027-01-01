@@ -487,6 +487,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   all of them, like `fs_sample` for the spheres. In Chrome each
   material in a shader makes every pixel slower, even where it isn't used: with all of them in `fs_scene`, a frame took 29 ms instead of 5. So
   ships only pay for it where they use other materials. Firefox was fine, so measure it in Chrome.
+- MSAA is off for WebGPU in browsers on Windows with AMD (`msaa.rs`), because drivers before Adrenalin 26.12.1 can hang the whole computer
+  with it (AMD's article PA-375). Without it the scene is drawn straight into the flat textures (`Smooth`).
+- TODO: when there is a panel for graphics settings, add MSAA to it. It must be off by default in that case, as `msaa::samples` decides now,
+  and on everywhere else. Changing it means making the pipelines and `Targets` again.
 - TODO: the game will use a lot of materials, so find a better solution for Chrome. Iulia wants to solve this later.
 - `walls.wgsl` has the materials from Iulia's board of inspiration, shown in the four rows closest to the ship.
   Many are laid out on `Spot::at` (metres sideways and up). `spot_on_ball` provides that for the spheres; their

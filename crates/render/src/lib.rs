@@ -7,6 +7,7 @@ pub mod displays;
 pub mod feeds;
 pub mod look;
 mod mesh;
+mod msaa;
 mod noise;
 pub mod passages;
 pub mod picture;

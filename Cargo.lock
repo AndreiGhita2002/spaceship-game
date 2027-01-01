@@ -2550,7 +2550,9 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "js-sys",
  "sim",
+ "wasm-bindgen",
  "wgpu",
 ]
 

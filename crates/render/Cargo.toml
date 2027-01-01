@@ -17,3 +17,5 @@ wgpu = "30"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "30", features = ["webgl"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
