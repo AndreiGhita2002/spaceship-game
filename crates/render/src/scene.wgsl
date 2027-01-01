@@ -514,6 +514,15 @@ fn on_street_wall(p: vec3<f32>, on_wall: vec4<f32>) -> vec3<f32> {
     return vec3<f32>(wall.xy, max(wall.z, STREETS + 0.01));
 }
 
+// Things below the ceiling are there where the floor below them is in sight, and doors always show.
+fn is_hanging_left_out(p: vec3<f32>, pixel: vec2<f32>) -> bool {
+    if !in_streets() || is_before_door(p, pixel) {
+        return true;
+    }
+    let offset = p.xy - globals.viewer.xy;
+    return globals.output.w < 0.5 && length(offset) > sight_reach(offset, 0, 0.0) + 0.02;
+}
+
 // Is the player on the same level as the streets?
 fn in_streets() -> bool {
     return abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5;
@@ -555,7 +564,8 @@ fn shows_through(layer: i32, wear: f32) -> bool {
 }
 
 fn is_platform(layer: i32) -> bool {
-    return layer == PLATFORM || layer == STREET_WALL || layer == STREET_DOOR || layer == STREET_DETAIL;
+    return layer == PLATFORM || layer == STREET_WALL || layer == STREET_DOOR || layer == STREET_DETAIL
+        || layer == STREET_HANGING;
 }
 
 fn is_outside(layer: i32) -> bool {
@@ -769,6 +779,7 @@ fn cut_out(in: VsOut) -> f32 {
     if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && (is_opened(in.world) || is_before_door(in.world, floor(in.clip.xy))))
         || (in.layer == STREET_WALL && is_in_front(in.world, 0.06))
         || (in.layer == STREET_DETAIL && is_in_front(on_street_wall(in.world, in.on_wall), 0.06))
+        || (in.layer == STREET_HANGING && is_hanging_left_out(in.world, floor(in.clip.xy)))
         || (in.layer == STREET_DOOR && is_door_left_out(in.world, in.material.y, floor(in.clip.xy))) {
         discard;
     }
@@ -836,6 +847,10 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
     if (in.layer == STREET_WALL || in.layer == STREET_DOOR || in.layer == STREET_DETAIL) && is_hidden_side(seen_at, facing) {
         // Without any light they would look like holes. Doors are paler, and as large as they look from the front.
         color = max(color, surface.color * select(1.5, 0.3, in.layer == STREET_DOOR));
+    }
+    if in.layer == STREET_HANGING {
+        // The lamps are lower.
+        color = max(color, surface.color * (0.25 + 0.15 * outer.z));
     }
     var alpha = 1.0;
     var visible = 1.0;

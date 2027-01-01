@@ -408,6 +408,8 @@ struct Pipeline<'a> {
     meshes: bool,
     /// Also draws the insides of meshes, for those with holes.
     hollow: bool,
+    /// Covers what is behind it and drawn later.
+    covers: bool,
     depth: bool,
     formats: &'a [wgpu::TextureFormat],
     blend: Option<wgpu::BlendState>,
@@ -465,7 +467,7 @@ impl Pipeline<'_> {
             },
             depth_stencil: self.depth.then(|| wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
-                depth_write_enabled: Some(self.meshes),
+                depth_write_enabled: Some(self.meshes && self.covers),
                 depth_compare: Some(depth_compare),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -501,6 +503,7 @@ pub struct Renderer {
     dust_pipeline: wgpu::RenderPipeline,
     background_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    hanging_pipeline: wgpu::RenderPipeline,
     /// For the materials on show in debug mode.
     samples_pipeline: wgpu::RenderPipeline,
     /// Like the ones for the scene and walls, but without blending.
@@ -524,7 +527,9 @@ pub struct Renderer {
     solid_cubes: DynamicBuffer,
     decorations: DynamicBuffer,
     round_decorations: DynamicBuffer,
-    /// What is in both.
+    /// Boxes and cylinders.
+    hanging: [DynamicBuffer; 2],
+    /// What is in all of them.
     shown_decorations: Arc<Decorations>,
     cubes: DynamicBuffer,
     cylinders: DynamicBuffer,
@@ -610,6 +615,7 @@ impl Renderer {
             fragment: "fs_distance",
             meshes: true,
             hollow: false,
+            covers: true,
             depth: true,
             formats: &[SMALL_FORMAT],
             blend: None,
@@ -624,6 +630,7 @@ impl Renderer {
             fragment: "fs_dust",
             meshes: false,
             hollow: false,
+            covers: true,
             depth: false,
             formats: &[SMALL_FORMAT],
             blend: None,
@@ -639,6 +646,7 @@ impl Renderer {
             fragment: "fs_background",
             meshes: false,
             hollow: false,
+            covers: true,
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: None,
@@ -653,6 +661,23 @@ impl Renderer {
             fragment: "fs_scene",
             meshes: true,
             hollow: false,
+            covers: true,
+            depth: true,
+            formats: &[SCENE_FORMAT; 2],
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            samples,
+        }
+        .create(&device);
+
+        let hanging_pipeline = Pipeline {
+            label: "hanging",
+            layouts: &main_layouts,
+            shader: &scene_shader,
+            vertex: "vs_scene",
+            fragment: "fs_scene",
+            meshes: true,
+            hollow: false,
+            covers: false,
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -668,6 +693,7 @@ impl Renderer {
             fragment: "fs_sample",
             meshes: true,
             hollow: false,
+            covers: true,
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: None,
@@ -683,6 +709,7 @@ impl Renderer {
             fragment: "fs_scene",
             meshes: true,
             hollow: true,
+            covers: true,
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -700,6 +727,7 @@ impl Renderer {
                     fragment,
                     meshes: true,
                     hollow,
+                    covers: true,
                     depth: true,
                     formats: &[SCENE_FORMAT; 2],
                     blend,
@@ -721,6 +749,7 @@ impl Renderer {
             fragment: "fs_screens",
             meshes: true,
             hollow: false,
+            covers: true,
             depth: false,
             formats: &[SCENE_FORMAT],
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -745,6 +774,7 @@ impl Renderer {
             fragment: "fs_post",
             meshes: false,
             hollow: false,
+            covers: true,
             depth: false,
             formats: &[format],
             blend: None,
@@ -769,6 +799,7 @@ impl Renderer {
             solid_cubes: DynamicBuffer::new(&device),
             decorations: DynamicBuffer::new(&device),
             round_decorations: DynamicBuffer::new(&device),
+            hanging: [(); 2].map(|_| DynamicBuffer::new(&device)),
             shown_decorations: Arc::default(),
             cubes: DynamicBuffer::new(&device),
             cylinders: DynamicBuffer::new(&device),
@@ -791,6 +822,7 @@ impl Renderer {
             dust_pipeline,
             background_pipeline,
             scene_pipeline,
+            hanging_pipeline,
             samples_pipeline,
             feed_pipelines,
             material_pipelines,
@@ -893,6 +925,12 @@ impl Renderer {
             draw_mesh(&mut pass, &self.cube, &self.decorations);
             draw_mesh(&mut pass, &self.cylinder, &self.round_decorations);
             draw_mesh(&mut pass, &self.wedge, &self.wedges);
+            // After floors and walls, but before people, whom it never covers.
+            let [boxes, pipes] = &self.hanging;
+            pass.set_pipeline(&self.hanging_pipeline);
+            draw_mesh(&mut pass, &self.cube, boxes);
+            draw_mesh(&mut pass, &self.cylinder, pipes);
+            pass.set_pipeline(&self.scene_pipeline);
             if targets.screens.is_none() {
                 draw_mesh(&mut pass, &self.cube, &self.screens);
             }
@@ -1035,9 +1073,12 @@ impl Renderer {
         let (device, queue) = (&self.device, &self.queue);
         self.solid_cubes.write(device, queue, &frame.scene.solid_cubes);
         if !Arc::ptr_eq(&self.shown_decorations, &frame.scene.decorations) {
-            let Decorations { cubes, cylinders } = &*frame.scene.decorations;
+            let Decorations { cubes, cylinders, hanging } = &*frame.scene.decorations;
             self.decorations.write(device, queue, cubes);
             self.round_decorations.write(device, queue, cylinders);
+            for (buffer, shapes) in self.hanging.iter_mut().zip(hanging) {
+                buffer.write(device, queue, shapes);
+            }
             self.shown_decorations = frame.scene.decorations.clone();
         }
         self.cubes.write(device, queue, &frame.scene.cubes);

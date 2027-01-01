@@ -413,6 +413,9 @@ struct Key {
 pub struct Decorations {
     pub cubes: Vec<Instance>,
     pub cylinders: Vec<Instance>,
+    /// Boxes and cylinders below the ceiling of streets, from the lowest to the highest. They are drawn in this order, as
+    /// they don't cover anything by themselves.
+    pub hanging: [Vec<Instance>; 2],
 }
 
 /// Remembers the decorations, as they are the same in almost every frame.
@@ -501,7 +504,12 @@ fn add(out: &mut Decorations, decks: &[Vec<Decoration>], layout: &Layout, key: &
             } else if !here && shape.layer == Layer::Ship as u8 as f32 {
                 shape.layer = Layer::OtherDeck as u8 as f32;
             }
-            let meshes = if *round { &mut out.cylinders } else { &mut out.cubes };
+            let hangs = shape.layer == Layer::StreetHanging as u8 as f32;
+            let meshes = match (hangs, *round) {
+                (true, round) => &mut out.hanging[usize::from(round)],
+                (false, true) => &mut out.cylinders,
+                (false, false) => &mut out.cubes,
+            };
             meshes.push(shape);
         }
     }

@@ -69,6 +69,9 @@ pub enum Layer {
     /// Hangs on a `StreetWall`, and is drawn wherever that is. Its +Y points away from the wall, and `torn` starts with how
     /// far it is from it.
     StreetDetail = 19,
+    /// Hangs from the ceiling of streets, which is higher than what is drawn of them. Only above floors that the player sees.
+    /// Has to be among `Decorations::hanging`, so that it never covers people.
+    StreetHanging = 20,
 }
 
 /// Instead of `Instance::wear`, for `Layer::Creature`, `Glow` and `Heard`: they are on another level, where the player sees

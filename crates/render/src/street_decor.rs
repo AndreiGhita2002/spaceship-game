@@ -7,7 +7,7 @@ use sim::{Rect, Rng, Slat, Structure};
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
-    street_pipes,
+    street_floors, street_hanging, street_pipes,
 };
 
 /// Nothing sticks out of walls further than this, in metres.
@@ -59,20 +59,26 @@ impl Spot {
     }
 }
 
+/// Random numbers for a place, so that what is elsewhere doesn't change them.
+pub fn rng_at(seed: u64, at: Vec2, purpose: u64) -> Rng {
+    let place = u64::from(at.x.to_bits()) << 32 | u64::from(at.y.to_bits());
+    Rng::of(seed ^ purpose.wrapping_mul(0x9E37_79B9_7F4A_7C15), place)
+}
+
 /// All those of a network of streets, in its own space.
 pub fn make(structure: &Structure) -> Vec<Made> {
     let Some(tunnels) = &structure.tunnels else { return Vec::new() };
     let mut made = Vec::new();
     let Some(pipes) = street_pipes::lay(structure, &mut made) else { return made };
+    street_floors::lay(structure, &pipes, &mut made);
+    street_hanging::hang(structure, &mut made);
     for (i, wall) in tunnels.walls[..tunnels.inside].iter().enumerate() {
         let count = (wall.half.x * 2.0 / APART) as usize;
         for part in 0..count {
             let length = wall.half.x * 2.0 / count as f32;
             let middle = (part as f32 + 0.5) * length - wall.half.x;
             let start = wall.middle + wall.along * middle;
-            // By where it is, so that other streets don't change it.
-            let place = u64::from(start.x.to_bits()) << 32 | u64::from(start.y.to_bits());
-            let mut rng = Rng::of(structure.layout.seed, place);
+            let mut rng = rng_at(structure.layout.seed, start, 0);
             let (chance, off, tall) = (rng.unit(), rng.range(-0.3, 0.3), rng.unit() < 0.3);
             let up = rng.unit();
             let size = if tall { vec2(0.42, 0.62) } else { vec2(0.62, 0.3) };
@@ -156,7 +162,11 @@ mod tests {
             let doors = &structure.layout.burrow.as_ref().unwrap().doors;
             for Made { shape, .. } in &made {
                 if shape.layer == Layer::Platform as u8 as f32 {
-                    assert!(shape.pos.z + shape.size.z < 0.02, "nobody trips over grates");
+                    assert!(shape.pos.z + shape.size.z < 0.03, "nobody trips over grates");
+                    continue;
+                }
+                if shape.layer == Layer::StreetHanging as u8 as f32 {
+                    assert!(shape.pos.z > 1.95, "people fit below: {}", shape.pos);
                     continue;
                 }
                 assert!(
@@ -176,11 +186,12 @@ mod tests {
             }
         }
         println!("{total}");
-        assert!((3_000..60_000).contains(&total), "{total}");
+        assert!((3_000..200_000).contains(&total), "{total}");
     }
 
     fn len(shown: &Decorations) -> usize {
-        shown.cubes.len() + shown.cylinders.len()
+        let hanging = shown.hanging.iter().map(Vec::len).sum::<usize>();
+        shown.cubes.len() + shown.cylinders.len() + hanging
     }
 
     /// Shows all networks around the first one to someone in there.
