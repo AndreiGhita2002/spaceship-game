@@ -201,6 +201,43 @@ fn only_what_was_placed_by_hand_is_there() {
 }
 
 #[test]
+fn hatches_get_narrower_in_short_walls() {
+    // The edge of a room cuts the hull next to the corner at y = 4.
+    let with = |length: f32| {
+        let corner = |x, y| sim::Corner { at: vec2(x, y), bend: 0.0 };
+        let square = |x: f32, from: f32, to: f32| {
+            vec![corner(-x, from), corner(x, from), corner(x, to), corner(-x, to)]
+        };
+        let room = |outline| sim::RoomPlan { outline, can_be: vec![], finish: None, floor: None };
+        let split = 4.0 - length;
+        let opening = |kind, at, width| sim::Opening { kind, at, width };
+        let deck = sim::DeckPlan {
+            rooms: vec![room(square(4.0, -4.0, split)), room(square(4.0, split, 4.0))],
+            openings: vec![
+                opening(OpeningKind::Hatch, vec2(4.0, 3.5), 2.6),
+                opening(OpeningKind::Door, vec2(0.0, split), 1.8),
+            ],
+            ..Default::default()
+        };
+        Floorplan { outline: square(4.0, -4.0, 4.0), decks: vec![deck], ..Floorplan::default() }
+    };
+    for (length, width) in [(1.5, 1.5), (2.0, 2.0), (3.5, 2.6)] {
+        let ship = with(length).build(1).unwrap();
+        let hatch = ship.decks[0].hatches[0];
+        assert!((hatch.rect.size().y - width).abs() < 1e-3, "{hatch:?}");
+        assert!(hatch.rect.max.y < 4.001 && hatch.rect.min.y > 4.0 - length - 0.001);
+        // From the middle of the ship down the ramp and back.
+        let nav = ship.nav_mesh();
+        let spot = |pos| nav.nearest(sim::NavPoint { deck: 0, pos });
+        let (inside, ramp) = (spot(Vec2::ZERO), hatch.ramp().center());
+        let ramp = sim::NavPoint { deck: 0, pos: ramp };
+        let way = nav.path(inside, ramp, sim::Gates::OPEN).unwrap();
+        assert!(way.last().unwrap().pos.distance(ramp.pos) < 1e-3, "{length}: {way:?}");
+    }
+    assert!(with(1.2).build(1).err().unwrap().contains("wider than its wall"));
+}
+
+#[test]
 fn seats_and_displays_need_their_turret() {
     use sim::{Fitting, StationSpot};
     let mut plan = Floorplan::demo();

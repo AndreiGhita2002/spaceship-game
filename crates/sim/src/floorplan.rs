@@ -395,8 +395,21 @@ pub struct Opening {
     pub kind: OpeningKind,
     /// Its middle. It belongs to the closest wall.
     pub at: Vec2,
-    /// On curves, it covers the whole segments of wall whose middle is in it.
+    /// On curves, it covers the whole segments of wall whose middle is in it. Hatches are narrower than this
+    /// where their wall is too short. See `fitted`.
     pub width: f32,
+}
+
+impl Opening {
+    /// Hatches don't get narrower than this by themselves.
+    pub const SHORTEST_HATCH: f32 = 1.5;
+
+    /// How wide it is in a straight wall of this length. None if it doesn't fit.
+    pub fn fitted(&self, wall: f32) -> Option<f32> {
+        const SLACK: f32 = 0.01;
+        let shrinks = self.kind == OpeningKind::Hatch && wall > Self::SHORTEST_HATCH - SLACK;
+        (shrinks || self.width <= wall + SLACK).then_some(self.width.min(wall))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

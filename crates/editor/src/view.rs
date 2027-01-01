@@ -11,8 +11,8 @@ use sim::{
 
 use crate::{
     document::{
-        CornerId, ObjectId, OutlineId, Selection, camera_of, cameras, edge, edges, object_place,
-        outline, outlines, screens_of, span_at,
+        CornerId, ObjectId, OutlineId, Selection, Span, camera_of, cameras, edge, edges,
+        object_place, opening_width, outline, outlines, screens_of, span_at,
     },
     geometry::{self, Edge},
     materials::{edge_of, looks},
@@ -477,15 +477,23 @@ impl Brush<'_> {
 
     fn opening(&self, plan: &Floorplan, deck: usize, opening: &Opening, selected: bool) {
         let thick = (WALL_THICKNESS * self.view.scale).max(3.0);
-        let on = edges(plan, deck).map(|(_, edge)| (edge, edge.closest(opening.at)));
-        let on = on.min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance));
-        let Some((edge, spot)) = on.filter(|(_, s)| s.distance < WALL_THICKNESS) else {
+        let span = span_at(plan, deck, opening.at);
+        let Some(Span { edge, ends, spot }) = span.filter(|s| s.spot.distance < WALL_THICKNESS)
+        else {
             let at = self.view.to_screen(opening.at);
             self.painter.circle_filled(at, 6.0, opening_color(opening.kind));
             return;
         };
-        let half = opening.width * 0.5 / edge.length().max(geometry::SAME);
-        let part = [(spot.along - half).max(0.0), (spot.along + half).min(1.0)];
+        let width = opening_width(plan, deck, opening);
+        let half = width * 0.5 / edge.length().max(geometry::SAME);
+        let mut part = [(spot.along - half).max(0.0), (spot.along + half).min(1.0)];
+        if edge.is_straight() && half * 2.0 < ends[1] - ends[0] + 1e-3 {
+            // The game moves them away from the ends of their wall.
+            let room = (ends[1] - ends[0]) * 0.5;
+            let half = half.min(room);
+            let middle = spot.along.clamp(ends[0] + half, (ends[1] - half).max(ends[0] + half));
+            part = [middle - half, middle + half];
+        }
         if selected {
             self.part(&edge, part, (thick + 6.0, SELECTED));
         }

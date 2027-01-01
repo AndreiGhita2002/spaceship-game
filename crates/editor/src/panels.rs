@@ -404,6 +404,11 @@ impl Editor {
                     }
                 });
                 length(ui, "Width", &mut plan.decks[deck].openings[index].width);
+                let opening = plan.decks[deck].openings[index];
+                let width = document::opening_width(plan, deck, &opening);
+                if width < opening.width - 0.01 {
+                    ui.label(format!("Only {width:.2} m wide here, as its wall is that short."));
+                }
                 if let Some(number) = document::camera_of(plan, id) {
                     ui.separator();
                     let all: Vec<(ObjectId, u8)> = document::cameras(plan).collect();

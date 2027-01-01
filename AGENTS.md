@@ -172,6 +172,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Floorplan::build(seed)` makes a `Layout` from it. The walls are always the same, but the seed decides what the rooms are, from their weighted
   `Choice`s, and where things in them go. Ships always get what they `needs`. It is meant for ships of enemies as well, and the player's ship
   should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
+- Hatches get narrower where their wall is too short, down to 1.5 m (`Opening::fitted`). The file keeps how wide they should be.
 - `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
   the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
 - `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.

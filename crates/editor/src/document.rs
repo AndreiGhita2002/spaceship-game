@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use glam::{Vec2, vec2};
 use sim::{
-    Corner, DeckPlan, Fitting, Floorplan, MachineKind, OpeningKind, OuterWay, RoomKind, RoomPlan,
-    Slat, Stairs, StairsKind, WallKind,
+    Corner, DeckPlan, Fitting, Floorplan, MachineKind, Opening, OpeningKind, OuterWay, RoomKind,
+    RoomPlan, Slat, Stairs, StairsKind, WallKind,
 };
 
 use crate::{
@@ -711,6 +711,12 @@ pub fn span_at(plan: &Floorplan, deck: usize, at: Vec2) -> Option<Span> {
         }
     }
     Some(Span { edge, ends, spot })
+}
+
+/// How wide an opening is in the game: hatches get narrower in short walls.
+pub fn opening_width(plan: &Floorplan, deck: usize, opening: &Opening) -> f32 {
+    let span = span_at(plan, deck, opening.at).filter(|span| span.edge.is_straight());
+    span.and_then(|span| opening.fitted(span.length())).unwrap_or(opening.width)
 }
 
 /// The closest place on a wall, or only on the hull.

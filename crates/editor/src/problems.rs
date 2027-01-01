@@ -8,7 +8,7 @@ use sim::{
 };
 
 use crate::{
-    document::{ObjectId, OutlineId, Selection, cameras, edges, span_at, turrets},
+    document::{ObjectId, OutlineId, Selection, cameras, edges, opening_width, span_at, turrets},
     geometry::{self, SAME},
     panels::{fitting_name, opening_name},
 };
@@ -86,7 +86,7 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
                 add(format!("{name} is not in the hull"), at);
             } else if hatch && !on.iter().any(|(_, edge)| straight(edge)) {
                 add(format!("{name} is not in a straight wall along X or Y"), at);
-            } else if span.edge.is_straight() && opening.width > span.length() + SAME {
+            } else if span.edge.is_straight() && opening.fitted(span.length()).is_none() {
                 add(format!("{name} is wider than its wall"), at);
             }
             if let OpeningKind::Screen { camera, facing } = opening.kind {
@@ -98,12 +98,13 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
                 }
             }
             // The game would move them apart from corners, but not from each other.
+            let width = |opening: &Opening| opening_width(plan, deck, opening);
             let crowded = |other: &Opening| {
                 let near = |at| span.edge.closest(at).distance < SAME;
                 let apart = other.at.distance(opening.at);
                 near(other.at)
                     && near(opening.at)
-                    && apart < (other.width + opening.width) * 0.5 - SAME
+                    && apart < (width(other) + width(opening)) * 0.5 - SAME
             };
             if floor.openings[..index].iter().any(crowded) {
                 add(format!("{name} overlaps with another one"), at);
@@ -306,6 +307,16 @@ mod tests {
         assert!(open(0, 4.0, 0.0).contains("Door 0 on deck 0 is not in a wall"));
         assert!(open(3, 1.0, 0.0).contains("not in the hull"));
         assert!(after(|p| p.decks[0].openings[1].width = 19.0).contains("wider than its wall"));
+        // Hatches fit themselves into short walls, but not into any.
+        let hatch = |length: f32| {
+            after(move |p| {
+                let on_edge = Corner { at: vec2(7.0, -12.0 + length), bend: 0.0 };
+                p.outline.insert(2, on_edge);
+                p.decks[0].openings[3].at.y = -11.5;
+            })
+        };
+        assert!(!hatch(1.5).contains("wider than its wall"));
+        assert!(hatch(1.2).contains("wider than its wall"));
         let twice = |p: &mut Floorplan| {
             let door = p.decks[0].openings[1];
             p.decks[0].openings.push(door);

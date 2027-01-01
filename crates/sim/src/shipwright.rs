@@ -520,10 +520,10 @@ fn build_walls(
             if openings[closest].is_empty() {
                 openings[closest].push(*opening);
             }
-        } else if opening.width > wall.length() + SAME {
-            return fail("is wider than its wall");
+        } else if let Some(width) = opening.fitted(wall.length()) {
+            openings[closest].push(Opening { width, ..*opening });
         } else {
-            openings[closest].push(*opening);
+            return fail("is wider than its wall");
         }
         if let OpeningKind::Screen { facing, .. } = opening.kind
             && wall.along().perp_dot(facing).abs() < 0.1
@@ -563,10 +563,7 @@ fn build_walls(
             continue;
         }
         let (start, along, length) = (wall.ends[0], wall.along(), wall.length());
-        let middle = |opening: &Opening| {
-            let half = opening.width.min(length) * 0.5;
-            (opening.at - start).dot(along).clamp(half, length - half)
-        };
+        let middle = |opening: &Opening| middle(opening, wall);
         openings.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
         let mut gaps = Vec::new();
         let mut last = -SAME;
@@ -626,6 +623,26 @@ fn build_walls(
         joined
     });
     Ok(())
+}
+
+/// How far along its straight wall the middle of an opening is: not too close to the ends.
+fn middle(opening: &Opening, wall: &Edge) -> f32 {
+    let half = opening.width.min(wall.length()) * 0.5;
+    (opening.at - wall.ends[0]).dot(wall.along()).clamp(half, wall.length() - half)
+}
+
+/// Where an opening in the hull really is, and how wide, if it is in a straight wall.
+pub(crate) fn place_in_hull(
+    plan: &DeckPlan,
+    hull: &[Edge],
+    opening: &Opening,
+) -> Option<(Vec2, f32)> {
+    let walls = find_walls(plan, hull);
+    let away = |wall: &Edge| wall.distance(opening.at);
+    let wall = walls.iter().min_by(|a, b| away(a).total_cmp(&away(b)))?;
+    let width = opening.fitted(wall.length()).filter(|_| wall.bend == 0.0)?;
+    let at = wall.ends[0] + wall.along() * middle(&Opening { width, ..*opening }, wall);
+    Some((at, width))
 }
 
 fn gap(opening: &Opening, wall: &Edge, from: f32, to: f32) -> Gap {
