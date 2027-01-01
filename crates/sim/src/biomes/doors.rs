@@ -1,23 +1,26 @@
 //! Doors in the streets of Maintenance Access: heavy ones between sections and where streets reach the void, light ones
-//! at rooms, and split ones where side streets leave main streets.
+//! at rooms, and others where streets with rooms meet other streets. So doors are a hint that there is something close, and
+//! there are few elsewhere.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec2;
 
 use super::{
     Network, Passages, Street,
+    networks::line_distance,
     rooms::{WALL, overlap},
-    streets::MAIN,
+    streets::{MAIN, NARROW},
 };
 use crate::{
     Cell, Cells, DoorStyle, Rng, Slat, StreetDoor, burrow::around, doors::POST, grid::Grid,
 };
 
-/// How likely there is a door: at a room, and where a side street leaves a main one.
-/// Special rooms always have one.
+/// How likely there is a door: at a room, at each end of a street with a room, and where any other side street leaves a
+/// main one. Special rooms always have one.
 const AT_ROOMS: f32 = 0.8;
-const AT_MAIN: f32 = 0.5;
+const NEAR_ROOMS: f32 = 0.6;
+const AT_MAIN: f32 = 0.08;
 
 /// How thick doors are.
 const THICKNESS: f32 = 0.2;
@@ -27,8 +30,9 @@ const INTO_WALLS: f32 = 0.02;
 const FROM_CORNER: f32 = 0.8;
 /// Between doors and everything else, like other streets.
 const SPACE: f32 = 0.4;
-/// Between doors in streets.
+/// Between doors, and between those that aren't needed there and others in streets.
 const APART: f32 = 4.0;
+const FAR_APART: f32 = 9.0;
 /// How much further from the end of a street they can be if they don't fit there, and at the void, where platforms reach
 /// into the street.
 const FURTHER: f32 = 2.0;
@@ -52,7 +56,34 @@ pub(super) fn place(map: &Passages, network: &Network, rng: &mut Rng) -> Vec<Str
         let style = if room.special { DoorStyle::Split } else { DoorStyle::Light };
         if rng.unit() < AT_ROOMS || room.special {
             // In the middle of the wall between the room and the street.
-            plan.doors.push(across(&room.door, 1, WALL * 0.5, style));
+            plan.at_rooms.push(across(&room.door, 1, WALL * 0.5, style));
+        }
+    }
+
+    // Only where there is more than one way to go, and never more than one.
+    let mut junctions: BTreeMap<_, usize> = BTreeMap::new();
+    for end in streets.iter().flat_map(|street| street.ends) {
+        *junctions.entry(key(end)).or_default() += 1;
+    }
+    junctions.retain(|_, count| *count > 2);
+    let mut add = |plan: &mut Plan, street: &Street, end: usize| {
+        let at = key(street.ends[end]);
+        let style = if street.width > NARROW { DoorStyle::Split } else { DoorStyle::Light };
+        let from = MAIN * 0.5 + FROM_CORNER;
+        let door = plan.find(street, end, from, FURTHER, style);
+        if let Some(door) = door.filter(|_| junctions.contains_key(&at)) {
+            junctions.remove(&at);
+            plan.doors.push(door);
+        }
+    };
+    for room in network.rooms.iter().map(|i| &map.rooms[*i]) {
+        let from = room.door.ends[0];
+        let away = |street: &Street| line_distance(street, from);
+        let closest = streets.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+        for end in [0, 1] {
+            if let Some(street) = closest.filter(|_| rng.unit() < NEAR_ROOMS) {
+                add(&mut plan, street, end);
+            }
         }
     }
 
@@ -65,11 +96,11 @@ pub(super) fn place(map: &Passages, network: &Network, rng: &mut Rng) -> Vec<Str
         for (end, pos) in street.ends.into_iter().enumerate() {
             // Always asked, so that one door doesn't change where others are.
             if rng.unit() < AT_MAIN && main.contains(&key(pos)) {
-                let from = MAIN * 0.5 + FROM_CORNER;
-                plan.doors.extend(plan.find(street, end, from, FURTHER, DoorStyle::Split));
+                add(&mut plan, street, end);
             }
         }
     }
+    plan.doors.extend(plan.at_rooms);
     plan.doors
 }
 
@@ -87,13 +118,15 @@ pub(super) struct Plan {
     /// All that people walk on.
     floors: Vec<Slat>,
     grid: Grid,
+    /// In streets.
     pub doors: Vec<StreetDoor>,
+    at_rooms: Vec<StreetDoor>,
 }
 
 impl Plan {
     pub fn new(floors: Vec<Slat>) -> Self {
         let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
-        Self { floors, grid, doors: Vec::new() }
+        Self { floors, grid, doors: Vec::new(), at_rooms: Vec::new() }
     }
 
     /// A heavy door anywhere in a street, if it fits.
@@ -149,8 +182,11 @@ impl Plan {
         let (back, front) = (THICKNESS * 0.5 + SPACE, POST.x + door.swing() + SPACE);
         let ends = [middle - along.perp() * back, middle + along.perp() * front];
         let needs = Slat::between(ends[0], ends[1], (half.x + SPACE) * 2.0);
+        let apart = if door.style == DoorStyle::Heavy { APART } else { FAR_APART };
+        let away = |other: &StreetDoor| other.shape.middle.distance(middle);
         front < left
-            && self.doors.iter().all(|other| other.shape.middle.distance(middle) > APART)
+            && self.doors.iter().all(|other| away(other) > apart)
+            && self.at_rooms.iter().all(|other| away(other) > APART)
             && self
                 .grid
                 .near(around(&needs))
@@ -187,5 +223,31 @@ mod tests {
         }
         println!("{with_door} of {openings} openings");
         assert!(with_door * 200 > openings * 199, "{with_door} of {openings}");
+    }
+
+    #[test]
+    fn doors_in_streets_are_mostly_close_to_rooms() {
+        let (mut close, mut elsewhere) = (0, 0);
+        for seed in 0..60 {
+            let map = Passages::new(SectorNode { seed, biome: Biome::MaintenanceAccess, depth: 2 });
+            let at_rooms = |door: &StreetDoor| {
+                let pos = door.shape.middle;
+                map.rooms.iter().any(|room| line_distance(&room.door, pos) < 0.1)
+            };
+            for doors in &map.doors {
+                let others = doors.iter().filter(|door| door.style != DoorStyle::Heavy);
+                let in_streets: Vec<_> = others.filter(|door| !at_rooms(door)).collect();
+                for (i, door) in in_streets.iter().enumerate() {
+                    let pos = door.shape.middle;
+                    let apart = |other: &&StreetDoor| other.shape.middle.distance(pos) > FAR_APART;
+                    assert!(in_streets[..i].iter().all(apart), "{seed}: {pos}");
+                    let mut to_rooms = map.rooms.iter().map(|room| room.door.ends[0].distance(pos));
+                    let is_close = to_rooms.any(|away| away < 22.0);
+                    *if is_close { &mut close } else { &mut elsewhere } += 1;
+                }
+            }
+        }
+        println!("{close} close to rooms, {elsewhere} elsewhere");
+        assert!(close > elsewhere * 3, "{close} and {elsewhere}");
     }
 }

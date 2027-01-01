@@ -13,7 +13,7 @@ use crate::{AGENT_RADIUS, Cell, Cells, Rect, Rng, Slat, StreetDoor};
 const PERSON: f32 = AGENT_RADIUS * 2.0;
 pub(super) const MAIN: f32 = PERSON * 2.5;
 const SIDE: f32 = PERSON * 1.5;
-const NARROW: f32 = PERSON * 1.3;
+pub(super) const NARROW: f32 = PERSON * 1.3;
 
 /// About how large districts are.
 const DISTRICT: f32 = 105.0;

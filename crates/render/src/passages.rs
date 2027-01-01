@@ -493,29 +493,34 @@ mod tests {
     fn doors_are_seen_from_both_sides_but_not_from_behind_walls_and_other_doors() {
         let mut world = World::demo(2);
         world.change_biome(Biome::MaintenanceAccess);
-        let on = world.surfaces().nth(1).unwrap();
-        let space = world.space(&world.entities.frames[on]);
-        let doors = (&world.entities.doors, &world.entities.places).join();
-        let doors: Vec<StreetDoor> = doors
-            .filter(|(_, (_, place))| place.on == on)
-            .filter_map(|(_, (door, _))| match door.kind {
-                DoorKind::Street(door) => Some(door),
-                DoorKind::Hatch(_) => None,
-            })
-            .collect();
-        let mut rooms = 0;
-        for door in &doors {
-            let seen = [-1.0, 1.0].map(|side| {
-                let eye = door.shape.middle + door.shape.along.perp() * side;
-                assert!(is_in_sight(&space, door, eye), "{door:?} from {side}");
-                doors.iter().filter(|other| is_in_sight(&space, other, eye)).count()
-            });
-            if door.style == DoorStyle::Light {
-                // They are shut, so from inside of the room there is no other.
-                rooms += 1;
-                assert_eq!(seen[0].min(seen[1]), 1, "{door:?}: {seen:?}");
+        let map = Passages::new(world.sector());
+        let (mut rooms, mut all) = (0, 0);
+        for on in world.surfaces().skip(1) {
+            let frame = &world.entities.frames[on];
+            let space = world.space(frame);
+            let doors = (&world.entities.doors, &world.entities.places).join();
+            let doors: Vec<StreetDoor> = doors
+                .filter(|(_, (_, place))| place.on == on)
+                .filter_map(|(_, (door, _))| match door.kind {
+                    DoorKind::Street(door) => Some(door),
+                    DoorKind::Hatch(_) => None,
+                })
+                .collect();
+            all += doors.len();
+            for door in &doors {
+                let seen = [-1.0, 1.0].map(|side| {
+                    let eye = door.shape.middle + door.shape.along.perp() * side;
+                    assert!(is_in_sight(&space, door, eye), "{door:?} from {side}");
+                    doors.iter().filter(|other| is_in_sight(&space, other, eye)).count()
+                });
+                let middle = frame.to_world(door.shape.middle.extend(0.0)).truncate();
+                if map.rooms.iter().any(|room| room.door.ends[1].distance(middle) < 0.5) {
+                    // They are shut, so from inside of the room there is no other.
+                    rooms += 1;
+                    assert_eq!(seen[0].min(seen[1]), 1, "{door:?}: {seen:?}");
+                }
             }
         }
-        assert!(rooms > 5 && doors.len() > 20, "{rooms} of {}", doors.len());
+        assert!(rooms > 30 && all > 100, "{rooms} of {all}");
     }
 }

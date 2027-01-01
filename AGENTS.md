@@ -570,9 +570,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Their lights turn green as soon as someone opens them, and amber when someone shuts them. Red is for locked or broken ones, which don't exist yet.
   They stay the way people leave them. `World::in_reach` ignores those behind walls.
   `biomes/doors.rs` decides where they are: heavy ones between sections and wherever streets reach the void, light ones at most rooms, split ones at special
-  rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. Try them with
+  rooms, and others where streets with rooms meet other streets: split ones, or light ones in narrow streets. So doors are a hint that there is something close. There are few
+  elsewhere, and never two at one junction. How likely each is, is at its start. Try them with
   `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.02,1.03` for a heavy one, `--network 0 --pos -17.72,76.25`
-  for one to another section, `--network 0 --pos -4.99,5.05` for a split one, and `--network 0 --pos -23.49,6.61` for a light one.
+  for one to another section, `--network 0 --pos -15.35,14.67` for a split one, and `--network 0 --pos -23.49,6.61` for a light one.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask `Space` (see Lines).

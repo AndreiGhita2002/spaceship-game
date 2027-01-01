@@ -244,7 +244,7 @@ impl Passages {
 }
 
 /// From the line in the middle of a street.
-fn line_distance(street: &Street, pos: Vec2) -> f32 {
+pub(super) fn line_distance(street: &Street, pos: Vec2) -> f32 {
     let [a, b] = street.ends;
     let along = (pos - a).dot(b - a) / a.distance_squared(b);
     a.lerp(b, along.clamp(0.0, 1.0)).distance(pos)
