@@ -14,6 +14,7 @@ pub static RULES: BiomeRules = BiomeRules {
     size: vec2(800.0, 800.0),
     edge: Edge::Endless,
     debris: true,
+    breathable: true,
     // So that nobody is stuck here.
     exits: 1..=1,
     leads: &[Lead::to(Biome::Outside)],

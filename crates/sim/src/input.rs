@@ -4,14 +4,18 @@ use engine::Entity;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Biome, Item, Sight};
+use crate::{Biome, Item, Layout, Sight};
 
 /// Everything a player can ask for in one tick. This is what clients send. Directions are relative
 /// to the frame the player is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlayerInput {
-    /// Walking direction, or ship controls while piloting.
+    /// Walking direction. While piloting, X strafes to starboard and Y is thrust, relative to the ship.
     pub movement: Vec2,
+    /// The same while holding on to a hull: to the right for someone who faces the wall, and up.
+    pub climb: Vec2,
+    /// Turns the ship while piloting, counter-clockwise, in -1..=1.
+    pub turn: f32,
     pub aim: f32,
     /// How steeply up that is: metres up for each metre across. Only for shooting without `sight`.
     pub slope: f32,
@@ -23,6 +27,8 @@ pub struct PlayerInput {
     /// Also true only on the tick the key was pressed.
     pub jump: bool,
     pub crouch: bool,
+    /// Puts on safety gear, or takes it off. Only when pressed too.
+    pub tie: bool,
     /// Also only when pressed.
     pub reload: bool,
     /// Picks an item, or the mode of the station being used.
@@ -41,6 +47,8 @@ pub struct PlayerInput {
     pub blind: Option<u8>,
     /// Throws the player this way, as an angle from where they look. For debugging.
     pub knock: Option<f32>,
+    /// Puts another ship close to the player, see `World::place_for`. For debugging, like `noclip`.
+    pub new_ship: Option<Box<Layout>>,
 }
 
 impl PlayerInput {
@@ -49,6 +57,10 @@ impl PlayerInput {
         if !self.movement.is_finite() {
             self.movement = Vec2::ZERO;
         }
+        if !self.climb.is_finite() {
+            self.climb = Vec2::ZERO;
+        }
+        self.turn = if self.turn.is_finite() { self.turn.clamp(-1.0, 1.0) } else { 0.0 };
         if !self.aim.is_finite() {
             self.aim = 0.0;
         }

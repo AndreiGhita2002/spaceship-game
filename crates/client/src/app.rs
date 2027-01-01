@@ -5,7 +5,7 @@ use std::sync::Arc;
 use web_time::Instant;
 use winit::{
     application::ApplicationHandler,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     keyboard::PhysicalKey,
     window::{Window, WindowId},
@@ -16,6 +16,7 @@ use crate::{
     gpu::Gpu,
     hud::{self, Settings},
     input::Input,
+    keybinds::Trigger,
     sounds::{Playing, Speaker},
 };
 
@@ -145,31 +146,23 @@ impl ApplicationHandler<Gpu> for App {
                 if let PhysicalKey::Code(key) = event.physical_key
                     && !event.repeat
                 {
-                    let down = event.state == ElementState::Pressed;
-                    if !(down && for_hud) {
-                        self.input.key(key, down);
-                    }
+                    self.press(Trigger::Key(key), event.state, for_hud);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.input.cursor = glam::vec2(position.x as f32, position.y as f32);
+                self.input.move_cursor(glam::vec2(position.x as f32, position.y as f32));
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                let down = state == ElementState::Pressed;
-                if !(down && for_hud) {
-                    self.input.mouse_left(down);
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(trigger) = Trigger::of_button(button) {
+                    self.press(trigger, state, for_hud);
                 }
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } if !for_hud => self.input.mouse_right(),
             WindowEvent::MouseWheel { delta, .. } if !for_hud => {
-                self.input.scroll += match delta {
+                let amount = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
+                self.input.turn_wheel(amount, &self.settings.keybinds);
             }
             WindowEvent::RedrawRequested => self.redraw(),
             _ => {}
@@ -178,6 +171,16 @@ impl ApplicationHandler<Gpu> for App {
 }
 
 impl App {
+    fn press(&mut self, trigger: Trigger, state: ElementState, for_hud: bool) {
+        match state {
+            ElementState::Released => self.input.release(trigger),
+            ElementState::Pressed if !for_hud => {
+                self.input.press(trigger, &self.settings.keybinds);
+            }
+            ElementState::Pressed => {}
+        }
+    }
+
     fn redraw(&mut self) {
         let (Some(window), Some(gpu), Some(egui)) = (&self.window, &mut self.gpu, &mut self.egui)
         else {
@@ -188,8 +191,9 @@ impl App {
         self.last_frame = now;
 
         let frame = self.game.frame(&mut self.input, gpu.size(), &mut self.settings, dt);
+        let noises = self.game.take_noises();
         if let Some(speaker) = &mut self.speaker {
-            for noise in &frame.noises {
+            for noise in &noises {
                 let volume = noise.volume * self.settings.volume / 100.0;
                 speaker.play(Playing { volume, ..*noise });
             }

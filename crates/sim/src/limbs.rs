@@ -9,10 +9,12 @@ use engine::{Entity, Join};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    AGENT_RADIUS, Body, DT, Event, Feet, Foot, Frame, GRAVITY, Parts, Phase, Piece, Place, Role,
-    Tumble, World, after_armour, systems,
+    AGENT_RADIUS, Body, DT, Event, Feet, Foot, Frame, GRAVITY, Layout, Line, Parts, Phase, Piece,
+    Place, Role, Tumble, World, after_armour, systems,
 };
 
+/// Things on the floor that are higher than this keep people from stepping off an edge, in metres.
+const ANKLES: f32 = 0.3;
 /// How quickly pieces on the floor stop sliding, in metres per second squared.
 const FRICTION: f32 = 9.0;
 /// How far from where it belongs a limb may be before it is put there without a step.
@@ -169,7 +171,8 @@ fn step(world: &World, person: Entity) -> (Feet, Option<f32>) {
     let (body, place) = (&entities.bodies[person], entities.places[person]);
     let mut feet = entities.feet[person].clone();
     let stance = plan.stance(parts);
-    let standing = parts.alive(plan) && !body.in_air() && body.tumble.is_none();
+    let standing =
+        parts.alive(plan) && !body.in_air() && body.tumble.is_none() && body.climb.is_none();
     let holding = world.holding_arms(person);
     let walks = |i: usize| {
         standing && parts.has(i) && plan.parts[i].role == stance.limbs && !holding.contains(&i)
@@ -321,7 +324,7 @@ impl World {
         let speed = plan.jump * plan.stance(parts).jump;
         let control = self.in_control(person);
         let body = &mut self.entities.bodies[person];
-        if control && !body.in_air() && speed > 0.0 {
+        if control && !body.in_air() && body.climb.is_none() && speed > 0.0 {
             body.rise = speed;
         }
     }
@@ -364,11 +367,16 @@ impl World {
         for station in self.entities.stations.values_mut() {
             station.user.take_if(|user| *user == person);
         }
+        if self.entities.bodies[person].is_overboard() {
+            self.fall_off(person, push, up);
+            return;
+        }
         let since = self.tick;
         let body = &mut self.entities.bodies[person];
         let back = push.dot(Vec2::from_angle(body.facing)) < 0.0;
         body.tumble = Some(Tumble { phase: Phase::Falling, since, back });
         (body.vel, body.rise, body.crouching) = (push, up, false);
+        body.climb = None;
     }
 
     /// Moves someone who may fall over an edge.
@@ -392,31 +400,47 @@ impl World {
     fn fall(&self, edge: Place, goal: Place) -> Option<(Place, Fall)> {
         let (frames, structures) = (&self.entities.frames, &self.entities.structures);
         let (frame, nav) = (&frames[edge.on], &structures[edge.on].nav);
-        let ledge = nav.ledge_at(goal.point(), nav.height(edge.point()), self.gates(edge.on))?;
         // Something else may be in the way, like the hull of a ship.
         let ahead = (goal.pos - edge.pos).normalize_or_zero();
         let room = AGENT_RADIUS * 0.95;
-        if self.level(edge, frame).raycast(edge.pos, ahead, room, |_| true) < room {
+        let low = edge.pos.extend(nav.height(edge.point()) + ANKLES);
+        let solid = Line::Shot { past: None };
+        if self.space(frame).cast(low, ahead.extend(0.0), room, solid).is_some() {
             return None;
         }
+        let on_stairs = structures[edge.on].is_on_outer_stairs(edge);
+        if on_stairs && structures[edge.on].is_beside_wall(goal.pos) {
+            return None;
+        }
+        let (outside, goal) = if edge.deck == Layout::ROOF {
+            match self.over_roof_edge(edge, goal.pos)? {
+                (rim, Fall::Out(_)) => (true, rim),
+                below => return Some(below),
+            }
+        } else if on_stairs {
+            (true, goal)
+        } else {
+            let height = nav.height(edge.point());
+            (nav.ledge_at(goal.point(), height, self.gates(edge.on))?.outside, goal)
+        };
         let height = self.floor_z(edge);
         let at = frame.to_world(goal.pos.extend(0.0)).truncate().extend(height);
         let below = (frames, structures).join().filter_map(|(on, (frame, structure))| {
-            let (point, z) = structure.nav.floor_below(frame.to_local(at), self.gates(on))?;
+            let (point, z) = structure.floor_below(frame.to_local(at), self.gates(on))?;
             Some((Place { on, deck: point.deck, pos: point.pos }, height - z - frame.pos.z))
         });
         match below.min_by(|a, b| a.1.total_cmp(&b.1)) {
             // Outside they could still get past what is right below.
-            Some((place, drop)) if !ledge.outside || drop <= HARD_LANDING => {
+            Some((place, drop)) if !outside || drop <= HARD_LANDING => {
                 Some((place, Fall::Onto(drop)))
             }
-            _ => ledge.outside.then_some((goal, Fall::Out(ahead))),
+            _ => outside.then_some((goal, Fall::Out(ahead))),
         }
     }
 
     /// Someone falling outside moved between two heights, relative to the floor they left. Is there
     /// another floor between them? Then they land there.
-    fn land(&mut self, person: Entity, before: f32, now: f32) -> bool {
+    pub(crate) fn land(&mut self, person: Entity, before: f32, now: f32) -> bool {
         let from = self.entities.places[person];
         let floor = self.floor_z(from);
         let at = self.entities.frames[from.on].to_world(from.pos.extend(0.0)).truncate();
@@ -424,7 +448,7 @@ impl World {
         let start = at.extend(floor + before + 0.1);
         let all = (&self.entities.frames, &self.entities.structures).join();
         let floors = all.filter_map(|(on, (frame, structure))| {
-            let below = structure.nav.floor_below(frame.to_local(start), self.gates(on));
+            let below = structure.floor_below(frame.to_local(start), self.gates(on));
             let (point, z) = below?;
             Some((Place { on, deck: point.deck, pos: point.pos }, z + frame.pos.z))
         });
@@ -436,7 +460,7 @@ impl World {
         systems::move_to(self, person, place);
         let body = &mut self.entities.bodies[person];
         body.vel = vel;
-        (body.height, body.rise) = (0.0, 0.0);
+        (body.height, body.rise, body.climb) = (0.0, 0.0, None);
         body.tumble = body.tumble.map(|tumble| Tumble { phase: Phase::Lying, since, ..tumble });
         true
     }
@@ -489,6 +513,9 @@ impl World {
 
     /// Metres per second.
     pub fn speed(&self, person: Entity) -> f32 {
+        if self.is_climbing(person) {
+            return self.climbing_speed(person);
+        }
         let (plan, parts) = (&self.entities.anatomies[person], &self.entities.parts[person]);
         if plan.stance(parts).limbs == Role::Arm && self.hands_full(person) {
             return 0.0;
@@ -531,7 +558,7 @@ impl World {
         for i in anatomy.branch(part) {
             off.0[i] = parts.0[i].take();
         }
-        if entities.bodies[person].is_lost() {
+        if entities.bodies[person].is_overboard() {
             return None;
         }
         // The same way as it is now, so that it doesn't jump.
@@ -628,7 +655,7 @@ impl World {
     pub fn drop_carried(&mut self, person: Entity) {
         let Some(crew) = self.entities.crews.get_mut(person) else { return };
         let Some(piece) = crew.carrying.take() else { return };
-        if self.entities.bodies[person].is_lost() {
+        if self.entities.bodies[person].is_overboard() {
             self.entities.despawn(piece);
             return;
         }

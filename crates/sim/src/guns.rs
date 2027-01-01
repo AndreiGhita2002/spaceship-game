@@ -1,14 +1,14 @@
 //! Personal weapons: how steady someone aims, where that makes shots go, and bullets flying there.
 
-use std::{collections::BTreeMap, f32::consts::TAU};
+use std::f32::consts::TAU;
 
-use engine::{Entity, Join};
+use engine::Entity;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DT, Frame, INVENTORY_SLOTS, Item, Layout, Level, NavPoint, Place, PlayerInput, Rng, Role,
-    TICK_RATE, World,
+    Cover, DECK_HEIGHT, DT, INVENTORY_SLOTS, Item, Line, PlayerInput, Rng, Role, Space, TICK_RATE,
+    Thing, World,
     input::{Event, GunNoise},
 };
 
@@ -30,6 +30,10 @@ const CLUMSY_TIME: f32 = 0.8;
 /// Seconds between hits with a wrench, and how much health each gives back.
 const SWING: f32 = 0.4;
 const REPAIR: f32 = 12.0;
+/// Floors this far below someone's feet are other floors, in metres.
+const DOWNSTAIRS: f32 = 0.8;
+/// The cursor doesn't aim at anything that is more floors than this above or below someone's feet. Then they aim level.
+const FAR_FLOORS: f32 = 3.0;
 /// Aiming at something closer than this shoots straight ahead instead, in metres.
 const TOO_CLOSE: f32 = 0.5;
 
@@ -78,7 +82,8 @@ const PISTOL: Gun = Gun {
     reload: 1.3,
     shells: false,
     spread: [0.013, 0.13],
-    walking: 0.5,
+    // Accurate on the move, which is what it has over the other guns.
+    walking: 0.04,
     kick: 0.2,
     recovery: 0.8,
     push: 3.0,
@@ -233,12 +238,6 @@ impl Bullet {
     }
 }
 
-/// What a line hits first.
-enum Struck {
-    Body(Entity, usize),
-    Solid(Vec3),
-}
-
 fn ticks(seconds: f32) -> u64 {
     (seconds * TICK_RATE as f32).round() as u64
 }
@@ -271,16 +270,16 @@ impl World {
         let from = place.pos.extend(self.pose(person, now).hold.z);
         let ahead = Vec2::from_angle(self.entities.bodies[person].facing);
         let straight = |slope: f32| Sight { from, dir: ahead.extend(slope).normalize() };
-        let level = self.level(place, &self.entities.frames[place.on]);
+        let space = self.space(&self.entities.frames[place.on]);
         let sight = sight.and_then(Sight::sanitised).unwrap_or_else(|| straight(slope));
-        let (mut center, mut target) = self.look_along(&level, person, sight, from.z, now);
+        let (mut center, mut target) = self.look_along(&space, person, sight, from, now);
         let mut sight = sight;
         let wobble = self.wobble(person);
         if wobble != Vec2::ZERO {
             let (side, up) = sight.dir.any_orthonormal_pair();
             let point = center + (side * wobble.x + up * wobble.y) * center.distance(from);
             sight.dir = (point - sight.from).normalize_or(sight.dir);
-            (center, target) = self.look_along(&level, person, sight, from.z, now);
+            (center, target) = self.look_along(&space, person, sight, from, now);
         }
         if center.distance(from) < TOO_CLOSE {
             sight = straight(0.0);
@@ -300,85 +299,55 @@ impl World {
         Vec2::new(side, up) * WOBBLE * missing
     }
 
-    /// What is under the cursor: a body that they can see, something solid, or else thin air at the
-    /// height of their gun.
+    /// What is under the cursor: a body that they can see, something solid, or else as high above the floor there as
+    /// they hold their gun above their own. So on the same floor they shoot level, and from a roof down at
+    /// people, not at their feet. Where there is no floor, that is the height of their gun.
+    /// What is more than `FAR_FLOORS` up or down doesn't count either, unless it is a body.
+    /// Inside, floors further down that their gun can't reach don't count, so that pointing past a wall isn't pointing down.
     fn look_along(
         &self,
-        level: &Level,
+        space: &Space,
         person: Entity,
         sight: Sight,
-        gun_z: f32,
+        gun: Vec3,
         now: f32,
     ) -> (Vec3, Option<(Entity, usize)>) {
         let Sight { from, dir } = sight;
-        let place = self.entities.places[person];
-        let mut far = RANGE;
-        if from.z > gun_z && dir.z < 0.0 {
-            // From above, so nothing is further than the floor, and without one this is it.
-            far = (gun_z - from.z) / dir.z;
-        }
-        let solid = level.raycast_solid(from, dir, f32::MAX, |kind| kind.shown_height());
-        let floor = self.floor_along(place, from, dir);
-        let solid = [Some(solid).filter(|d| *d < f32::MAX), floor].into_iter().flatten();
-        let reach = solid.min_by(f32::total_cmp).unwrap_or(far);
+        let line = Line::Point { open: self.open_deck(person) };
+        let solid = space.cast(from, dir, f32::MAX, line);
+        // From above, nothing is further than the floor, and without one this is it.
+        let level = (from.z > gun.z && dir.z < 0.0).then(|| (gun.z - from.z) / dir.z);
+        let mut reach = solid.map(|met| met.distance).or(level).unwrap_or(RANGE);
 
-        let base = &self.entities.frames[place.on];
-        let visible = |other: Entity| {
-            let there = self.entities.places[other];
-            let at = there.pos.extend(0.0);
-            let at = base.to_local(self.entities.frames[there.on].to_world(at)).truncate();
-            let (dir, distance) = (at - place.pos).normalize_and_length();
-            level.raycast(place.pos, dir, distance, |k| k.blocks_sight()) >= distance
-        };
-        let hit = self
-            .raycast_bodies(place.on, from, dir, now, |other| {
-                self.can_be_shot(person, place, other) && visible(other)
-            })
-            .filter(|(distance, ..)| *distance < reach);
-        match hit {
+        let on = self.entities.places[person].on;
+        let mut around = None;
+        let hit = self.raycast_bodies(on, from, dir, reach, now, |other| {
+            other != person
+                && self.alive(other)
+                && self.has_in_sight(person, other, Cover::Low, &mut around)
+        });
+        if let Some((distance, who, part)) = hit {
             // Just below the skin.
-            Some((distance, who, part)) => (from + dir * (distance + 0.05), Some((who, part))),
-            None => (from + dir * reach, None),
+            return (from + dir * (distance + 0.05), Some((who, part)));
         }
-    }
-
-    fn can_be_shot(&self, shooter: Entity, from: Place, target: Entity) -> bool {
-        target != shooter
-            && self.alive(target)
-            && self.same_level(from, self.entities.places[target])
-    }
-
-    /// Distance along a line, relative to what `place` is on, to a floor at the same level.
-    fn floor_along(&self, place: Place, from: Vec3, dir: Vec3) -> Option<f32> {
-        if dir.z >= -1e-4 {
-            return None;
+        // Too far up or down to mean it, or a mistake in what is there.
+        let up = from.z + dir.z * reach - self.feet_z(person);
+        if let Some(level) = level.filter(|_| up.abs() > FAR_FLOORS * DECK_HEIGHT + 0.1) {
+            return (from + dir * level, None);
         }
-        let base = &self.entities.frames[place.on];
-        let mut closest: Option<f32> = None;
-        for (on, (frame, structure)) in (&self.entities.frames, &self.entities.structures).join() {
-            let layout = &structure.layout;
-            let frame = frame.seen_from(base);
-            for deck in 0..layout.decks.len() {
-                if !self.same_level(Place { on, deck, pos: Vec2::ZERO }, place) {
-                    continue;
-                }
-                let flat = frame.pos.z + Layout::deck_z(deck);
-                let mut distance = (flat - from.z) / dir.z;
-                // Stairs are not level.
-                for _ in 0..4 {
-                    let pos = frame.to_local(from + dir * distance).truncate();
-                    let Some(stairs) = layout.stairs_at(deck, pos) else { break };
-                    let deck = if stairs.upper_deck == deck { deck } else { stairs.upper_deck };
-                    let height = structure.nav.height(NavPoint { deck, pos });
-                    distance = (frame.pos.z + height - from.z) / dir.z;
-                }
-                let pos = frame.to_local(from + dir * distance).truncate();
-                if distance >= 0.0 && layout.covers(pos) {
-                    closest = Some(closest.map_or(distance, |best| best.min(distance)));
-                }
+        if let Some(level) = level
+            && solid.is_some_and(|met| matches!(met.what, Thing::Floor | Thing::Roof))
+        {
+            let feet = self.feet_z(person);
+            let down = feet - (from.z + dir.z * reach);
+            reach = (reach + (gun.z - feet) / dir.z).max(0.0);
+            let inside = self.open_deck(person).is_some();
+            let blocked = || !space.is_clear(gun, from + dir * reach, Line::Shot { past: None });
+            if inside && down > DOWNSTAIRS && blocked() {
+                reach = level;
             }
         }
-        closest
+        (from + dir * reach, None)
     }
 }
 
@@ -481,46 +450,48 @@ pub(crate) fn handle(world: &mut World, person: Entity, input: &PlayerInput) -> 
     let place = world.entities.places[person];
     // Not the tick: that can be another one on the server.
     let mut rng = Rng(world.seed ^ (u64::from(shots) << 32) ^ u64::from(person.0));
-    let level = world.level(place, &world.entities.frames[place.on]);
+    let space = world.space(&world.entities.frames[place.on]);
     let (side, up) = aim.sight.dir.any_orthonormal_pair();
-    let mut events = Vec::new();
-    for _ in 0..gun.bullets {
+    let shot = |_| {
         // Anywhere in the circle is as likely.
         let (angle, out) = (rng.range(0.0, TAU), rng.unit().sqrt() * aim.radius);
         let point = aim.center + side * (angle.cos() * out) + up * (angle.sin() * out);
         let sight = Sight { dir: (point - aim.sight.from).normalize(), ..aim.sight };
-        let (goal, _) = world.look_along(&level, person, sight, aim.from.z, 0.0);
+        let (goal, _) = world.look_along(&space, person, sight, aim.from, 0.0);
         let mut dir = (goal - aim.from).normalize_or(aim.sight.dir);
         if goal.distance(aim.from) < TOO_CLOSE {
             dir = (point - aim.from).normalize_or(aim.sight.dir);
         }
-        if events.is_empty() {
-            events.push(Event::Shot {
-                shooter: person,
-                gun: item,
-                on: place.on,
-                deck: place.deck,
-                from: aim.from,
-                dir,
-            });
-        }
+        dir
+    };
+    let dirs: Vec<Vec3> = (0..gun.bullets).map(shot).collect();
+    let (on, deck, from) = (place.on, place.deck, aim.from);
+    for dir in &dirs {
         let bullet = world.entities.spawn();
         world.entities.insert(
             bullet,
             Bullet {
                 shooter: person,
                 gun: item,
-                on: place.on,
-                deck: place.deck,
-                from: aim.from,
-                vel: dir * gun.speed,
+                on,
+                deck,
+                from,
+                vel: *dir * gun.speed,
                 since: tick,
             },
         );
     }
     let shooting = &mut world.entities.crews[person].shooting;
     shooting.unsteady = (shooting.unsteady + gun.kick).min(1.0);
-    events
+    let first = dirs.first().map(|dir| Event::Shot {
+        shooter: person,
+        gun: item,
+        on,
+        deck,
+        from,
+        dir: *dir,
+    });
+    Vec::from_iter(first)
 }
 
 /// Hits what is broken with a wrench, as long as the trigger is held.
@@ -550,93 +521,59 @@ pub(crate) fn bullets(world: &mut World) -> Vec<Event> {
     if all.is_empty() {
         return events;
     }
-    let mut levels: BTreeMap<(Entity, usize), Level> = BTreeMap::new();
-    let surroundings = world.surroundings();
     for (entity, bullet) in all {
         let Some(gun) = bullet.gun.gun().filter(|_| world.entities.structures.has(bullet.on))
         else {
             world.entities.despawn(entity);
             continue;
         };
-        let place = Place { on: bullet.on, deck: bullet.deck, pos: bullet.from.truncate() };
         let base = world.entities.frames[bullet.on];
-        let level =
-            levels.entry((bullet.on, bullet.deck)).or_insert_with(|| world.level(place, &base));
         let (start, end) = (bullet.at(world.tick, 0.0), bullet.at(world.tick, 1.0));
         let (dir, length) = (end - start).normalize_and_length();
-
-        let solid = [
-            Some(level.raycast_solid(start, dir, f32::MAX, |kind| kind.height())),
-            world.floor_along(place, start, dir),
-            outside(world, &surroundings, &base, start, dir),
-        ];
-        let solid = solid.into_iter().flatten().fold(length, f32::min);
-        let body = world
-            .raycast_bodies(bullet.on, start, dir, 0.0, |target| {
-                world.can_be_shot(bullet.shooter, place, target)
-            })
-            .filter(|(distance, ..)| *distance < solid);
-        let struck = match body {
-            Some((_, who, part)) => Some(Struck::Body(who, part)),
-            None => (solid < length).then(|| Struck::Solid(start + dir * solid)),
-        };
-        let at = start + dir * body.map_or(solid, |(distance, ..)| distance);
-        let Some(struck) = struck else {
-            if end.distance(bullet.from) > RANGE {
-                world.entities.despawn(entity);
+        // Turrets shoot over everything on their own ship.
+        let past = (bullet.gun == Item::Turret).then_some(bullet.on);
+        let solid = world.space(&base).cast(start, dir, length, Line::Shot { past });
+        let reach = solid.map_or(length, |met| met.distance);
+        let body = world.raycast_bodies(bullet.on, start, dir, reach, 0.0, |target| {
+            target != bullet.shooter && world.alive(target)
+        });
+        let far = body.map_or(reach, |(distance, ..)| distance);
+        // What it hit, and the deck there.
+        let (on, deck) = match (body, solid) {
+            (Some((_, who, _)), _) => {
+                let place = world.entities.places[who];
+                (place.on, place.deck)
             }
-            continue;
-        };
-        let mut broke = None;
-        let (at, hit) = match struck {
-            Struck::Body(who, part) => {
-                let on = world.entities.places[who].on;
-                let across = dir.truncate().normalize_or_zero();
-                let push = world.entities.frames[on].turn_to_local(base.turn_to_world(across));
-                world.hurt(who, part, gun.damage, push * gun.push);
-                (at, Some((who, part)))
-            }
-            Struck::Solid(at) => {
-                if let Some(target) = world.struck(place, at.truncate()) {
-                    broke = world.damage(target, gun.damage, Some(bullet.shooter));
-                    // Others in this tick may already fly through.
-                    levels.clear();
+            (None, Some(met)) => met.on.map_or((bullet.on, bullet.deck), |on| (on, met.deck)),
+            (None, None) => {
+                if end.distance(bullet.from) > RANGE {
+                    world.entities.despawn(entity);
                 }
-                (at, None)
+                continue;
             }
         };
+        let frame = world.entities.frames[on];
+        let [from, to] =
+            [bullet.from, start + dir * far].map(|at| frame.to_local(base.to_world(at)));
+        let mut broke = None;
+        if let Some((_, who, part)) = body {
+            let across = dir.truncate().normalize_or_zero();
+            let push = frame.turn_to_local(base.turn_to_world(across));
+            world.hurt(who, part, gun.damage, push * gun.push);
+        } else if let Some(target) = world.struck(on, deck, solid.map(|met| met.what)) {
+            broke = world.damage(target, gun.damage, Some(bullet.shooter));
+        }
         events.push(Event::Hit {
             shooter: bullet.shooter,
             gun: bullet.gun,
-            on: bullet.on,
-            deck: bullet.deck,
-            from: bullet.from,
-            to: at,
-            hit,
+            on,
+            deck,
+            from,
+            to,
+            hit: body.map(|(_, who, part)| (who, part)),
         });
         events.extend(broke);
         world.entities.despawn(entity);
     }
     events
-}
-
-/// Distance to obstacles and debris out there.
-fn outside(
-    world: &World,
-    surroundings: &crate::surroundings::Surroundings,
-    base: &Frame,
-    start: Vec3,
-    dir: Vec3,
-) -> Option<f32> {
-    let from = base.to_world(start);
-    let across = base.turn_to_world(dir.truncate());
-    let flat = across.length();
-    let across = across.try_normalize()?;
-    // They only know level rays, but bullets are nearly that far from the floor.
-    let fixed = surroundings.raycast(from.truncate(), across, from.z);
-    let debris = world.entities.debris.values();
-    let closest = debris
-        .filter_map(|debris| debris.raycast(from.truncate(), across, from.z))
-        .fold(fixed, f32::min);
-    closest.is_finite().then_some(closest / flat)
 }

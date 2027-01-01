@@ -47,3 +47,150 @@ We should go for a atmospheric look, maybe pixelated and low poly because it is 
 
 We love shaders!
 
+## Jon's Little Thing
+- Death’s consequence is getting cloned again
+    
+
+- This wastes time
+    
+- Time is a precious resource for the player
+    
+
+- Continue to think of this at large throughout the development of ideas.
+    
+
+- A fun (well not really) punishment for dying multiple times could be increasing the timer on death, or maybe instead dying further away from the ship makes it take longer as well. 
+    
+
+- There’s a range outside of it players are unable to like respawn?
+    
+- There’s a range and players just take longer up to a certain cap?
+    
+
+- Range could be influenced depending on where in megastructure player is
+    
+
+- There’s no range, the timer just increases with each player death
+    
+
+- Per run or per biome depending on result
+    
+
+Replicator on Ship acts as like pseudo-shop
+Actual shops within the world give you templates the replicator can print off
+Loot you find cannot be replicated, and losing it means either going back to get it or loosing it forever.
+
+Three key resources for economy
+* replicator juice or fluid
+* templates for replicator (each semi-unique)
+* artifacts (found items)
+
+Big mouth to pick up stuff
+
+Upgrades
+* Ship Upgrades (Non-Templates)
+	* Guns
+		* Types of Guns Primarily
+			* Rocket Laucher
+			* Machine Gun
+			* Rifle Gun
+			* Laser Gun
+	* Armor
+		* Sectional Armor Upgrades
+			* Front
+			* Rear
+			* Left Side
+			* Right Side
+	* Juice Capacity
+		* Capacity
+		* Juice Over Time Improvement
+	* Scrap Bay
+		* Scrap Conversion
+		* Scrap Storage
+		* Scrap Speed
+	* Med Bay
+		* Body Upgrades (Tow the line between personal and communal, need to develop more)
+			* Extra Limbs
+			* Improved Senses
+		* Faster Cloning
+		* More to Think of
+	* Radar
+		* Range Upgrades
+		* Cone Upgrades (WIP Idea)
+	* Engine Upgrades
+		* Maneuverability Upgrades
+		* Speed Upgrades
+		* Turbo Upgrades
+	* Misc Upgrades
+		* Stealth System
+		* AI System (Cappy style of goober)
+		* Upgraded Brig
+		* Wacky Horns or smth (clown horns and that)
+		* Friendly Bug Colony (Visual effects for ship, help you stop boarders)
+		* Friendly Swamp People (Visual effects for ship)
+* Personal Upgrades (Templates and Non-Templates)
+	* Guns
+	* Armor
+	* Repair Tools
+	* Space Suits
+
+
+Foot missions
+Templates and Artificats/Upgrades whatever you wanna call it
+
+Ship Missions
+Juice and Scrap
+
+
+Templates cost juice to implement for the ship and cost juice to print for the player
+Scrap > Converts to Juice (Formula to figure out) > Juice
+Ship has a mouth (scrap bay) and a belly (juice hold) (lol)
+
+No survival upkeep (no fuel, electric, food, etc etc).
+
+All areas have like a "boss"
+- First area has like a pirate vessel and that Captain Orangebeard (He keeps drinking Juice and it's driving him crazy)
+
+- Exploration
+    
+
+- Core gameplay pillar of the game is exploring the megastructure in rougelite fashion. This means that you’ll need some version of
+    
+
+- Points of Interest
+    
+- Things to pickup
+    
+- Reasons to pick things up 
+    
+- Enemies to fight
+    
+
+- Naval Combat
+    
+- Land Combat
+    
+
+- PGA (Procedurally Generated Areas)
+    
+- Restpoints (Shops, etc)
+    
+
+  
+
+- Risk-Reward is something we want to lean into heavily
+    
+
+- This is apparent through timing the player
+    
+- Apparent through the ideas we have of adding in loot the player can receive off the beaten path, but then receive less of their own stuff
+    
+
+-   
+
+  
+
+- Rougelites also traditionally have some form of progression, albeit temporary, and should make each run feel unique to a certain extent. Peak does this with the items you pick up, whereas other games do it through optimizing builds in a far deeper fashion, but the principle is relatively the same now that I think about it tbh. 
+    
+
+- How do we then determine where we like cut stuff off. Is the customization in weapons for the ship? Does it extent to player armor? Health? At what point does it get confusing and how do we establish an economy system that is interesting enough to get the players to engage in the risk reward factors that we seem to be going towards.

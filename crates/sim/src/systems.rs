@@ -6,13 +6,15 @@ use engine::{Entity, Join, PlayerId};
 use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, MachineKind, Mood, Place, RadarMode, StationKind,
-    Usable, World, guns,
+    DT, Debris, FlightMode, INVENTORY_SLOTS, Layout, Mood, Place, RadarMode, StationKind, Usable,
+    World, climb, guns,
     input::{Event, PlayerInput},
-    limbs, minds,
+    limbs, minds, rope,
     ship::Hull,
     stations,
     surroundings::Surroundings,
+    thrusters::{Power, Steering},
+    ways::{Otherwise, SLOWING, Ways},
 };
 
 const NOCLIP_SPEEDUP: f32 = 2.5;
@@ -24,11 +26,15 @@ const NPC_LOOKING: f32 = 1.1;
 const KNOCK_SPEED: f32 = 4.0;
 
 /// What the pilots want, for each ship with one.
-type Controls = BTreeMap<Entity, Vec2>;
+/// How far to the side those get at once who are thrown off something on a roof, in metres.
+const ROOF_DROP: f32 = 1.2;
+
+type Controls = BTreeMap<Entity, Steering>;
 
 pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
     let mut events = Vec::new();
     free_stations(world);
+    climb::dead_let_go(world);
     let mut speeds = BTreeMap::new();
     for (person, body) in world.entities.bodies.iter_mut() {
         if body.tumble.is_none() {
@@ -36,12 +42,14 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
         }
     }
     let controls = players(world, inputs, &speeds, &mut events);
-    npcs(world);
-    events.extend(minds::act(world, &speeds));
+    let ways = Ways::default();
+    npcs(world, &ways);
+    events.extend(minds::act(world, &speeds, &ways));
     for (person, vel) in limbs::tumbles(world) {
         go(world, person, vel * DT);
     }
     events.extend(limbs::jumps(world));
+    rope::run(world);
     events.extend(guns::steady(world));
     events.extend(guns::bullets(world));
     limbs::steps(world);
@@ -80,7 +88,9 @@ fn players(
 ) -> Controls {
     let mut controls = Controls::new();
     for (player, person) in world.players.clone() {
-        let Some(input) = inputs.get(&player).map(|input| input.sanitised()) else { continue };
+        let Some(input) = inputs.get(&player).cloned().map(PlayerInput::sanitised) else {
+            continue;
+        };
         if let Some(part) = input.toggle_part {
             toggle_part(world, person, part.into());
         }
@@ -94,6 +104,11 @@ fn players(
         if let Some(biome) = input.biome {
             world.change_biome(biome);
         }
+        if let Some(layout) = &input.new_ship
+            && let Some(frame) = world.place_for(layout, world.entities.places[person].on)
+        {
+            world.add_ship((**layout).clone(), frame);
+        }
         if let Some(angle) = input.knock.filter(|angle| angle.is_finite()) {
             let push = Vec2::from_angle(world.entities.bodies[person].facing + angle);
             world.knock_down(person, push * KNOCK_SPEED, 2.5);
@@ -104,11 +119,21 @@ fn players(
         if let Some(number) = input.blind {
             events.extend(world.blind(person, number));
         }
+        if input.tie {
+            world.tie(person);
+        }
+        climb::last_chances(world, person, &input);
+        rope::dangle(world, person, &input);
         if !world.in_control(person) {
             continue;
         }
         if input.interact {
             interact(world, person);
+        }
+        if world.is_climbing(person) {
+            climb::step(world, person, &input);
+            events.extend(handle_items(world, person, &input));
+            continue;
         }
         world.entities.bodies[person].facing = input.aim;
         if let Some((station, kind)) = world.station_used_by(person) {
@@ -117,7 +142,7 @@ fn players(
             world.entities.bodies[person].crouching = false;
             continue;
         }
-        if input.jump {
+        if input.jump && !world.climb_up(person, input.movement) {
             world.jump(person);
         }
         let crouched = &mut world.entities.bodies[person].crouching;
@@ -142,6 +167,9 @@ fn interact(world: &mut World, person: Entity) {
             Some(patient) => drop(world.attach(piece, patient)),
             None => world.drop_carried(person),
         }
+        return;
+    }
+    if world.climb_in(person) {
         return;
     }
     match world.in_reach(person) {
@@ -193,9 +221,7 @@ fn operate(
     let ship = place.on;
     match kind {
         StationKind::Helm => {
-            // With several helms, everyone steers.
-            let sum: &mut Vec2 = controls.entry(ship).or_default();
-            *sum = (*sum + input.movement).clamp(Vec2::NEG_ONE, Vec2::ONE);
+            controls.entry(ship).or_default().add(input);
             let ship = world.entities.ships.get_mut(ship)?;
             match mode {
                 Some(0) => ship.mode = FlightMode::Fine,
@@ -247,7 +273,13 @@ pub(crate) fn walk(
     let (surge, grip) = if input.noclip { (1.0, 1.0) } else { world.footing(person) };
     let wanted = input.movement.clamp_length_max(1.0) * world.speed(person) * quicker * surge;
     let change = world.entities.anatomies[person].accel * quicker * grip * DT;
-    let step = (vel + (wanted - vel).clamp_length_max(change)) * DT;
+    let mut step = (vel + (wanted - vel).clamp_length_max(change)) * DT;
+    let on = &world.entities.structures[from.on].layout;
+    if let Some(stairs) = on.stairs_at(from.deck, from.pos)
+        && !world.entities.bodies[person].in_air()
+    {
+        step = step.clamp_length_max(stairs.fastest() * DT);
+    }
     if input.noclip {
         let mut to = Place { pos: from.pos + step, ..from };
         // Stairs and stepping onto other things still work.
@@ -268,15 +300,51 @@ pub(crate) fn walk(
 /// Moves someone along the floor, or over its edge.
 fn go(world: &mut World, person: Entity, step: Vec2) {
     let from = world.entities.places[person];
-    let (to, fall) = world.advance(person, step);
+    let (mut to, mut fall) = world.advance(person, step);
+    if matches!(fall, limbs::Fall::Out(_)) && world.is_held_by_railing(person) {
+        (to, fall) = (world.walk(from, step), limbs::Fall::None);
+    }
+    // Whoever starts right at the edge of something has no speed yet to get over it.
+    let blocked = to.pos.distance(from.pos + step) > step.length() * 0.3 && step.length() > 1e-4;
+    let crouching = world.entities.bodies[person].crouching;
+    if blocked && fall == limbs::Fall::None && world.in_control(person) {
+        let further = world.advance(person, step.normalize() * 0.1);
+        let down = from.deck == Layout::ROOF && matches!(further.1, limbs::Fall::Onto(_));
+        let over_railing = world.entities.bodies[person].in_air()
+            && world.entities.structures[from.on].is_on_outer_stairs(from);
+        if down || (crouching || over_railing) && matches!(further.1, limbs::Fall::Out(_)) {
+            (to, fall) = further;
+        }
+    }
+    if world.grab_ladder(person, step, to, fall) || world.grab_from_floor(person, step, to, fall) {
+        return;
+    }
+    let on_roof = from.deck == Layout::ROOF && to.deck == Layout::ROOF;
+    if on_roof && matches!(fall, limbs::Fall::Onto(_)) {
+        if world.in_control(person) {
+            world.scramble(person, to);
+            return;
+        }
+        // Whoever is thrown stays above steep slopes.
+        if to.pos.distance(from.pos) > ROOF_DROP {
+            return;
+        }
+    }
     let before = world.floor_z(from);
     move_to(world, person, to);
+    if from.deck == Layout::ROOF && to.on == from.on {
+        // They got there at once, but aren't that fast.
+        let vel = &mut world.entities.bodies[person].vel;
+        *vel = vel.clamp_length_max(step.length() / DT);
+    }
     world.drop_off(person, fall);
     if to.on == from.on && matches!(fall, limbs::Fall::None) {
         // Sloping floors don't take those along who are in the air.
         let up = world.floor_z(to) - before;
         let body = &mut world.entities.bodies[person];
-        if body.in_air() && !body.is_lost() && up.abs() > 1e-4 {
+        if body.is_lost() {
+            body.height -= up;
+        } else if body.in_air() && up.abs() > 1e-4 {
             body.height -= up;
             if body.height <= 0.0 {
                 (body.height, body.rise) = (0.0, body.rise.max(0.0));
@@ -313,7 +381,7 @@ pub(crate) fn handle_items(world: &mut World, person: Entity, input: &PlayerInpu
     guns::handle(world, person, input)
 }
 
-fn npcs(world: &mut World) {
+fn npcs(world: &mut World, ways: &Ways) {
     let all: Vec<Entity> = world.entities.npcs.entities().collect();
     for entity in all {
         let busy = world.entities.minds.get(entity).is_some_and(|mind| mind.mood != Mood::Calm);
@@ -326,31 +394,39 @@ fn npcs(world: &mut World) {
             world.entities.bodies[entity].facing += NPC_LOOKING * DT;
             continue;
         }
-        if npc.path.is_empty() {
-            let nav = &world.entities.structures[here.on].nav;
-            let goal = npc.patrol[npc.target];
-            npc.path = nav.path(here.point(), goal, world.gates(here.on)).unwrap_or_default();
+        if npc.patrol.iter().any(|place| !world.entities.structures.has(place.on)) {
+            npc.patrol = [here, world.somewhere(entity, ways)];
         }
-        let Some(corner) = npc.path.first().copied() else { continue };
-        let to_corner = corner.pos - here.pos;
-        let stride = world.speed(entity) * npc.pace * world.footing(entity).0 * DT;
-        if to_corner.length() > stride {
-            let facing = &mut world.entities.bodies[entity].facing;
-            let turn = Vec2::from_angle(*facing).angle_to(to_corner);
-            *facing += turn.clamp(-NPC_TURNING * DT, NPC_TURNING * DT);
-            let to = world.walk(here, to_corner.normalize() * stride);
-            if to == here {
-                // Something is in the way that wasn't before.
-                npc.path.clear();
+        let target = npc.patrol[npc.target];
+        let way = world.way(entity, target, &mut npc.route, npc.pace, Otherwise::Stroll, ways);
+        if let Some(way) = way {
+            let mut stride = world.speed(entity) * npc.pace * world.footing(entity).0 * DT;
+            let on = &world.entities.structures[here.on].layout;
+            if let Some(stairs) = on.stairs_at(here.deck, here.pos) {
+                stride = stride.min(stairs.fastest() * DT);
             }
+            if way != Vec2::ZERO {
+                let facing = &mut world.entities.bodies[entity].facing;
+                let turn = Vec2::from_angle(*facing).angle_to(way);
+                *facing += turn.clamp(-NPC_TURNING * DT, NPC_TURNING * DT);
+            }
+            let step = (way * SLOWING).clamp_length_max(stride);
+            let to = match npc.route.corners[..] {
+                // Exactly there, without tiny steps at the end.
+                [end] if end.on == here.on && end.pos.distance(here.pos) < stride + 2e-3 => end,
+                _ => world.walk(here, step),
+            };
             move_to(world, entity, to);
         } else {
-            npc.path.remove(0);
-            if npc.path.is_empty() {
+            let mut rest = npc.rest;
+            if npc.route.whole || world.is_near(here, target, 0.1) {
                 npc.target = 1 - npc.target;
-                npc.rests_until = world.tick + (npc.rest / DT) as u64;
+            } else {
+                // Not all the time, if there is nowhere to go.
+                rest = rest.max(1.0);
             }
-            move_to(world, entity, here.at(corner));
+            npc.route = Default::default();
+            npc.rests_until = world.tick + (rest / DT) as u64;
         }
         world.entities.npcs[entity] = npc;
     }
@@ -382,16 +458,16 @@ fn ships(
     surroundings: &Surroundings,
     events: &mut Vec<Event>,
 ) {
-    let ids: Vec<Entity> = world.entities.ships.entities().collect();
-    let engines: Vec<f32> =
-        ids.iter().map(|ship| world.working(*ship, MachineKind::Engine)).collect();
+    let steering = |ship| controls.get(&ship).copied().unwrap_or_default();
+    let ids = world.entities.ships.entities();
+    let powers: Vec<Power> = ids.map(|ship| world.power(ship, &steering(ship))).collect();
     let mut hits = Vec::new();
     let biome = world.biome;
     let entities = &mut world.entities;
     let all = (&mut entities.ships, &mut entities.frames, &entities.structures).join();
-    for ((id, (ship, frame, structure)), engines) in all.zip(engines) {
+    for ((id, (ship, frame, structure)), power) in all.zip(powers) {
         let mut hull = Hull { ship, frame, shell: &structure.shell };
-        hull.step(controls.get(&id).copied().unwrap_or_default(), engines);
+        hull.step(steering(id), power);
         let pull = biome.pull(hull.frame.pos.truncate());
         hull.frame.vel += pull.extend(0.0) * DT;
         hull.frame.step();
@@ -408,6 +484,7 @@ fn crashes(world: &mut World, hits: Vec<(Entity, (Vec2, f32))>, events: &mut Vec
     for (ship, (pos, severity)) in hits {
         events.push(Event::Impact { ship, pos, severity });
         events.extend(world.crash(ship, pos, severity));
+        world.shake_off(ship, pos, severity);
     }
 }
 

@@ -17,7 +17,7 @@ pub fn contains(shape: &[Vec2], p: Vec2) -> bool {
     !shape.is_empty() && edges(shape).all(|(a, b)| (b - a).perp_dot(p - a) >= 0.0)
 }
 
-fn area(shape: &[Vec2]) -> f32 {
+pub fn area(shape: &[Vec2]) -> f32 {
     edges(shape).map(|(a, b)| (a - shape[0]).perp_dot(b - shape[0])).sum::<f32>() * 0.5
 }
 
@@ -81,6 +81,36 @@ pub fn cut_all<'a>(shapes: Vec<Shape>, cutters: impl IntoIterator<Item = &'a Sha
     })
 }
 
+/// Like `contains`, for shapes that aren't convex too.
+pub fn encloses(outline: &[Vec2], p: Vec2) -> bool {
+    let crosses = |(a, b): &(Vec2, Vec2)| {
+        (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)
+    };
+    edges(outline).filter(crosses).count() % 2 == 1
+}
+
+/// Cuts a shape that doesn't have to be convex into triangles.
+pub fn triangles(outline: &[Vec2]) -> Vec<Shape> {
+    let mut left = outline.to_vec();
+    let mut found = Vec::new();
+    while left.len() > 3 {
+        let count = left.len();
+        // A corner that can be cut off, because it is convex and no other one is in the way.
+        let ear = (0..count).find(|i| {
+            let around = [(i + count - 1) % count, *i, (i + 1) % count];
+            let corners = around.map(|i| left[i]);
+            let blocked = (0..count).any(|j| !around.contains(&j) && contains(&corners, left[j]));
+            area(&corners) > SLIVER && !blocked
+        });
+        // Only if it crosses itself, or if what is left is a line.
+        let Some(ear) = ear else { break };
+        found.push(vec![left[(ear + count - 1) % count], left[ear], left[(ear + 1) % count]]);
+        left.remove(ear);
+    }
+    found.extend(tidy(left).filter(|rest| rest.len() == 3));
+    found
+}
+
 /// Where the edge of a shape is closest to a point.
 pub struct Nearest {
     pub at: Vec2,
@@ -136,6 +166,18 @@ mod tests {
         assert!(!outside.iter().any(|s| contains(s, vec2(3.0, 3.0))));
         let far: Shape = diamond.iter().map(|p| *p + 9.0).collect();
         assert_eq!(cut(&square, &far), (None, vec![square]));
+    }
+
+    #[test]
+    fn triangles_cover_shapes_that_are_not_convex() {
+        // An L, with a corner in the middle of an edge.
+        let corners =
+            [(0.0, 0.0), (2.0, 0.0), (4.0, 0.0), (4.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)];
+        let shape: Shape = corners.map(|(x, y)| vec2(x, y)).to_vec();
+        let pieces = triangles(&shape);
+        assert!((pieces.iter().map(|p| area(p)).sum::<f32>() - 6.0).abs() < 1e-3);
+        assert!(!pieces.iter().any(|p| contains(p, vec2(2.0, 2.0))));
+        assert!(encloses(&shape, vec2(0.5, 2.5)) && !encloses(&shape, vec2(2.0, 2.0)));
     }
 
     #[test]

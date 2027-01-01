@@ -1,0 +1,17 @@
+//! Draws ships and what is around them. The game and the floorplan editor share it, so it knows nothing
+//! about windows, input, sound or the HUD: whoever uses it fills a `Picture`.
+
+pub mod biomes;
+pub mod decor;
+pub mod displays;
+pub mod feeds;
+pub mod look;
+mod mesh;
+mod msaa;
+mod noise;
+pub mod passages;
+pub mod picture;
+pub mod renderer;
+mod roof;
+pub mod scene;
+pub mod vision;

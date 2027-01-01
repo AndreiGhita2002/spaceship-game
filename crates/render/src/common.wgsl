@@ -6,7 +6,7 @@ const MAX_FRAMES: i32 = 8;
 const MAX_PANES: i32 = 16;
 
 struct Light {
-    // w: how far it reaches, or 0 if unused
+    // w: how far it reaches, or 0 if unused. Negative if it reaches other decks
     pos_range: vec4<f32>,
     // w: angle that its row of `visibility` is turned by
     color: vec4<f32>,
@@ -40,6 +40,7 @@ struct Globals {
     output: vec4<f32>,
     // x: 0..1, light outside that doesn't come from lamps
     // y: the biome. 0: towers, 1: concrete, 2: space
+    // z: how high the roof of the closest ship is on average, in its own space
     outside: vec4<f32>,
     // rgb: colour of the outside where the player can't see it, or if w is 1, what to multiply its
     // brightness with
@@ -81,9 +82,10 @@ const PLATFORM: i32 = 11;
 const HEARD: i32 = 12;
 const OVERLAY: i32 = 14;
 const SCREEN: i32 = 13;
-const SOLID: i32 = 15;
-const STREET_WALL: i32 = 16;
-const STREET_DOOR: i32 = 17;
+const HULL: i32 = 15;
+const SOLID: i32 = 16;
+const STREET_WALL: i32 = 17;
+const STREET_DOOR: i32 = 18;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
@@ -146,12 +148,17 @@ fn seen(p: vec2<f32>) -> f32 {
     if dist < 0.01 || globals.output.w > 0.5 {
         return 1.0;
     }
-    let clear = unblocked(offset, 0, 0.0, 0.06);
+    return unblocked(offset, 0, 0.0, 0.06) * faced(offset);
+}
+
+// Is that where the player looks, or close to them? No matter what is in the way.
+fn faced(offset: vec2<f32>) -> f32 {
+    let dist = max(length(offset), 0.01);
 
     let cos_half = globals.params.x;
     let cone = smoothstep(cos_half - 0.025, cos_half + 0.025, dot(offset / dist, globals.viewer.zw));
     let near = 1.0 - smoothstep(NEAR_RADIUS - 0.4, NEAR_RADIUS, dist);
-    return clear * max(cone, near);
+    return max(cone, near);
 }
 
 const SUN: vec3<f32> = vec3<f32>(-0.4623, -0.1541, 0.8732);

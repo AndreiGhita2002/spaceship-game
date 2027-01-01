@@ -7,7 +7,7 @@ use engine::Entity;
 use glam::{Vec2, Vec3};
 
 use crate::{
-    BlockKind, Item, Level, Place, World,
+    Cover, DECK_HEIGHT, Item, Layout, Line, Place, Space, World,
     input::{Event, GunNoise},
 };
 
@@ -21,7 +21,9 @@ const HIT: f32 = 8.0;
 const HANDLING: f32 = 4.0;
 const WRENCH: f32 = 12.0;
 const BREAKING: f32 = 22.0;
-/// What is left of a noise behind a wall, and on another floor.
+/// From the feet to the ears, in metres.
+const TALL: f32 = 1.8;
+/// What is left of a noise behind walls, however many there are, and after each floor or ceiling.
 const THROUGH_WALLS: f32 = 0.6;
 const THROUGH_FLOORS: f32 = 0.4;
 
@@ -105,7 +107,9 @@ impl World {
     fn noise_by(&self, by: Entity, kind: NoiseKind, height: f32, reach: f32) -> Option<Noise> {
         let at = *self.entities.places.get(by)?;
         let floor = self.entities.structures.get(at.on)?.nav.height(at.point());
-        Some(Noise { kind, by: Some(by), at, height: floor + height, dir: None, reach })
+        // Climbers aren't on the floor.
+        let height = floor + height + self.entities.bodies.get(by).map_or(0.0, |body| body.height);
+        Some(Noise { kind, by: Some(by), at, height, dir: None, reach })
     }
 
     /// How far a step is heard that someone finished in this tick, in metres.
@@ -135,29 +139,39 @@ impl World {
         self.loudness(person, self.speed(person))
     }
 
-    /// Does someone hear a noise at this place that reaches this far? Returns how many metres are left of it.
-    pub fn hears(
-        &self,
+    /// Does someone hear a noise that reaches this far? `height` is relative to what `at` is on, as in `Noise`.
+    /// Returns how many metres are left of it. `space` is made when it is needed.
+    pub fn hears<'a>(
+        &'a self,
         person: Entity,
         at: Place,
+        height: f32,
         reach: f32,
-        level: &mut Option<Level>,
+        space: &mut Option<Space<'a>>,
     ) -> Option<f32> {
         let here = self.entities.places[person];
         let reach = reach * self.entities.anatomies[person].senses.hearing;
-        self.entities.structures.get(at.on)?;
-        let distance = self.position(here).distance(self.position(at));
+        let nav = &self.entities.structures.get(at.on)?.nav;
+        let frames = &self.entities.frames;
+        let own =
+            |height: f32| frames[here.on].to_local(frames[at.on].to_world(at.pos.extend(height)));
+        let (from, feet) = (own(height), self.feet_z(person));
+        // No matter if it is at their feet or beside their ears.
+        let aside = from.z - from.z.clamp(feet, feet + TALL);
+        let distance = from.truncate().distance(here.pos).hypot(aside);
         if distance > reach {
             return None;
         }
-        let muffled = if !self.same_level(here, at) {
-            THROUGH_FLOORS
-        } else if !self.clear(person, at, false, level) {
-            THROUGH_WALLS
-        } else {
-            1.0
-        };
-        Some(reach * muffled - distance).filter(|left| *left >= 0.0)
+        // On the right side of the floor, and of the ceiling.
+        let ceiling = Layout::deck_z(at.deck) + DECK_HEIGHT - 0.1;
+        let from = own(height.max(nav.height(at.point()) + 0.1).min(ceiling));
+        let space = space.get_or_insert_with(|| self.space(&frames[here.on]));
+        let ears = self.eyes(person);
+        let mut left = THROUGH_FLOORS.powi(space.floors(ears, from) as i32);
+        if !space.is_clear(ears, from, Line::Sound) {
+            left *= THROUGH_WALLS;
+        }
+        Some(reach * left - distance).filter(|left| *left >= 0.0)
     }
 
     /// How far away in each of `rays` directions, starting at 0, someone hears a noise that reaches
@@ -165,11 +179,11 @@ impl World {
     pub fn hearing_area(&self, person: Entity, reach: f32, rays: usize) -> Vec<f32> {
         let here = self.entities.places[person];
         let reach = reach * self.entities.anatomies[person].senses.hearing;
-        let level = self.level(here, &self.entities.frames[here.on]);
+        let (space, ears) = (self.space(&self.entities.frames[here.on]), self.eyes(person));
         (0..rays)
             .map(|i| {
                 let dir = Vec2::from_angle(i as f32 / rays as f32 * TAU);
-                let clear = level.raycast(here.pos, dir, reach, BlockKind::blocks_sight);
+                let clear = space.level(ears, dir, reach, Cover::Low);
                 clear.max(reach * THROUGH_WALLS)
             })
             .collect()

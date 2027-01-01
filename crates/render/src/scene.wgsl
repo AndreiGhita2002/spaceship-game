@@ -27,6 +27,19 @@ struct VsOut {
     @location(9) on_wall: vec4<f32>,
 }
 
+// Walls can have two materials: the left one is added to 64 times the right one, which starts at 1.
+// The narrow sides are always metal.
+fn side_material(both: f32, normal: vec3<f32>) -> f32 {
+    if both < 64.0 {
+        return both;
+    }
+    if abs(normal.y) < 0.5 {
+        return f32(WORN_METAL);
+    }
+    let right = floor(both / 64.0);
+    return select(right - 1.0, both - right * 64.0, normal.y > 0.0);
+}
+
 @vertex
 fn vs_scene(
     @location(0) pos: vec3<f32>,
@@ -59,7 +72,7 @@ fn vs_scene(
     out.clip = globals.view_proj * vec4<f32>(out.world, 1.0);
     out.color = vec4<f32>(decode(color), size_opacity.w);
     out.layer = i32(pos_layer.w);
-    out.material = material.xy;
+    out.material = vec2<f32>(side_material(material.x, normal), material.y);
     out.attached = local;
     out.turn = frame.turn;
     // Flat surfaces that line up share their plates, even if they are different boxes.
@@ -78,7 +91,7 @@ fn vs_scene(
     out.on_wall = vec4<f32>(pos.xz, 1.0, 1.0) * size_opacity.xzxz;
     if out.layer == HEARD {
         out.attached = pos * 2.0;
-        if material.y < 0.5 {
+        if material.y < 0.5 || material.y > 2.5 {
             // Closer to the camera, so that walls don't cover it: it is heard through them.
             let nearer = out.world + normalize(globals.camera.xyz - out.world) * 2.5;
             out.clip = globals.view_proj * vec4<f32>(nearer, 1.0);
@@ -134,12 +147,13 @@ fn ceiling_light(p: vec3<f32>, normal: vec3<f32>, gloss: f32) -> CeilingLight {
         let light = globals.ceiling_lights[i];
         let offset = light.pos_range.xyz - p;
         let dist = length(offset);
+        let range = abs(light.pos_range.w);
         // The floors between decks stop light.
-        if dist >= light.pos_range.w || offset.z < -0.1 || offset.z > 2.3 {
+        if dist >= range || (light.pos_range.w > 0.0 && (offset.z < -0.1 || offset.z > 2.3)) {
             continue;
         }
         let dir = offset / dist;
-        let edge = 1.0 - pow(dist / light.pos_range.w, 2.0);
+        let edge = 1.0 - pow(dist / range, 2.0);
         let facing = max(dot(normal, dir) * 0.85 + 0.15, 0.0);
         let strength = edge * edge / (1.0 + dist * dist * 0.12);
         if strength * facing > 0.002 {
@@ -215,7 +229,7 @@ fn concrete_ground(p: vec3<f32>, base: vec3<f32>, far: f32) -> vec3<f32> {
 // between it and the wall.
 const SPACE_SUN: vec3<f32> = vec3<f32>(-0.8152, -0.2398, 0.5275);
 const SPACE_SUNLIGHT: vec3<f32> = vec3<f32>(1.75, 1.66, 1.5);
-// Top and bottom of the ship.
+// Top of the walls and bottom of the ship.
 const SHIP_TOP: f32 = 2.5;
 const SHIP_BOTTOM: f32 = -2.8;
 
@@ -229,8 +243,11 @@ fn space_sunshine(point: vec3<f32>, blur: f32) -> f32 {
     let p = to_hull(point);
     let sun = turn_to_hull(to_scene(SPACE_SUN));
     // How much of the ship a ray towards the sun goes through.
+    // The roof is lower at its edges than a box, so it must not be in its own shadow.
+    let beside = any(p.xy < globals.hull.xy - 0.4) || any(p.xy > globals.hull.zw + 0.4);
+    let top = select(SHIP_TOP, globals.outside.z, beside);
     let a = (vec3<f32>(globals.hull.xy, SHIP_BOTTOM) - p) / sun;
-    let b = (vec3<f32>(globals.hull.zw, SHIP_TOP) - p) / sun;
+    let b = (vec3<f32>(globals.hull.zw, top) - p) / sun;
     let near = min(a, b);
     let far = max(a, b);
     let enter = max(max(near.x, near.y), max(near.z, 0.0));
@@ -360,7 +377,11 @@ fn platform_visibility(p: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 // The same for people, bullets and what they leave behind. Looking down at the outside from a deck
 // above, they are seen exactly where the surface behind them is.
-fn thing_visibility(p: vec3<f32>) -> f32 {
+// `wear` can say that it is on another level, see ON_OTHER_LEVEL in scene.rs.
+fn thing_visibility(p: vec3<f32>, wear: f32) -> f32 {
+    if wear > 2.5 && globals.feed.y < 0.0 && globals.output.w < 0.5 {
+        return select(faced(p.xy - globals.viewer.xy), 0.0, wear > 3.5);
+    }
     // Lower than the floor that the player stands on.
     if p.z < globals.params.z - 1.0 {
         let on_ship = to_hull(p).xy;
@@ -369,6 +390,24 @@ fn thing_visibility(p: vec3<f32>) -> f32 {
         }
     }
     return seen(p.xy);
+}
+
+// Ships from outside are tall, so there is a hole in them around players who are behind them.
+fn hides_player(p: vec3<f32>, pixel: vec2<f32>) -> bool {
+    // The camera is above them, so nothing lower than their feet is in the way, like the roof that they stand on.
+    if p.z < globals.params.z + 0.1 {
+        return false;
+    }
+    let to_player = vec3<f32>(globals.viewer.xy, globals.params.z + 0.7) - globals.camera.xyz;
+    let to_pixel = p - globals.camera.xyz;
+    let ahead = normalize(to_player);
+    let along = dot(to_pixel, ahead);
+    // What stands behind them can't cover them, like the wall that they climb on.
+    let level = normalize(to_player.xy + vec2<f32>(1e-5, 0.0));
+    if along > length(to_player) - 0.1 || dot(to_pixel.xy - to_player.xy, level) > -0.2 {
+        return false;
+    }
+    return 1.0 - smoothstep(1.6, 2.6, length(to_pixel - ahead * along)) > dither(pixel);
 }
 
 // Matches `STREETS` in passages.rs: how high the floors of streets are.
@@ -471,7 +510,7 @@ fn is_replaced(p: vec3<f32>, layer: i32) -> bool {
 
 // Messages on the backs of screens, see `add_error` in feeds.rs.
 fn shows_through(layer: i32, wear: f32) -> bool {
-    return (layer == GLOW || layer == SCREEN) && wear > 1.5;
+    return (layer == GLOW || layer == SCREEN) && wear > 1.5 && wear < 2.5;
 }
 
 fn is_platform(layer: i32) -> bool {
@@ -526,6 +565,9 @@ fn behind_dust(color: vec3<f32>, pixel: vec2<f32>, far: f32) -> vec3<f32> {
 @fragment
 fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
     if is_replaced(in.world, in.layer) || in.color.a < 0.5 || in.layer == HEARD || tear(in.torn, in.on_wall) < 0.0 {
+        discard;
+    }
+    if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
         discard;
     }
     if !is_outside(in.layer) {
@@ -641,8 +683,44 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
     return Pixel(vec4<f32>(encode(outside_color(color, visible)), 1.0), about(visible, vec3<f32>(0.0), FAR));
 }
 
+// The only material that most of the game uses, see `fs_sample`.
 @fragment
 fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
+    let edge = cut_out(in);
+    let outer = normalize(select(-in.normal, in.normal, front));
+    var normal = outer;
+    var surface = Surface(in.color.rgb, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    if front && in.material.x > 0.0 {
+        // Into the space of the material and back.
+        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+        let far = distance(in.world, globals.camera.xyz);
+        surface = worn_metal(in.attached, in.surface, rotate(back, outer), in.color.rgb, in.material.y, far);
+        normal = rotate(in.turn, surface.normal);
+    }
+    return shade(in, front, edge, outer, normal, surface);
+}
+
+// Walls and floors that can be made of anything. TODO: too slow in Chrome once there are many.
+@fragment
+fn fs_material(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
+    let edge = cut_out(in);
+    let outer = normalize(select(-in.normal, in.normal, front));
+    var normal = outer;
+    var surface = Surface(in.color.rgb, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    if front {
+        let camera = globals.camera.xyz;
+        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+        let far = distance(in.world, camera);
+        let view = rotate(back, normalize(camera - in.world));
+        let spot = spot_at(in.attached, in.surface, rotate(back, outer), far);
+        surface = material_surface(i32(in.material.x), spot, view, in.color.rgb, in.material.y, far);
+        normal = rotate(in.turn, surface.normal);
+    }
+    return shade(in, front, edge, outer, normal, surface);
+}
+
+// Leaves out what isn't there, and returns how far it is to the edge of what is.
+fn cut_out(in: VsOut) -> f32 {
     var edge = 1.0;
     if in.layer != HEARD {
         edge = tear(in.torn, in.on_wall);
@@ -655,40 +733,31 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
         discard;
     }
+    if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
+        discard;
+    }
+    return edge;
+}
+
+// `outer` is the way that the surface itself faces, and `normal` has the bumps of its material.
+fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>, made_of: Surface) -> Pixel {
     let camera = globals.camera.xyz;
-    // Lights the port and stern sides differently, as those are the ones the camera sees.
-    // Walls are hollow, which shows where they are torn.
-    let outer = normalize(select(-in.normal, in.normal, front));
-    var normal = outer;
     var paint = in.color.rgb;
-    var surface = Surface(paint, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    var surface = made_of;
     if !front {
+        // Walls are hollow, which shows where they are torn.
         paint = vec3<f32>(0.022, 0.019, 0.017);
         surface.color = paint;
-    } else if in.material.x > 0.0 {
-        // Into the space of the material and back.
-        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
-        let view = normalize(camera - in.world);
-        let own_normal = rotate(back, normal);
-        let far = distance(in.world, camera);
-        let material = i32(in.material.x);
-        var spot = spot_at(in.attached, in.surface, own_normal, far);
-        if in.layer == SAMPLE && material >= CONCRETE {
-            spot = spot_on_ball(in.attached, own_normal, far);
-        }
-        surface = material_surface(material, spot, rotate(back, view), paint, in.material.y, far);
-        normal = rotate(in.turn, surface.normal);
-        if in.layer == SAMPLE {
-            return Pixel(vec4<f32>(encode(sample_light(surface, normal, view)), 1.0), about(1.0, in.normal, far));
-        }
     }
     // Bare metal right at the edge, and soot around it.
     let soot = smoothstep(0.0, 0.16, edge - 0.02);
     surface.color = mix(paint * 0.18, surface.color, soot);
     surface.color = mix(vec3<f32>(0.42, 0.38, 0.33), surface.color, select(1.0, smoothstep(0.012, 0.03, edge), front));
+    // Lights the port and stern sides differently, as those are the ones the camera sees.
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = surface.color;
-    let outdoors = in.layer == OUTSIDE || in.layer == DRIFTING || is_platform(in.layer) || in.layer == SOLID;
+    let outdoors = in.layer == OUTSIDE || in.layer == HULL || in.layer == DRIFTING || is_platform(in.layer)
+        || in.layer == SOLID;
     if in.layer == GROUND {
         color = concrete_ground(in.world, color, distance(in.world, camera));
     } else if in.layer == WALL {
@@ -706,7 +775,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         let light = ceiling_light(in.world, normal, surface.gloss);
         color = color * (sunlight * 0.3 + light.diffuse) + surface.reflection * light.reflected + surface.glow;
     }
-    if is_platform(in.layer) {
+    if is_platform(in.layer) || in.layer == HULL {
         // Lamp posts, and light coming out of ships.
         let light = ceiling_light(in.world, normal, surface.gloss);
         color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;
@@ -741,15 +810,15 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
             color = outside_color(color, visible);
         }
     } else if in.layer == CREATURE || in.layer == GLOW {
-        alpha = select(thing_visibility(in.world), 1.0, shows_through(in.layer, in.material.y));
+        alpha = select(thing_visibility(in.world, in.material.y), 1.0, shows_through(in.layer, in.material.y));
         visible = alpha;
         if alpha < 0.02 {
             discard;
         }
     } else if in.layer == HEARD {
         alpha = in.color.a * heard_shape(in.attached.xy, in.torn);
-        if in.material.y < 0.5 {
-            alpha *= 1.0 - thing_visibility(in.world);
+        if in.material.y < 0.5 || in.material.y > 2.5 {
+            alpha *= 1.0 - thing_visibility(in.world, in.material.y);
         }
         visible = alpha;
         if alpha < 0.02 {
@@ -770,6 +839,10 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         }
         color = mix(remembered, color, visible);
     }
+    if in.layer == HULL {
+        visible = faced(in.world.xy - globals.viewer.xy);
+        color = outside_color(color, visible);
+    }
     var facts = about(visible, outer, distance(in.world, camera));
     if in.layer == SCREEN {
         // No direction gets this far, so post.wgsl knows where nothing covers the display.
@@ -778,9 +851,29 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     return Pixel(vec4<f32>(encode(color), alpha), facts);
 }
 
+// The spheres that show the materials. They are apart from `fs_scene`, because in Chrome every pixel
+// gets slower with each material that a shader could use, even where it doesn't.
+@fragment
+fn fs_sample(in: VsOut) -> Pixel {
+    let camera = globals.camera.xyz;
+    // Into the space of the material and back.
+    let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+    let view = normalize(camera - in.world);
+    let own_normal = rotate(back, normalize(in.normal));
+    let far = distance(in.world, camera);
+    let material = i32(in.material.x);
+    var spot = spot_at(in.attached, in.surface, own_normal, far);
+    if material >= CONCRETE {
+        spot = spot_on_ball(in.attached, own_normal, far);
+    }
+    let surface = material_surface(material, spot, rotate(back, view), in.color.rgb, in.material.y, far);
+    let normal = rotate(in.turn, surface.normal);
+    return Pixel(vec4<f32>(encode(sample_light(surface, normal, view)), 1.0), about(1.0, in.normal, far));
+}
+
 // What is on the displays, for post.wgsl to put on them. Multiplied by alpha already.
 @fragment
 fn fs_screens(in: VsOut) -> @location(0) vec4<f32> {
-    let alpha = select(thing_visibility(in.world), 1.0, shows_through(in.layer, in.material.y));
+    let alpha = select(thing_visibility(in.world, in.material.y), 1.0, shows_through(in.layer, in.material.y));
     return vec4<f32>(encode(in.color.rgb) * alpha, alpha);
 }

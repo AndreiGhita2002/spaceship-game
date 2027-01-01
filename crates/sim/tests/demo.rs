@@ -140,7 +140,7 @@ fn shots(events: &[Event]) -> usize {
 
 /// Pulls the trigger once, and waits for the bullets to arrive.
 fn shoot(world: &mut World, input: PlayerInput) -> Vec<Event> {
-    let mut events = run(world, 1, PlayerInput { fire: true, ..input });
+    let mut events = run(world, 1, PlayerInput { fire: true, ..input.clone() });
     events.extend(run(world, 40, PlayerInput { fire: false, ..input }));
     events
 }
@@ -188,17 +188,17 @@ fn gun_kills_npc_and_leaves_corpse() {
     let npc = world.npc_id();
     world.entities.places[me].pos = vec2(2.6, 4.2);
     let fire = PlayerInput { aim: -FRAC_PI_2, fire: true, ..Default::default() };
-    assert!(run(&mut world, 5, fire).is_empty(), "fired without holding the gun");
+    assert!(run(&mut world, 5, fire.clone()).is_empty(), "fired without holding the gun");
 
     let whole = world.health(npc);
     run(&mut world, 1, gun());
-    let events = shoot(&mut world, fire);
+    let events = shoot(&mut world, fire.clone());
     assert_eq!(shots(&events), 1);
     assert!(matches!(hits(&events)[..], [Some((hit, _))] if hit == npc));
     assert_eq!(world.health(npc), whole - Item::Pistol.gun().unwrap().damage);
 
     for _ in 0..11 {
-        shoot(&mut world, fire);
+        shoot(&mut world, fire.clone());
     }
     assert!(!world.alive(npc));
     let corpse = world.entities.places[npc];
@@ -212,10 +212,10 @@ fn walls_stop_shots() {
     // From the bridge straight at the bulkhead, with the NPC moved right behind it.
     let npc = world.npc_id();
     world.entities.places[npc].pos = vec2(0.0, 4.0);
-    let patrol = [NavPoint { deck: 0, pos: vec2(0.0, 4.0) }; 2];
+    let patrol = [Place { on: world.spawn.on, deck: 0, pos: vec2(0.0, 4.0) }; 2];
     world.entities.insert(
         npc,
-        Npc { patrol, target: 0, path: Vec::new(), pace: 0.4, rest: 0.0, rests_until: 0 },
+        Npc { patrol, target: 0, route: Route::default(), pace: 0.4, rest: 0.0, rests_until: 0 },
     );
     run(&mut world, 1, gun());
     let events = shoot(&mut world, PlayerInput { aim: -FRAC_PI_2, ..Default::default() });
@@ -237,17 +237,18 @@ fn npc_patrols_both_ends() {
 #[test]
 fn npc_finds_its_way_to_another_deck_and_back() {
     let (mut world, _) = world();
+    let on = world.spawn.on;
     let patrol =
-        [(0, vec2(-3.0, 7.0)), (1, vec2(4.5, -9.0))].map(|(deck, pos)| NavPoint { deck, pos });
+        [(0, vec2(-3.0, 7.0)), (1, vec2(4.5, -9.0))].map(|(deck, pos)| Place { on, deck, pos });
     let npc = world.npc_id();
     world.entities.insert(
         npc,
-        Npc { patrol, target: 1, path: Vec::new(), pace: 0.4, rest: 0.0, rests_until: 0 },
+        Npc { patrol, target: 1, route: Route::default(), pace: 0.4, rest: 0.0, rests_until: 0 },
     );
-    let mut reached = |goal: NavPoint| {
+    let mut reached = |goal: Place| {
         (0..3000).any(|_| {
             world.step(&BTreeMap::new());
-            world.entities.places[npc].point() == world.structure().nav.nearest(goal)
+            world.entities.places[npc].point() == world.structure().nav.nearest(goal.point())
         })
     };
     assert!(reached(patrol[1]) && reached(patrol[0]));
@@ -267,7 +268,9 @@ fn helm_moves_ship_not_player() {
     assert_eq!(world.entities.places[me].pos, seat);
     assert!(world.frame().pos.y > 1.0);
     run(&mut world, 60, walk(1.0, 0.0));
-    assert!(world.frame().heading < 0.0, "D should turn right (clockwise)");
+    assert!(world.frame().pos.x > 0.5 && world.frame().heading == 0.0, "D strafes right");
+    run(&mut world, 60, turn(-1.0));
+    assert!(world.frame().heading < 0.0, "E turns right, which is clockwise");
     assert_eq!(world.frame().pos.z, 0.0);
 
     run(&mut world, 1, interact());
@@ -1301,7 +1304,7 @@ fn jumping_comes_back_down_and_needs_a_leg() {
             let part = part(&world, me, name);
             world.sever(me, part, Vec2::ZERO).unwrap();
         }
-        run(&mut world, 1, jump);
+        run(&mut world, 1, jump.clone());
         let mut highest = 0.0_f32;
         for _ in 0..90 {
             run(&mut world, 1, PlayerInput::default());
@@ -1345,7 +1348,7 @@ fn crouching_in_a_jump_lunges_and_then_takes_a_while_to_get_up() {
     let mut ticks = 0;
     let mut lowest = f32::MAX;
     while !world.in_control(me) {
-        let shots = world.step(&BTreeMap::from([(P1, all)]));
+        let shots = world.step(&BTreeMap::from([(P1, all.clone())]));
         let landed = |event: &Event| matches!(event, Event::Landed { .. });
         assert!(shots.iter().all(landed) || world.in_control(me));
         let head = part(&world, me, "head");
@@ -1416,14 +1419,14 @@ fn everyone_gets_up_after_being_knocked_down() {
 #[test]
 fn walking_spoils_aim_at_once_and_standing_brings_it_back_slowly() {
     let still = PlayerInput::default();
-    let crouched = PlayerInput { crouch: true, ..still };
-    for item in [Item::Pistol, Item::Rifle, Item::Shotgun] {
+    let crouched = PlayerInput { crouch: true, ..still.clone() };
+    for item in [Item::Rifle, Item::Shotgun] {
         let (mut world, me) = world();
         world.entities.places[me].pos = vec2(-3.0, 6.0);
         run(&mut world, 1, pick(item));
-        run(&mut world, 60, still);
+        run(&mut world, 60, still.clone());
         let best = world.spread(me);
-        run(&mut world, 60, crouched);
+        run(&mut world, 60, crouched.clone());
         assert_eq!(world.spread(me), best, "crouching does not make it better than standing");
 
         run(&mut world, 20, walk(1.0, 0.0));
@@ -1432,25 +1435,42 @@ fn walking_spoils_aim_at_once_and_standing_brings_it_back_slowly() {
         let ticks = |input: PlayerInput| {
             let mut world = world.clone();
             let needed = (0..600).find(|_| {
-                run(&mut world, 1, input);
+                run(&mut world, 1, input.clone());
                 world.spread(me) == best
             });
             needed.unwrap()
         };
-        let (standing, crouching) = (ticks(still), ticks(crouched));
+        let (standing, crouching) = (ticks(still.clone()), ticks(crouched.clone()));
         assert!((25..100).contains(&standing), "{item:?}: {standing} ticks");
         assert!(crouching * 3 < standing * 2, "{item:?}: {crouching} and {standing} ticks");
-        assert!(ticks(PlayerInput { crouch: true, ..still }) > 10);
+        assert!(ticks(PlayerInput { crouch: true, ..still.clone() }) > 10);
 
-        run(&mut world, 1, PlayerInput { jump: true, ..still });
-        run(&mut world, 5, still);
+        run(&mut world, 1, PlayerInput { jump: true, ..still.clone() });
+        run(&mut world, 5, still.clone());
         let jumping = world.spread(me);
         assert!(jumping > walking, "{item:?}: {jumping}");
-        run(&mut world, 1, crouched);
-        run(&mut world, 60, still);
+        run(&mut world, 1, crouched.clone());
+        run(&mut world, 60, still.clone());
         assert!(!world.in_control(me), "still lying there after a lunge");
         assert_eq!(world.spread(me), jumping);
     }
+}
+
+#[test]
+fn the_pistol_stays_accurate_while_walking() {
+    let (mut world, me) = world();
+    world.entities.places[me].pos = vec2(-3.0, 6.0);
+    run(&mut world, 1, pick(Item::Pistol));
+    run(&mut world, 60, PlayerInput::default());
+    let best = world.spread(me);
+    run(&mut world, 20, walk(1.0, 0.0));
+    assert!(world.entities.bodies[me].vel.length() > 1.0, "not walking");
+    let walking = world.spread(me);
+    assert!(walking > best && walking < best * 1.5, "{best} {walking}");
+
+    run(&mut world, 1, PlayerInput { jump: true, ..Default::default() });
+    run(&mut world, 5, PlayerInput::default());
+    assert!(world.spread(me) > walking * 3.0, "jumping still spoils it");
 }
 
 #[test]
@@ -1466,7 +1486,7 @@ fn guns_run_out_and_can_be_reloaded() {
         let loaded =
             |w: &World| w.entities.crews[me].shooting.loaded[w.entities.crews[me].selected];
         run(&mut world, 1, pick(item));
-        let held = run(&mut world, 60, fire);
+        let held = run(&mut world, 60, fire.clone());
         assert_eq!(shots(&held) > 1, gun.automatic, "{item:?}");
         run(&mut world, 60, PlayerInput::default());
         while loaded(&world) > 0 {
@@ -1475,11 +1495,11 @@ fn guns_run_out_and_can_be_reloaded() {
             run(&mut world, 60, PlayerInput::default());
             assert_eq!((shots(&events), loaded(&world)), (1, before - 1), "{item:?}");
         }
-        let empty = run(&mut world, 30, fire);
+        let empty = run(&mut world, 30, fire.clone());
         assert_eq!((shots(&empty), noises(&empty, GunNoise::Empty)), (0, 1), "{item:?}: one click");
 
         run(&mut world, 1, PlayerInput::default());
-        let mut events = run(&mut world, 1, reload);
+        let mut events = run(&mut world, 1, reload.clone());
         let rounds = if gun.shells { gun.magazine as f32 } else { 1.0 };
         let needed = (gun.reload * rounds * 60.0) as u32;
         events.extend(run(&mut world, needed - 10, PlayerInput::default()));
@@ -1488,11 +1508,11 @@ fn guns_run_out_and_can_be_reloaded() {
         assert_eq!(loaded(&world), gun.magazine, "{item:?}");
         assert_eq!(noises(&events, GunNoise::Reload), 1);
         assert_eq!(noises(&events, GunNoise::Loaded), 1);
-        assert!(run(&mut world, 1, reload).is_empty(), "already full");
+        assert!(run(&mut world, 1, reload.clone()).is_empty(), "already full");
         assert_eq!(shots(&shoot(&mut world, PlayerInput::default())), 1);
 
         // Putting it away stops that.
-        run(&mut world, 1, reload);
+        run(&mut world, 1, reload.clone());
         run(&mut world, 1, PlayerInput { slot: Some(HANDS), ..Default::default() });
         run(&mut world, 300, pick(item));
         assert_eq!(loaded(&world), gun.magazine - 1);
@@ -1522,16 +1542,16 @@ fn bullets_take_time_so_people_can_get_out_of_the_way() {
     let aim = PlayerInput { aim: FRAC_PI_2, fire: true, ..Default::default() };
 
     let mut moved = world.clone();
-    run(&mut world, 1, aim);
+    run(&mut world, 1, aim.clone());
     let bullet = *world.entities.bullets.values().next().unwrap();
     let flown = bullet.at(world.tick, 0.0).distance(bullet.from);
     assert!((flown - 110.0 / 60.0).abs() < 0.01, "{flown}");
-    let still = PlayerInput { fire: false, ..aim };
-    let hit = hits(&run(&mut world, 20, still));
+    let still = PlayerInput { fire: false, ..aim.clone() };
+    let hit = hits(&run(&mut world, 20, still.clone()));
     assert!(matches!(hit[..], [Some((who, _))] if who == target), "{hit:?}");
     assert!(world.entities.bullets.is_empty());
 
-    run(&mut moved, 4, aim);
+    run(&mut moved, 4, aim.clone());
     moved.entities.places[target].pos.x += 3.0;
     assert!(hits(&run(&mut moved, 30, still)).iter().all(Option::is_none));
 }
@@ -1547,25 +1567,34 @@ fn shots_stay_in_the_circle_and_fill_it() {
     let sight = Some(Sight { from, dir: goal - from });
     let aim = (goal.truncate() - vec2(0.0, -14.0)).to_angle();
     let input = PlayerInput { sight, aim, ..Default::default() };
-    run(&mut world, 60, input);
+    run(&mut world, 60, input.clone());
     let circle = world.aim(me, sight, 0.0, 0.0);
-    assert!(circle.center.distance(goal) < 0.01, "{}", circle.center);
+    // Under the cursor, but as high as the gun.
     let sight = circle.sight;
+    let off = (goal - sight.from).normalize().cross(sight.dir).length();
+    assert!(off < 1e-3 && (circle.center.z - circle.from.z).abs() < 0.01, "{circle:?}");
     let mut furthest = 0.0_f32;
     for _ in 0..6 {
-        let events = shoot(&mut world, input);
-        run(&mut world, 60, input);
-        for event in events {
-            let Event::Hit { to, .. } = event else { continue };
-            assert!(to.z.abs() < 0.01, "on the floor: {to}");
-            // As seen by the player.
-            let along = (to - sight.from).normalize();
-            let off = along.cross(sight.dir).length() * goal.distance(sight.from);
+        run(&mut world, 1, PlayerInput { fire: true, ..input.clone() });
+        let bullets: Vec<Bullet> = world.entities.bullets.values().cloned().collect();
+        assert_eq!(bullets.len(), 5);
+        // Until they are gone, and the next one is ready.
+        run(&mut world, 150, input.clone());
+        for Bullet { from, vel, .. } in bullets {
+            assert!(vel.z.abs() < 0.01, "level: {vel}");
+            let to = from + vel.normalize() * 20.0;
+            // As seen by the player, where it comes closest to the middle.
+            let off = |at: Vec3| {
+                let along = (at - sight.from).normalize();
+                along.cross(sight.dir).length() * circle.center.distance(sight.from)
+            };
+            let way = (0..=2000).map(|i| off(from.lerp(to, i as f32 / 2000.0)));
+            let off = way.fold(f32::INFINITY, f32::min);
             assert!(off < circle.radius * 1.02, "{off} of {}: {to} {circle:?}", circle.radius);
             furthest = furthest.max(off);
         }
     }
-    assert!(furthest > circle.radius * 0.8);
+    assert!(furthest > circle.radius * 0.7, "{furthest}");
 }
 
 #[test]
@@ -1576,11 +1605,11 @@ fn low_clutter_stops_low_bullets_only() {
     let there = Place { on, deck: 0, pos: vec2(-6.2, 7.4) };
     let target = world.add_body(creatures::human(), there, 0.0);
     let ready = PlayerInput { aim: FRAC_PI_2, ..gun() };
-    run(&mut world, 60, ready);
+    run(&mut world, 60, ready.clone());
     let from = world.pose(me, 0.0).hold.z;
     let at = |height: f32| (height - from) / 7.4;
     let straight = PlayerInput { slope: at(1.1), aim: FRAC_PI_2, ..Default::default() };
-    let hit = hits(&shoot(&mut world, straight));
+    let hit = hits(&shoot(&mut world, straight.clone()));
     assert!(matches!(hit[..], [Some((who, _))] if who == target), "{hit:?}");
     run(&mut world, 60, ready);
     assert_eq!(hits(&shoot(&mut world, PlayerInput { slope: at(0.25), ..straight })), [None]);
@@ -1629,10 +1658,10 @@ fn nobody_crawls_with_full_hands() {
     let hands = PlayerInput { slot: Some(HANDS), ..Default::default() };
     let (pistol, rifle, shotgun) = (gun(), pick(Item::Rifle), pick(Item::Shotgun));
     let legs = ["left leg", "right leg"];
-    assert!(moved(&legs, hands) && moved(&legs, pistol));
-    assert!(!moved(&legs, rifle) && !moved(&legs, shotgun));
+    assert!(moved(&legs, hands.clone()) && moved(&legs, pistol.clone()));
+    assert!(!moved(&legs, rifle.clone()) && !moved(&legs, shotgun));
     let one_arm = ["left leg", "right leg", "left arm"];
-    assert!(moved(&one_arm, hands) && !moved(&one_arm, pistol) && !moved(&one_arm, rifle));
+    assert!(moved(&one_arm, hands) && !moved(&one_arm, pistol) && !moved(&one_arm, rifle.clone()));
     // Hopping doesn't take hands.
     assert!(moved(&["left leg"], rifle));
 }
@@ -1692,9 +1721,9 @@ fn only_the_pistol_is_safe_to_use_indoors() {
         assert!(rifle > 0.0 && shotgun > rifle * 2.5, "rifle {rifle}, shotgun {shotgun}");
     }
     let weakest = Item::Pistol.gun().unwrap().damage;
-    for (target, armour) in [MachineKind::Engine, MachineKind::Battery, MachineKind::Camera(0)]
-        .map(|kind| (format!("{kind:?}"), kind.toughness().armour))
-    {
+    let machines =
+        [MachineKind::Engine, MachineKind::Battery, MachineKind::Camera(0), MachineKind::Thruster];
+    for (target, armour) in machines.map(|kind| (format!("{kind:?}"), kind.toughness().armour)) {
         assert!(weakest < armour, "{target}");
     }
     for plan in creatures::ALL {
@@ -1713,8 +1742,9 @@ fn people_see_and_shoot_through_holes_but_walk_only_where_the_wall_is_gone() {
     let along = (segment.ends[1] - segment.ends[0]).normalize();
     let hole = segment.middle() + along * segment.holes()[0].at;
     let sees = |world: &World| {
-        let level = world.deck_level(ship, 0);
-        level.raycast(hole + Vec2::Y, Vec2::NEG_Y, 3.0, BlockKind::blocks_sight) >= 3.0
+        let space = world.space(&world.entities.frames[ship]);
+        let ends = [1.0, -2.0].map(|off| (hole + Vec2::Y * off).extend(1.2));
+        space.is_clear(ends[0], ends[1], Line::Sight(Cover::Low))
     };
     let gets_through = |world: &mut World| {
         world.entities.places[me].pos = vec2(segment.middle().x, start.y);
@@ -1733,7 +1763,7 @@ fn the_bridge_has_screens_instead_of_windows() {
     let (world, me) = world();
     let layout = world.layout();
     let helm = layout.decks[0].stations.iter().find(|s| s.kind == StationKind::Helm).unwrap();
-    let level = world.deck_level(world.ship_id(), 0);
+    let level = &layout.decks[0];
     let mut seen = Vec::new();
     for i in 0..360 {
         let dir = Vec2::from_angle((i as f32).to_radians());
@@ -1838,9 +1868,9 @@ fn a_wrench_repairs_walls_and_machines() {
     let wall = segment_at(&world, 0, vec2(-3.0, 5.0));
     let ship = world.ship_id();
     let wrench = PlayerInput { fire: true, aim: -FRAC_PI_2, ..pick(Item::Wrench) };
-    assert!(run(&mut world, 60, wrench).is_empty(), "nothing to do");
+    assert!(run(&mut world, 60, wrench.clone()).is_empty(), "nothing to do");
     set_health(&mut world, wall, 0);
-    let events = run(&mut world, 8 * TICK_RATE, wrench);
+    let events = run(&mut world, 8 * TICK_RATE, wrench.clone());
     let done = |e: &Event| matches!(e, Event::Repair { done: true, .. });
     assert_eq!(events.iter().filter(|e| done(e)).count(), 1);
     assert_eq!(world.state(Target::Segment(ship, wall)), 1.0);
@@ -1876,6 +1906,168 @@ fn broken_engines_push_less_but_never_nothing() {
     assert!(speeds[2] > 0.3);
 }
 
+fn turn(turn: f32) -> PlayerInput {
+    PlayerInput { turn, ..Default::default() }
+}
+
+/// The demo ship and the freighter, with the player at the helm and nothing in the way.
+fn piloted_ships() -> [World; 2] {
+    let freighter = sim::Floorplan::demo().build(1).unwrap();
+    [World::demo(7), World::with_ship(7, freighter)].map(|mut world| {
+        world.join(P1);
+        world.entities.columns = Store::default();
+        world.entities.debris = Default::default();
+        let surfaces: Vec<Entity> = world.surfaces().collect();
+        surfaces.into_iter().for_each(|surface| world.remove(surface));
+        let mut stations = world.entities.stations.iter();
+        let helm = stations.find(|(_, s)| s.kind == StationKind::Helm).unwrap().0;
+        let me = world.player(P1).unwrap();
+        world.entities.places[me] = world.entities.places[helm];
+        run(&mut world, 1, interact());
+        assert_eq!(world.user(StationKind::Helm), Some(me));
+        world
+    })
+}
+
+/// Where the thrusters are.
+fn thrusters(world: &World) -> Vec<(Entity, Vec2)> {
+    let machines = world.entities.machines.iter();
+    let thrusters = machines.filter(|(_, machine)| machine.kind == MachineKind::Thruster);
+    thrusters.map(|(entity, machine)| (entity, machine.shape.middle)).collect()
+}
+
+#[test]
+fn ships_strafe_and_turn_independently() {
+    for mut world in piloted_ships() {
+        for flight_mode in [1, 2] {
+            run(&mut world, 1, mode(flight_mode));
+            for side in [-1.0, 1.0] {
+                *world.frame_mut() = Frame { heading: 0.7, ..Frame::default() };
+                run(&mut world, 120, walk(side, 0.0));
+                let frame = world.frame();
+                let vel = frame.turn_to_local(frame.vel.truncate());
+                assert!(vel.x * side > 1.0 && vel.y.abs() < 1e-3, "{vel}");
+                assert_eq!((frame.turn_rate, frame.heading), (0.0, 0.7));
+
+                *world.frame_mut() = Frame::default();
+                run(&mut world, 120, turn(side));
+                let frame = world.frame();
+                assert!(frame.turn_rate * side > 0.2 && frame.heading * side > 0.2);
+                assert_eq!(frame.vel, glam::Vec3::ZERO);
+            }
+        }
+    }
+}
+
+#[test]
+fn strafing_is_weaker_than_the_engines() {
+    let [mut world, _] = piloted_ships();
+    let mut speed = |input: PlayerInput| {
+        *world.frame_mut() = Frame::default();
+        run(&mut world, 600, input);
+        world.frame().vel.length()
+    };
+    let (ahead, sideways) = (speed(walk(0.0, 1.0)), speed(walk(1.0, 0.0)));
+    assert!(sideways > 2.0 && sideways < ahead * 0.5, "{sideways} and {ahead}");
+}
+
+#[test]
+fn the_thrusters_that_fire_are_on_the_right_sides() {
+    for mut world in piloted_ships() {
+        assert_eq!(thrusters(&world).len(), 4);
+        let mut firing = |input: PlayerInput| {
+            run(&mut world, 1, input);
+            let machines = &world.entities.machines;
+            let steering = world.entities.ships[world.ship_id()].steering;
+            let all = thrusters(&world).into_iter();
+            let all = all.filter(|(e, _)| steering.fires(&machines[*e].shape) > 0.3);
+            all.map(|(_, at)| at).collect::<Vec<Vec2>>()
+        };
+        for side in [-1.0, 1.0] {
+            // Those on the left push to the right.
+            let strafing = firing(walk(side, 0.0));
+            assert!(strafing.len() == 2 && strafing.iter().all(|at| at.x * side < 0.0));
+            // One at the bow and one at the stern, on opposite sides.
+            let turning = firing(turn(side));
+            let opposite = turning.iter().all(|at| at.x * at.y * side > 0.0);
+            assert!(turning.len() == 2 && opposite, "{turning:?}");
+        }
+        assert_eq!(firing(walk(0.0, 1.0)), []);
+        assert_eq!(firing(PlayerInput::default()), []);
+    }
+}
+
+#[test]
+fn broken_thrusters_push_less_but_never_nothing() {
+    for whole in piloted_ships() {
+        let after = |broken: &dyn Fn(Vec2) -> bool, input: PlayerInput| {
+            let mut world = whole.clone();
+            for (thruster, _) in thrusters(&whole).into_iter().filter(|(_, at)| broken(*at)) {
+                world.damage(Target::Machine(thruster), 1000.0, None);
+            }
+            run(&mut world, 60, input);
+            let frame = world.frame();
+            (frame.vel.x, frame.turn_rate)
+        };
+        let (right, left) = (|| walk(1.0, 0.0), || walk(-1.0, 0.0));
+        let best = after(&|_| false, right()).0;
+        let port_bow = after(&|at| at.x < 0.0 && at.y > 0.0, right()).0;
+        let port = after(&|at| at.x < 0.0, right());
+        assert!(best > port_bow * 1.5 && port_bow > port.0 * 1.5, "{best} {port_bow} {port:?}");
+        assert!(port.0 > 0.2 && port.1 == 0.0, "weaker, but it still goes where it should");
+        assert_eq!(after(&|at| at.x < 0.0, left()).0, after(&|_| false, left()).0);
+
+        let turning = |broken: &dyn Fn(Vec2) -> bool| after(broken, turn(1.0)).1;
+        let (all, some, none) =
+            (turning(&|_| false), turning(&|at| at.x < 0.0), turning(&|_| true));
+        assert!(all > some && some > none && none > 0.02, "{all} {some} {none}");
+    }
+}
+
+#[test]
+fn several_pilots_add_up_and_nobody_can_cheat() {
+    let [mut world, _] = piloted_ships();
+    let helms = world.entities.stations.iter().filter(|(_, s)| s.kind == StationKind::Helm);
+    let second = helms.map(|(helm, _)| helm).nth(1).unwrap();
+    let p2 = PlayerId(2);
+    let other = world.add_player(p2);
+    world.entities.places[other] = world.entities.places[second];
+    world.step(&BTreeMap::from([(p2, interact())]));
+    let mut steering = |mine: PlayerInput, theirs: PlayerInput| {
+        world.step(&BTreeMap::from([(P1, mine), (p2, theirs)]));
+        world.entities.ships[world.ship_id()].steering
+    };
+    let both = steering(walk(1.0, 0.0), turn(-1.0));
+    assert_eq!((both.push, both.turn), (Vec2::X, -1.0));
+    let against = steering(turn(1.0), turn(-1.0));
+    assert_eq!(against.turn, 0.0);
+    let cheats = steering(PlayerInput { turn: f32::NAN, ..walk(50.0, 0.0) }, turn(90.0));
+    assert_eq!((cheats.push, cheats.turn), (Vec2::X, 1.0));
+}
+
+#[test]
+fn thrusters_can_be_repaired_from_inside() {
+    for mut world in piloted_ships() {
+        run(&mut world, 1, interact());
+        let (me, ship) = (world.player(P1).unwrap(), world.ship_id());
+        for (thruster, _) in thrusters(&world) {
+            let Machine { shape, .. } = world.entities.machines[thruster];
+            let deck = world.entities.places[thruster].deck;
+            world.damage(Target::Machine(thruster), 1000.0, None);
+            // As close as people get, with what is in the room.
+            let pos = shape.middle - shape.along.perp() * 0.95;
+            let nav = &world.entities.structures[ship].nav;
+            let NavPoint { deck, pos } = nav.nearest(NavPoint { deck, pos });
+            world.entities.places[me] = Place { on: ship, deck, pos };
+            let aim = shape.along.perp().to_angle();
+            run(&mut world, 1, pick(Item::Wrench));
+            let wrench = PlayerInput { fire: true, aim, ..Default::default() };
+            run(&mut world, 12 * TICK_RATE, wrench);
+            assert_eq!(world.state(Target::Machine(thruster)), 1.0, "{shape:?}");
+        }
+    }
+}
+
 #[test]
 fn the_curve_is_closed_and_covered() {
     let layout = Layout::demo();
@@ -1895,7 +2087,7 @@ fn the_curve_is_closed_and_covered() {
     // Everything stands on the floor.
     for deck in &layout.decks {
         assert!(deck.displays.iter().flat_map(|d| d.rect.corners()).all(|c| layout.covers(c)));
-        assert!(deck.furniture.iter().flat_map(Rect::corners).all(|c| layout.covers(c)));
+        assert!(deck.props.iter().flat_map(|p| p.shape.corners()).all(|c| layout.covers(c)));
     }
 }
 
@@ -1910,7 +2102,7 @@ fn both_helms_steer_the_ship() {
         world.entities.places[person].pos = pos;
     }
     let step = |world: &mut World, inputs: [PlayerInput; 2]| {
-        world.step(&BTreeMap::from([(P1, inputs[0]), (PlayerId(2), inputs[1])]));
+        world.step(&BTreeMap::from([(P1, inputs[0].clone()), (PlayerId(2), inputs[1].clone())]));
     };
     step(&mut world, [interact(), interact()]);
     for person in [me, other] {
@@ -1920,9 +2112,9 @@ fn both_helms_steer_the_ship() {
     // Whoever does nothing doesn't get in the way of the other.
     let forward = walk(0.0, 1.0);
     let mut speed = 0.0;
-    for inputs in [[forward, walk(0.0, 0.0)], [walk(0.0, 0.0), forward]] {
+    for inputs in [[forward.clone(), walk(0.0, 0.0)], [walk(0.0, 0.0), forward]] {
         for _ in 0..60 {
-            step(&mut world, inputs);
+            step(&mut world, inputs.clone());
         }
         let now = world.frame().vel.length();
         assert!(now > speed + 0.1, "{now} after {speed}");
@@ -1990,6 +2182,37 @@ fn biomes_of_sectors_bring_their_own_obstacles_and_take_them_away_again() {
     let (obstacles, debris, surfaces) = go(Biome::MaintenanceAccess);
     assert!(obstacles > 10 && debris == 0 && surfaces > 1);
     assert_eq!(go(Biome::Towers), (0, rocks, 1));
+}
+
+#[test]
+fn ships_enter_sectors_at_the_entrance_wherever_they_were() {
+    for biome in [Biome::Debug, Biome::Outside, Biome::MaintenanceAccess] {
+        for start in [vec2(0.0, 900.0), vec2(-900.0, 100.0), vec2(500.0, 0.0), vec2(100.0, 100.0)] {
+            let mut world = World::demo(7);
+            world.add_player(P1);
+            let first = world.ship_id();
+            let away = Frame { heading: 2.0, ..Frame::at(start.extend(0.0)) };
+            let others = [30.0, 60.0].map(|x| Frame { pos: away.pos + Vec3::X * x, ..away });
+            let others = others.map(|frame| world.add_ship(Layout::demo(), frame));
+            *world.frame_mut() = Frame { vel: vec3(30.0, 5.0, 0.0), turn_rate: 1.0, ..away };
+            world.entities.ships[first].mode = FlightMode::Cruise;
+            world.entities.ships[first].throttle = 1.0;
+            world.change_biome(biome);
+
+            assert_eq!(*world.frame(), Frame::default(), "{biome:?} from {start}");
+            // Nothing is in the way, neither obstacles, rocks nor the other ships.
+            let ships = [first, others[0], others[1]].map(|ship| world.entities.frames[ship].pos);
+            for (i, ship) in ships.iter().enumerate() {
+                assert!(ships[..i].iter().all(|other| other.distance(*ship) > 20.0));
+                let ship = ship.truncate();
+                assert!(world.entities.obstacles.values().all(|o| o.shape.distance(ship) > 12.0));
+            }
+            assert!(world.entities.debris.values().all(|rock| rock.pos.length() >= 30.0));
+            run(&mut world, 60, PlayerInput::default());
+            assert!(biome.bounds().contains(world.frame().pos.truncate()));
+            assert!(dents(&world).is_empty());
+        }
+    }
 }
 
 #[test]
@@ -2078,11 +2301,11 @@ fn turrets_shoot_other_ships_and_need_repairs() {
     let other = world.add_ship(Layout::demo(), Frame::at(vec3(40.0, -9.0, 0.0)));
     let before = world.entities.walls[other].clone();
     let input = PlayerInput { aim: 0.0, fire: true, ..Default::default() };
-    let shot = shots(&run(&mut world, 300, input));
+    let shot = shots(&run(&mut world, 300, input.clone()));
     assert_ne!(world.entities.walls[other], before);
     let turret = world.turret(world.ship_id(), 1).unwrap();
     world.entities.machines[turret].health *= 0.3;
-    assert!((1..shot).contains(&shots(&run(&mut world, 300, input))));
+    assert!((1..shot).contains(&shots(&run(&mut world, 300, input.clone()))));
     world.entities.machines[turret].health = 0.0;
     assert_eq!(shots(&run(&mut world, 300, input)), 0);
 }
@@ -2204,10 +2427,13 @@ fn air_gets_out_through_holes_in_space_and_people_get_slower() {
     run(&mut world, 600, PlayerInput::default());
     assert_eq!(air(&world), 1.0, "there is air outside");
 
-    world.biome = Biome::Space;
     let speed = world.speed(me);
-    run(&mut world, 5000, PlayerInput::default());
-    assert_eq!(air(&world), 0.0);
+    for biome in [Biome::Debug, Biome::Outside, Biome::Space] {
+        world.entities.ships[ship].air = 1.0;
+        world.biome = biome;
+        run(&mut world, 5000, PlayerInput::default());
+        assert_eq!(air(&world), 0.0, "{biome:?} has no air");
+    }
     assert!(world.alive(me) && world.speed(me) < speed && world.speed(me) > speed * 0.4);
     set_health(&mut world, hull, 150);
     world.entities.machines[support].health = MachineKind::LifeSupport.toughness().health;

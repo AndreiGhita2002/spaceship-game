@@ -10,17 +10,15 @@ use wgpu::util::DeviceExt;
 use crate::{
     biomes,
     feeds::{FeedView, MAX_FEEDS, MAX_PANES},
-    game::Picture,
-    hud::Unseen,
     look::{Dither, Grid, Pattern},
     mesh::{self, Vertex},
-    noise,
+    msaa, noise,
+    picture::{Picture, Unseen},
     scene::{Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
     vision,
 };
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SAMPLES: u32 = 4;
 /// Distances and dust. Every browser can draw to this.
 const SMALL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Holds colours as they look on screen, whatever the screen itself wants.
@@ -156,16 +154,30 @@ struct Post {
     feeds: Vec4,
 }
 
+/// Something with smooth edges, drawn with several samples for each pixel if there is MSAA.
+struct Smooth {
+    /// `None` without MSAA: then it is drawn straight into `flat`.
+    samples: Option<wgpu::TextureView>,
+    /// The finished one, for reading.
+    flat: wgpu::TextureView,
+}
+
+impl Smooth {
+    fn attachment(&self, clear: wgpu::Color) -> wgpu::RenderPassColorAttachment<'_> {
+        match &self.samples {
+            Some(samples) => attachment(samples, Some(&self.flat), clear),
+            None => attachment(&self.flat, None, clear),
+        }
+    }
+}
+
 /// Everything that depends on the size of the scene, which has fewer pixels than the screen if they
 /// are meant to be large.
 struct Targets {
     grid: Grid,
-    color: wgpu::TextureView,
+    color: Smooth,
     /// Where things are and if they are seen, for the effects.
-    facts: wgpu::TextureView,
-    /// The two above, once they are finished.
-    flat_color: wgpu::TextureView,
-    flat_facts: wgpu::TextureView,
+    facts: Smooth,
     post_input: wgpu::BindGroup,
     depth: wgpu::TextureView,
     /// How far away the outside is, for the dust. Low resolution, like the next two.
@@ -174,15 +186,15 @@ struct Targets {
     dust: wgpu::TextureView,
     dust_input: wgpu::BindGroup,
     dust_output: wgpu::BindGroup,
-    /// What is on the displays, before and after smoothing the edges. Only if the scene is less sharp
-    /// than the screen.
-    screens: Option<[wgpu::TextureView; 2]>,
+    /// What is on the displays. Only if the scene is less sharp than the screen.
+    screens: Option<Smooth>,
 }
 
 impl Targets {
     fn new(
         device: &wgpu::Device,
         grid: Grid,
+        samples: u32,
         dust: &DustResources,
         post_layout: &wgpu::BindGroupLayout,
         post: &wgpu::Buffer,
@@ -208,34 +220,32 @@ impl Targets {
         let distances = make(SMALL_FORMAT, small, 1, read);
         let dust_view = make(SMALL_FORMAT, small, 1, read);
         let texture = wgpu::BindingResource::TextureView;
-        let flat_color = make(SCENE_FORMAT, size, 1, read);
-        let flat_facts = make(SCENE_FORMAT, size, 1, read);
-        let screens = (!grid.is_sharp()).then(|| {
-            let make = |samples, usage| make(SCENE_FORMAT, grid.covered(), samples, usage);
-            [make(SAMPLES, unused), make(1, read)]
-        });
+        let smooth = |size| Smooth {
+            samples: (samples > 1).then(|| make(SCENE_FORMAT, size, samples, unused)),
+            flat: make(SCENE_FORMAT, size, 1, read),
+        };
+        let (color, facts) = (smooth(size), smooth(size));
+        let screens = (!grid.is_sharp()).then(|| smooth(grid.covered()));
         // Textures start out empty.
         let nothing = make(SCENE_FORMAT, [1, 1], 1, read);
-        let flat_screens = screens.as_ref().map_or(&nothing, |[_, flat]| flat);
+        let flat_screens = screens.as_ref().map_or(&nothing, |screens| &screens.flat);
         let post_input = bind(
             device,
             post_layout,
             [
                 post.as_entire_binding(),
-                wgpu::BindingResource::TextureView(&flat_color),
-                wgpu::BindingResource::TextureView(&flat_facts),
+                wgpu::BindingResource::TextureView(&color.flat),
+                wgpu::BindingResource::TextureView(&facts.flat),
                 wgpu::BindingResource::TextureView(flat_screens),
             ],
         );
         Self {
             grid,
             screens,
-            color: make(SCENE_FORMAT, size, SAMPLES, unused),
-            facts: make(SCENE_FORMAT, size, SAMPLES, unused),
+            color,
+            facts,
             post_input,
-            flat_color,
-            flat_facts,
-            depth: make(DEPTH_FORMAT, size, SAMPLES, unused),
+            depth: make(DEPTH_FORMAT, size, samples, unused),
             distances_depth: make(DEPTH_FORMAT, small, 1, unused),
             dust_input: bind(
                 device,
@@ -450,18 +460,13 @@ impl Pipeline<'_> {
     }
 }
 
-/// One frame of egui output, ready to draw.
-pub struct UiFrame {
-    pub primitives: Vec<egui::ClippedPrimitive>,
-    pub textures: egui::TexturesDelta,
-    pub pixels_per_point: f32,
-}
-
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     size: [u32; 2],
+    /// For each pixel: 4 with MSAA, or 1 without.
+    samples: u32,
     targets: Targets,
 
     globals: wgpu::Buffer,
@@ -473,10 +478,15 @@ pub struct Renderer {
     dust_pipeline: wgpu::RenderPipeline,
     background_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    /// For the materials on show in debug mode.
+    samples_pipeline: wgpu::RenderPipeline,
     /// Like the ones for the scene and walls, but without blending.
     feed_pipelines: [wgpu::RenderPipeline; 2],
     feeds: [FeedGlobals; MAX_FEEDS],
     walls_pipeline: wgpu::RenderPipeline,
+    /// For what is made of other materials: solid things, and those with holes.
+    material_pipelines: [wgpu::RenderPipeline; 2],
+    material_feed_pipelines: [wgpu::RenderPipeline; 2],
     screens_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
     post_layout: wgpu::BindGroupLayout,
@@ -489,23 +499,28 @@ pub struct Renderer {
     wall: Mesh,
     wedge: Mesh,
     solid_cubes: DynamicBuffer,
+    decorations: DynamicBuffer,
+    /// What is in there.
+    shown_decorations: Arc<[Instance]>,
     cubes: DynamicBuffer,
     cylinders: DynamicBuffer,
     screens: DynamicBuffer,
     spheres: DynamicBuffer,
     walls: DynamicBuffer,
     wedges: DynamicBuffer,
-    egui: egui_wgpu::Renderer,
+    material_walls: DynamicBuffer,
+    material_wedges: DynamicBuffer,
 }
 
 impl Renderer {
-    /// `format` should not be an sRGB one, because egui blends in gamma space.
+    /// `format` should not be an sRGB one, as egui, which the picture is shown with, blends in gamma space.
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         size: [u32; 2],
     ) -> Self {
+        let samples = msaa::samples(&device);
         let make_globals = || {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("globals"),
@@ -603,7 +618,7 @@ impl Renderer {
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: None,
-            samples: SAMPLES,
+            samples,
         }
         .create(&device);
         let scene_pipeline = Pipeline {
@@ -617,7 +632,22 @@ impl Renderer {
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            samples: SAMPLES,
+            samples,
+        }
+        .create(&device);
+
+        let samples_pipeline = Pipeline {
+            label: "samples",
+            layouts: &main_layouts,
+            shader: &scene_shader,
+            vertex: "vs_scene",
+            fragment: "fs_sample",
+            meshes: true,
+            hollow: false,
+            depth: true,
+            formats: &[SCENE_FORMAT; 2],
+            blend: None,
+            samples,
         }
         .create(&device);
 
@@ -632,26 +662,32 @@ impl Renderer {
             depth: true,
             formats: &[SCENE_FORMAT; 2],
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            samples: SAMPLES,
+            samples,
         }
         .create(&device);
 
-        let feed_pipelines = [false, true].map(|hollow| {
-            Pipeline {
-                label: "feed",
-                layouts: &main_layouts,
-                shader: &scene_shader,
-                vertex: "vs_scene",
-                fragment: "fs_scene",
-                meshes: true,
-                hollow,
-                depth: true,
-                formats: &[SCENE_FORMAT; 2],
-                blend: None,
-                samples: SAMPLES,
-            }
-            .create(&device)
-        });
+        let both = |label, fragment, blend| {
+            [false, true].map(|hollow| {
+                Pipeline {
+                    label,
+                    layouts: &main_layouts,
+                    shader: &scene_shader,
+                    vertex: "vs_scene",
+                    fragment,
+                    meshes: true,
+                    hollow,
+                    depth: true,
+                    formats: &[SCENE_FORMAT; 2],
+                    blend,
+                    samples,
+                }
+                .create(&device)
+            })
+        };
+        let feed_pipelines = both("feed", "fs_scene", None);
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        let material_pipelines = both("materials", "fs_material", blend);
+        let material_feed_pipelines = both("materials in feed", "fs_material", None);
 
         let screens_pipeline = Pipeline {
             label: "screens",
@@ -664,7 +700,7 @@ impl Renderer {
             depth: false,
             formats: &[SCENE_FORMAT],
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            samples: SAMPLES,
+            samples,
         }
         .create(&device);
 
@@ -696,6 +732,7 @@ impl Renderer {
             targets: Targets::new(
                 &device,
                 Grid { block: 1, scene: size, cells: size },
+                samples,
                 &dust,
                 &post_layout,
                 &post,
@@ -706,17 +743,21 @@ impl Renderer {
             wall: Mesh::new(&device, mesh::wall()),
             wedge: Mesh::new(&device, mesh::wedge()),
             solid_cubes: DynamicBuffer::new(&device),
+            decorations: DynamicBuffer::new(&device),
+            shown_decorations: Arc::default(),
             cubes: DynamicBuffer::new(&device),
             cylinders: DynamicBuffer::new(&device),
             screens: DynamicBuffer::new(&device),
             spheres: DynamicBuffer::new(&device),
             walls: DynamicBuffer::new(&device),
             wedges: DynamicBuffer::new(&device),
-            egui: egui_wgpu::Renderer::new(&device, format, Default::default()),
+            material_walls: DynamicBuffer::new(&device),
+            material_wedges: DynamicBuffer::new(&device),
             device,
             queue,
             format,
             size,
+            samples,
             globals,
             visibility,
             light_maps: None,
@@ -725,7 +766,10 @@ impl Renderer {
             dust_pipeline,
             background_pipeline,
             scene_pipeline,
+            samples_pipeline,
             feed_pipelines,
+            material_pipelines,
+            material_feed_pipelines,
             feeds,
             walls_pipeline,
             screens_pipeline,
@@ -752,27 +796,17 @@ impl Renderer {
         self.size = size;
     }
 
-    /// `view` is `None` when there is nothing to draw on this frame.
-    pub fn render(&mut self, view: Option<&wgpu::TextureView>, frame: &Picture, ui: &mut UiFrame) {
-        // Texture changes only arrive once, so apply them even if this frame can't be drawn.
-        for (id, images) in ui.textures.set.drain() {
-            for image in &images {
-                self.egui.update_texture(&self.device, &self.queue, id, image);
-            }
-        }
-        if let Some(view) = view {
-            self.draw(view, frame, ui);
-        }
-        for id in ui.textures.free.drain() {
-            self.egui.free_texture(&id);
-        }
-    }
-
-    fn draw(&mut self, view: &wgpu::TextureView, frame: &Picture, ui: &UiFrame) {
+    pub fn render(&mut self, view: &wgpu::TextureView, frame: &Picture) {
         let grid = frame.look.grid(self.size, frame.render_scale);
         if grid != self.targets.grid {
-            self.targets =
-                Targets::new(&self.device, grid, &self.dust, &self.post_layout, &self.post);
+            self.targets = Targets::new(
+                &self.device,
+                grid,
+                self.samples,
+                &self.dust,
+                &self.post_layout,
+                &self.post,
+            );
         }
         self.upload(frame);
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -792,6 +826,8 @@ impl Renderer {
                 draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
                 draw_mesh(&mut pass, &self.wall, &self.walls);
                 draw_mesh(&mut pass, &self.wedge, &self.wedges);
+                draw_mesh(&mut pass, &self.wall, &self.material_walls);
+                draw_mesh(&mut pass, &self.wedge, &self.material_wedges);
                 draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
             }
         }
@@ -807,8 +843,8 @@ impl Renderer {
         }
         {
             let black = wgpu::Color::BLACK;
-            let color = attachment(&targets.color, Some(&targets.flat_color), black);
-            let facts = attachment(&targets.facts, Some(&targets.flat_facts), black);
+            let color = targets.color.attachment(black);
+            let facts = targets.facts.attachment(black);
             let mut pass =
                 begin(&mut encoder, "main", &[Some(color), Some(facts)], Some(&targets.depth));
             pass.set_bind_group(0, &self.bind_group, &[]);
@@ -817,14 +853,26 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.walls_pipeline);
             draw_mesh(&mut pass, &self.wall, &self.walls);
+            let draw_materials = |pass: &mut wgpu::RenderPass, pipelines: &[_; 2]| {
+                let [solid, hollow] = pipelines;
+                pass.set_pipeline(hollow);
+                draw_mesh(pass, &self.wall, &self.material_walls);
+                pass.set_pipeline(solid);
+                draw_mesh(pass, &self.wedge, &self.material_wedges);
+            };
+            draw_materials(&mut pass, &self.material_pipelines);
             pass.set_pipeline(&self.scene_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
+            // Not in the other passes: they are in front of walls and floors, and people hardly
+            // see them through screens.
+            draw_mesh(&mut pass, &self.cube, &self.decorations);
             draw_mesh(&mut pass, &self.wedge, &self.wedges);
             if targets.screens.is_none() {
                 draw_mesh(&mut pass, &self.cube, &self.screens);
             }
             draw_mesh(&mut pass, &self.cube, &self.cubes);
             draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
+            pass.set_pipeline(&self.samples_pipeline);
             draw_mesh(&mut pass, &self.sphere, &self.spheres);
             for feed in feeds {
                 let [solid, hollow] = &self.feed_pipelines;
@@ -833,6 +881,7 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
                 pass.set_pipeline(hollow);
                 draw_mesh(&mut pass, &self.wall, &self.walls);
+                draw_materials(&mut pass, &self.material_feed_pipelines);
                 pass.set_pipeline(solid);
                 draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
                 draw_mesh(&mut pass, &self.wedge, &self.wedges);
@@ -840,8 +889,8 @@ impl Renderer {
                 draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
             }
         }
-        if let Some([screens, flat]) = &targets.screens {
-            let color = attachment(screens, Some(flat), wgpu::Color::TRANSPARENT);
+        if let Some(screens) = &targets.screens {
+            let color = screens.attachment(wgpu::Color::TRANSPARENT);
             let mut pass = begin(&mut encoder, "screens", &[Some(color)], None);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.screens_pipeline);
@@ -854,33 +903,7 @@ impl Renderer {
             pass.set_pipeline(&self.post_pipeline);
             pass.draw(0..3, 0..1);
         }
-        self.render_ui(&mut encoder, view, ui);
         self.queue.submit([encoder.finish()]);
-    }
-
-    fn render_ui(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        ui: &UiFrame,
-    ) {
-        let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: self.size,
-            pixels_per_point: ui.pixels_per_point,
-        };
-        // Only paint callbacks produce extra command buffers, and we have none.
-        self.egui.update_buffers(&self.device, &self.queue, encoder, &ui.primitives, &screen);
-        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("egui"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            ..Default::default()
-        });
-        self.egui.render(&mut pass.forget_lifetime(), &ui.primitives, &screen);
     }
 
     fn upload(&mut self, frame: &Picture) {
@@ -920,7 +943,7 @@ impl Renderer {
             outside: vec4(
                 frame.background_light,
                 biomes::look(frame.biome).scenery as u8 as f32,
-                0.0,
+                frame.hull_top,
                 0.0,
             ),
             unseen: {
@@ -984,12 +1007,18 @@ impl Renderer {
         }
         let (device, queue) = (&self.device, &self.queue);
         self.solid_cubes.write(device, queue, &frame.scene.solid_cubes);
+        if !Arc::ptr_eq(&self.shown_decorations, &frame.scene.decorations) {
+            self.decorations.write(device, queue, &frame.scene.decorations);
+            self.shown_decorations = frame.scene.decorations.clone();
+        }
         self.cubes.write(device, queue, &frame.scene.cubes);
         self.cylinders.write(device, queue, &frame.scene.cylinders);
         self.screens.write(device, queue, &frame.scene.screens);
         self.spheres.write(device, queue, &frame.scene.spheres);
         self.walls.write(device, queue, &frame.scene.walls);
         self.wedges.write(device, queue, &frame.scene.wedges);
+        self.material_walls.write(device, queue, &frame.scene.material_walls);
+        self.material_wedges.write(device, queue, &frame.scene.material_wedges);
     }
 
     /// The style, by how dangerous it is here.

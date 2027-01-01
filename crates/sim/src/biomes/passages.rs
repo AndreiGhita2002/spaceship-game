@@ -34,8 +34,8 @@ const PINCH_LENGTH: f32 = 25.0;
 const PINCHED: f32 = 0.6;
 /// The width changes over this distance.
 const WAVE: f32 = 30.0;
-/// Around the entrance, and where dead ends stop.
-pub(super) const ENTRANCE_HALF: f32 = 30.0;
+/// Around the entrance, so that three ships fit side by side, and where dead ends stop.
+pub(super) const ENTRANCE_HALF: f32 = 37.0;
 const TURNING_HALF: f32 = 26.0;
 
 /// Lines go from point to point, which are this far apart, and stay away from the edge.

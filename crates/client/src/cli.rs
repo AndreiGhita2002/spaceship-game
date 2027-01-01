@@ -12,16 +12,22 @@ use std::{
 
 use engine::net::{Client, Listener, Server, Socket, memory_pair};
 use glam::{Vec2, vec2};
-use sim::{Biome, BodyPlan, DT, Frame, Place, TICK_RATE, World, creatures};
+use sim::{
+    Biome, BodyPlan, DT, FlightMode, Floorplan, Frame, Item, Layout, NavPoint, Place, TICK_RATE,
+    World, creatures,
+};
 use winit::keyboard::KeyCode;
 
 use crate::{
     app,
-    game::{Game, Picture, SEED},
-    gpu::request_device,
-    hud::{self, Settings, Unseen},
+    decor::Detail,
+    game::{Game, SEED},
+    gpu::{Overlay, request_device},
+    hud::{self, Settings},
     input::Input,
+    keybinds::Trigger,
     look::{Choice, Look, Style},
+    picture::{Picture, Unseen},
     renderer::Renderer,
     sounds::{self, Mixer, Sound},
     vision::Vision,
@@ -31,12 +37,17 @@ const HELP: &str = "\
 Usage: spaceship [options]
 
 Starting point:
-  --deck N            start on this deck (0 is the top one)
+  --deck N            start on this deck (0 is the top one, or `roof`)
   --pos X,Y           start here, in ship-local metres (+Y is the bow, +X is starboard)
   --outside           start on the platform outside; --pos is then relative to it
+  --enemy WHERE:X,Y   add a guard with a rifle, who stands there and looks at the player. WHERE is
+                      a deck, `roof` or `outside`, as above. Can be repeated
+  --floorplan NAME    fly a ship built from this floorplan: freighter, or a file from the editor
+  --ship-seed N       what the rooms of that ship are, 1 by default
   --network NUMBER    like --outside, but in another network of streets, counted from 0
   --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
   --heading DEGREES   turn the ship, counter-clockwise
+  --cruise PERCENT    fly ahead with this throttle from the start, for example into something
   --camera DEGREES    camera angle, 30 to 90
   --look X,Y          point the camera here instead of at the player
   --biome NAME        towers, concrete, space, debug, outside or maintenance_access
@@ -44,6 +55,7 @@ Starting point:
                       as in `mapgen`
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
+  --detail LEVEL      decorations on ships: off, low, medium or high
   --scale PERCENT     render the scene with fewer pixels, 25 to 100
   --vision WHERE      around: see in every direction; cone: only in a cone; outside: only in a
                       cone when not on a ship
@@ -73,8 +85,9 @@ Without opening a window (any of these):
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, E, R, C, 1-5, SPACE, CTRL
-                          press a key. W+D:0.5 holds both for half a second
+  W, A, S, D, Q, E, F, R, C, 1-6, SPACE, CTRL
+                          press a key on the keyboard, whatever it is bound to: by default F
+                          interacts, and Q and E turn ships. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
   rclick                  right click, which opens the display on a wall below the mouse
   aim:90                  look this way from now on: 0 is starboard, 90 is the bow
@@ -86,8 +99,11 @@ A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
   respawn                 get a new body
   wreck:100               hit the closest wall or machine this hard
   camera:1                damage this camera of the ship; the third time destroys it
+  ship:FILE               add a ship built from this floorplan, or from the freighter
   knock:180               throw the player this way, compared to where they look
   zoom:-3                 turn the mouse wheel; negative zooms out
+  turn:90                 turn the camera, as dragging to the right with the middle button does
+  turnback                turn it back, as a middle click does
   wait:1                  do nothing for a second
 
 Example: spaceship --deck 1 --run 'aim:90 2 click wait:0.05' --screenshot out.png";
@@ -106,23 +122,32 @@ enum Step {
     Respawn,
     Wreck(f32),
     Blind(f32),
+    Ship(String),
     Zoom(f32),
+    Turn(f32),
+    TurnBack,
     Wait(f32),
 }
 
 struct Options {
-    deck: usize,
+    deck: Option<usize>,
     pos: Option<Vec2>,
+    /// The deck, or `None` for the platform.
+    enemies: Vec<(Option<usize>, Vec2)>,
+    floorplan: Option<String>,
+    ship_seed: u64,
     /// Which of the surfaces to start on.
     outside: Option<usize>,
     ship: Option<Vec2>,
     heading: f32,
+    cruise: Option<f32>,
     host: Option<String>,
     connect: Option<String>,
     camera: Option<f32>,
     look: Option<Vec2>,
     light: Option<f32>,
     scale: Option<f32>,
+    detail: Detail,
     biome: Biome,
     seed: u64,
     unseen: Unseen,
@@ -163,6 +188,7 @@ pub fn run() {
         unseen: options.unseen,
         vision: options.vision,
         look: options.style,
+        detail: options.detail,
         show_nav: options.nav,
         show_senses: options.senses,
         ..Default::default()
@@ -213,7 +239,10 @@ fn start(options: &Options) -> Result<Game, String> {
 }
 
 fn world(options: &Options) -> Result<World, String> {
-    let mut world = World::demo(options.seed);
+    let mut world = match &options.floorplan {
+        Some(name) => World::with_ship(options.seed, floorplan(name)?.build(options.ship_seed)?),
+        None => World::demo(options.seed),
+    };
     if let Some(plan) = &options.body {
         world.crew = plan.clone().into();
     }
@@ -226,6 +255,10 @@ fn world(options: &Options) -> Result<World, String> {
     let ship = world.spawn.on;
     let pos = options.ship.unwrap_or_default().extend(0.0);
     world.entities.frames[ship] = Frame { heading: options.heading, ..Frame::at(pos) };
+    if let Some(throttle) = options.cruise {
+        let ship = &mut world.entities.ships[ship];
+        (ship.mode, ship.throttle) = (FlightMode::Cruise, throttle.clamp(0.0, 1.0));
+    }
     let mut spawn = world.spawn;
     if let Some(number) = options.outside {
         let count = world.surfaces().count();
@@ -233,18 +266,39 @@ fn world(options: &Options) -> Result<World, String> {
         let platform = found.ok_or(format!("there are only {count} places outside"))?;
         spawn = Place { on: platform, deck: 0, pos: Vec2::ZERO };
     } else {
-        spawn.deck = options.deck;
+        spawn.deck = options.deck.unwrap_or(spawn.deck);
     }
     spawn.pos = options.pos.unwrap_or(spawn.pos);
     let layout = &world.entities.structures[spawn.on].layout;
-    if spawn.deck >= layout.decks.len() {
+    if spawn.deck >= layout.decks.len() && spawn.deck != Layout::ROOF {
         return Err(format!("there are only {} decks, counted from 0", layout.decks.len()));
     }
     if !layout.covers(spawn.pos) {
         return Err(format!("{} is outside the hull", spawn.pos));
     }
     world.spawn = spawn;
+    for (deck, pos) in &options.enemies {
+        let on = if deck.is_some() { Some(ship) } else { world.surfaces().next() };
+        let on = on.ok_or("there is nothing outside")?;
+        let spot = NavPoint { deck: deck.unwrap_or(0), pos: *pos };
+        let guard = world.add_guard(creatures::human(), on, [spot, spot], Item::Rifle);
+        let frames = &world.entities.frames;
+        let player = frames[on].to_local(frames[spawn.on].to_world(spawn.pos.extend(0.0)));
+        world.entities.bodies[guard].facing = (player.truncate() - *pos).to_angle();
+    }
     Ok(world)
+}
+
+fn deck_number(text: &str) -> Result<usize, String> {
+    if text == "roof" { Ok(Layout::ROOF) } else { number(text) }
+}
+
+fn floorplan(name: &str) -> Result<Floorplan, String> {
+    if name == "freighter" {
+        return Ok(Floorplan::demo());
+    }
+    let text = std::fs::read_to_string(name).map_err(|e| format!("could not read {name}: {e}"))?;
+    Floorplan::from_file(&text).map_err(|e| format!("{name}: {e}"))
 }
 
 /// To try numbers without building again.
@@ -266,17 +320,22 @@ fn fail(error: &str) -> ! {
 /// Returns `None` if help was asked for.
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let mut options = Options {
-        deck: 0,
+        deck: None,
         pos: None,
+        enemies: Vec::new(),
+        floorplan: None,
+        ship_seed: 1,
         outside: None,
         ship: None,
         heading: 0.0,
+        cruise: None,
         host: None,
         connect: None,
         camera: None,
         look: None,
         light: None,
         scale: None,
+        detail: Detail::default(),
         biome: Biome::default(),
         seed: SEED,
         unseen: Unseen::default(),
@@ -335,11 +394,29 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 let plan = creatures::ALL.iter().map(|plan| plan()).find(|plan| plan.name == name);
                 options.body = Some(plan.ok_or(format!("there is no creature called {name}"))?);
             }
+            "--detail" => {
+                let name = value()?.to_ascii_lowercase();
+                let found = Detail::ALL.into_iter().find(|detail| detail.name() == name);
+                options.detail = found.ok_or_else(|| format!("unknown detail '{name}'"))?;
+            }
+            "--floorplan" => options.floorplan = Some(value()?),
+            "--ship-seed" => options.ship_seed = number(&value()?)?,
             "--host" => options.host = Some(value()?),
             "--connect" => options.connect = Some(value()?),
             "--heading" => options.heading = number::<f32>(&value()?)?.to_radians(),
+            "--cruise" => options.cruise = Some(number::<f32>(&value()?)? / 100.0),
             "--debug" => options.debug = true,
-            "--deck" => options.deck = number(&value()?)?,
+            "--deck" => {
+                let deck = value()?;
+                options.deck = Some(deck_number(&deck)?);
+            }
+            "--enemy" => {
+                let text = value()?;
+                let (place, pos) = text.split_once(':').ok_or("--enemy needs WHERE:X,Y")?;
+                let deck = if place == "outside" { None } else { Some(deck_number(place)?) };
+                let [x, y] = pair(pos, ',')?;
+                options.enemies.push((deck, vec2(x, y)));
+            }
             "--pos" => {
                 let [x, y] = pair(&value()?, ',')?;
                 options.pos = Some(vec2(x, y));
@@ -418,6 +495,7 @@ fn parse_script(script: &str) -> Result<Vec<Step>, String> {
 fn parse_step(step: &str) -> Result<Step, String> {
     let (name, value) = match step.split_once(':') {
         Some(("part", part)) => return Ok(Step::Part(part.replace('-', " "))),
+        Some(("ship", file)) => return Ok(Step::Ship(file.into())),
         Some(("mouse", at)) => {
             if !at.contains(',') {
                 return Ok(Step::Follow(at.replace('-', " ")));
@@ -438,6 +516,8 @@ fn parse_step(step: &str) -> Result<Step, String> {
         "aim" => Step::Aim(required()?),
         "slope" => Step::Slope(required()?),
         "zoom" => Step::Zoom(required()?),
+        "turn" => Step::Turn(required()?),
+        "turnback" => Step::TurnBack,
         "knock" => Step::Knock(required()?),
         "respawn" => Step::Respawn,
         "wreck" => Step::Wreck(required()?),
@@ -456,7 +536,9 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "A" => KeyCode::KeyA,
         "S" => KeyCode::KeyS,
         "D" => KeyCode::KeyD,
+        "Q" => KeyCode::KeyQ,
         "E" => KeyCode::KeyE,
+        "F" => KeyCode::KeyF,
         "R" => KeyCode::KeyR,
         "C" => KeyCode::KeyC,
         "SPACE" => KeyCode::Space,
@@ -466,6 +548,7 @@ fn key(name: &str) -> Result<KeyCode, String> {
         "3" => KeyCode::Digit3,
         "4" => KeyCode::Digit4,
         "5" => KeyCode::Digit5,
+        "6" => KeyCode::Digit6,
         _ => return Err(format!("unknown step or key '{name}'")),
     })
 }
@@ -491,7 +574,7 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
                 }
                 let picture = game.frame(input, screen, settings, DT);
                 if let Some(film) = &mut film {
-                    film.add(&game, settings, &picture)?;
+                    film.add(&mut game, settings, &picture)?;
                 }
                 if !game.is_alone() {
                     next += Duration::from_secs_f32(DT);
@@ -533,21 +616,32 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
                 settings.blind = Some((*camera as u8).saturating_sub(1));
                 advance(&mut input, &mut settings, 0.0)?;
             }
-            Step::Zoom(amount) => input.scroll += amount,
-            Step::Wait(seconds) => advance(&mut input, &mut settings, *seconds)?,
-            Step::Click(seconds) => {
-                input.mouse_left(true);
-                advance(&mut input, &mut settings, *seconds)?;
-                input.mouse_left(false);
-            }
-            Step::RightClick => {
-                input.mouse_right();
+            Step::Ship(file) => {
+                let ship = floorplan(file)?.build(options.ship_seed)?;
+                settings.new_ship = Some(Box::new(ship));
                 advance(&mut input, &mut settings, 0.0)?;
             }
-            Step::Keys(keys, seconds) => {
-                keys.iter().for_each(|k| input.key(*k, true));
+            Step::Zoom(amount) => input.turn_wheel(*amount, &settings.keybinds),
+            Step::Turn(degrees) => input.turn(degrees.to_radians(), screen.y),
+            Step::TurnBack => {
+                input.press(Trigger::MiddleClick, &settings.keybinds);
+                input.release(Trigger::MiddleClick);
+            }
+            Step::Wait(seconds) => advance(&mut input, &mut settings, *seconds)?,
+            Step::Click(seconds) => {
+                input.press(Trigger::LeftClick, &settings.keybinds);
                 advance(&mut input, &mut settings, *seconds)?;
-                keys.iter().for_each(|k| input.key(*k, false));
+                input.release(Trigger::LeftClick);
+            }
+            Step::RightClick => {
+                input.press(Trigger::RightClick, &settings.keybinds);
+                advance(&mut input, &mut settings, 0.0)?;
+                input.release(Trigger::RightClick);
+            }
+            Step::Keys(keys, seconds) => {
+                keys.iter().for_each(|k| input.press(Trigger::Key(*k), &settings.keybinds));
+                advance(&mut input, &mut settings, *seconds)?;
+                keys.iter().for_each(|k| input.release(Trigger::Key(*k)));
             }
         }
     }
@@ -578,6 +672,7 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
 /// Draws without a window.
 struct Studio {
     renderer: Renderer,
+    overlay: Overlay,
     texture: wgpu::Texture,
     ctx: egui::Context,
 }
@@ -596,8 +691,9 @@ impl Studio {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        let overlay = Overlay::new(&device, texture.format());
         let renderer = Renderer::new(device, queue, texture.format(), size);
-        Self { renderer, texture, ctx: egui::Context::default() }
+        Self { renderer, overlay, texture, ctx: egui::Context::default() }
     }
 
     /// `time` is in seconds, for the HUD.
@@ -610,7 +706,8 @@ impl Studio {
         };
         let (mut ui, _) = hud::run(&self.ctx, raw_input, game, settings);
         let view = self.texture.create_view(&Default::default());
-        self.renderer.render(Some(&view), picture, &mut ui);
+        self.renderer.render(&view, picture);
+        self.overlay.render(&self.renderer, Some(&view), &mut ui);
     }
 }
 
@@ -648,13 +745,13 @@ impl Film {
 
     fn add(
         &mut self,
-        game: &Game,
+        game: &mut Game,
         settings: &mut Settings,
         picture: &Picture,
     ) -> Result<(), String> {
         self.studio.draw(game, settings, picture, f64::from(self.frames) * f64::from(DT));
         self.frames += 1;
-        picture.noises.iter().for_each(|noise| self.mixer.play(*noise));
+        game.take_noises().into_iter().for_each(|noise| self.mixer.play(noise));
         for _ in 0..sounds::RATE / TICK_RATE {
             self.heard.extend(self.mixer.next(sounds::RATE as f32));
         }
@@ -766,6 +863,7 @@ fn save_png(path: &PathBuf, size: [u32; 2], rgba: &[u8]) -> Result<(), png::Enco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keybinds::Keybinds;
 
     #[test]
     fn scripts_parse() {
@@ -798,7 +896,7 @@ mod tests {
         assert!(start(&no_deck).is_err());
         let mut input = Input::scripted(0.0);
         for key in [KeyCode::KeyS, KeyCode::KeyD] {
-            input.key(key, true);
+            input.press(Trigger::Key(key), &Keybinds::default());
         }
         for _ in 0..90 {
             game.frame(&mut input, vec2(1280.0, 800.0), &mut Settings::default(), DT);

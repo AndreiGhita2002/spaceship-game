@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_PI_2;
 use glam::{Vec2, Vec3, vec2, vec3};
 
 use crate::Senses;
-use crate::body::{BodyPlan, Bone, Crouch, PartPlan, Posture, Role, Stance};
+use crate::body::{BodyPlan, Bone, Climbing, Crouch, PartPlan, Posture, Role, Stance};
 
 /// Every kind there is.
 pub const ALL: [fn() -> BodyPlan; 2] = [human, spider];
@@ -138,6 +138,7 @@ pub fn human() -> BodyPlan {
         rise_time: 0.75,
         lunge: 5.0,
         jump: 3.3,
+        climbing: Climbing { speed: 1.2, posture: Posture { height: 0.82, pitch: 0.0 } },
         senses: Senses { sight: 16.0, cone: 0.9, hearing: 1.0 },
     }
 }
@@ -235,6 +236,8 @@ pub fn spider() -> BodyPlan {
         rise_time: 0.6,
         lunge: 4.0,
         jump: 3.0,
+        // Flat on the wall, head up.
+        climbing: Climbing { speed: 1.8, posture: Posture { height: 0.75, pitch: -FRAC_PI_2 } },
         senses: Senses { sight: 9.0, cone: 1.9, hearing: 1.3 },
     }
 }

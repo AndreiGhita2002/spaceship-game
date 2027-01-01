@@ -1,19 +1,19 @@
 use std::collections::BTreeMap;
 
 use engine::{Entity, Join, PlayerId, Simulation};
-use glam::{Vec2, Vec3, vec2};
+use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, DoorKind, Entities,
-    EntitiesPatch, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind,
-    NavPoint, Npc, Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Slat, Station,
-    StationKind, StreetDoor, Structure, TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
+    Anatomy, BlockKind, Body, BodyPlan, Crew, Door, DoorKind, Edge, Entities, EntitiesPatch, Feet,
+    Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc, Parts,
+    Place, Printer, Radar, Route, SectorNode, Ship, Shooting, Slat, Station, StationKind,
+    StreetDoor, Structure, TICK_RATE, Turret, Walls, creatures, debris,
     doors::IN_THE_WAY,
     input::{Event, PlayerInput},
-    layout::raycast,
     maze::Maze,
     megastructure::Biome,
+    space::SURFACE_DEPTH,
     surroundings::{Slab, Surroundings},
     systems,
 };
@@ -28,9 +28,9 @@ const INTERACT_RANGE: f32 = 1.6;
 /// Floors closer in height than this are on the same level: people see and shoot across.
 const SAME_LEVEL: f32 = 1.0;
 /// One can step between frames when their floors are this close in height.
-const STEP_HEIGHT: f32 = 0.3;
-/// How thick surfaces are, in metres.
-const SURFACE_DEPTH: f32 = 1.0;
+pub(crate) const STEP_HEIGHT: f32 = 0.3;
+/// Between ships that enter a sector together, in metres.
+const SHIP_GAP: f32 = 10.0;
 
 /// The whole state of the game.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,13 +57,24 @@ pub enum Usable {
 
 impl World {
     pub fn demo(seed: u64) -> Self {
+        let mut world = Self::with_ship(seed, Layout::demo());
+        world.spawn.pos = vec2(0.0, 6.5);
+        world
+    }
+
+    /// Players start at the helm of this ship.
+    pub fn with_ship(seed: u64, layout: Layout) -> Self {
+        let decks = layout.decks.iter().enumerate();
+        let mut stations = decks.flat_map(|(i, deck)| deck.stations.iter().map(move |s| (i, s)));
+        let helm = stations.find(|(_, station)| station.kind == StationKind::Helm);
+        let (deck, pos) = helm.map_or((0, layout.hull.center()), |(deck, helm)| (deck, helm.pos));
         let mut entities = Entities::default();
-        let ship = spawn_ship(&mut entities, Layout::demo(), Frame::default());
+        let ship = spawn_ship(&mut entities, layout, Frame::default());
         let mut world = Self {
             tick: 0,
             seed,
             biome: Biome::default(),
-            spawn: Place { on: ship, deck: 0, pos: vec2(0.0, 6.5) },
+            spawn: Place { on: ship, deck, pos },
             crew: Anatomy::new(creatures::human()),
             players: BTreeMap::new(),
             entities,
@@ -95,8 +106,10 @@ impl World {
     ) -> Entity {
         let NavPoint { deck, pos } = patrol[0];
         let npc = self.add_body(plan, Place { on, deck, pos }, 0.0);
-        let path = Vec::new();
-        self.entities.insert(npc, Npc { patrol, target: 1, path, pace, rest: 0.0, rests_until: 0 });
+        let patrol = patrol.map(|NavPoint { deck, pos }| Place { on, deck, pos });
+        let route = Route::default();
+        let npc_of = Npc { patrol, target: 1, route, pace, rest: 0.0, rests_until: 0 };
+        self.entities.insert(npc, npc_of);
         npc
     }
 
@@ -141,6 +154,64 @@ impl World {
     /// Another ship, with nobody aboard.
     pub fn add_ship(&mut self, layout: Layout, frame: Frame) -> Entity {
         spawn_ship(&mut self.entities, layout, frame)
+    }
+
+    /// Somewhere free for a ship, as close as possible to `near`, which is a ship or a surface, and
+    /// turned the same way. Nothing solid is on the way there.
+    pub fn place_for(&self, layout: &Layout, near: Entity) -> Option<Frame> {
+        const STEP: f32 = 4.0;
+        const FURTHEST: f32 = 160.0;
+        const DIRECTIONS: usize = 16;
+        let entities = &self.entities;
+        // Circles are enough, as there is a lot of space.
+        let circle = |layout: &Layout, frame: &Frame| {
+            let middle = frame.to_world(layout.hull.center().extend(0.0)).truncate();
+            (middle, layout.hull.size().length() * 0.5)
+        };
+        let from = entities.frames.get(near)?;
+        // Ships fly at the same height, wherever the player is.
+        let height =
+            entities.ships.entities().next().map_or(0.0, |ship| entities.frames[ship].pos.z);
+        let mut taken: Vec<(Vec2, f32)> = (&entities.structures, &entities.frames)
+            .join()
+            .filter(|(_, (structure, _))| structure.tunnels.is_none())
+            .map(|(_, (structure, frame))| circle(&structure.layout, frame))
+            .collect();
+        taken.extend(entities.columns.values().map(|column| (column.pos, column.radius)));
+        taken.extend(entities.debris.values().map(|debris| (debris.pos, debris.radius)));
+        let obstacles = || entities.obstacles.values().map(|obstacle| obstacle.shape);
+        // There is a lot of space between streets, and docks stick out of what they are dug into.
+        let streets = || {
+            let all = (&entities.structures, &entities.frames).join().map(|(_, it)| it);
+            all.filter(|(structure, _)| structure.tunnels.is_some())
+        };
+        let is_free = |frame: &Frame| {
+            let (middle, radius) = circle(layout, frame);
+            let radius = radius + SHIP_GAP * 0.5;
+            let beyond = self.biome.wall().is_some_and(|x| middle.x + radius > x);
+            // Otherwise it could be on the other side of the walls around a sector.
+            let start = from.pos.truncate();
+            let way = (0..=20).map(|i| start.lerp(middle, i as f32 / 20.0));
+            let mut on_way =
+                obstacles().flat_map(|shape| way.clone().map(move |p| shape.distance(p)));
+            !beyond
+                && taken.iter().all(|(other, size)| other.distance(middle) > size + radius)
+                && obstacles().all(|shape| shape.distance(middle) > radius)
+                && streets().all(|(structure, frame)| {
+                    structure.distance(frame.to_local(middle.extend(0.0)).truncate()) > radius
+                })
+                && on_way.all(|distance| distance > 0.0)
+        };
+        let rings = 1..=(FURTHEST / STEP) as usize;
+        let mut places = rings.flat_map(|ring| {
+            (0..DIRECTIONS).map(move |i| {
+                // First to starboard.
+                let angle = from.heading + i as f32 * std::f32::consts::TAU / DIRECTIONS as f32;
+                let pos = from.pos.truncate() + Vec2::from_angle(angle) * ring as f32 * STEP;
+                Frame { heading: from.heading, ..Frame::at(pos.extend(height)) }
+            })
+        });
+        places.find(is_free)
     }
 
     fn add_debris(&mut self) {
@@ -205,16 +276,37 @@ impl World {
         }
     }
 
-    /// Replaces the surroundings of the ships.
+    /// Puts all ships side by side at the entrance of a sector, standing still.
+    fn enter_sector(&mut self) {
+        let Entities { ships, frames, structures, .. } = &mut self.entities;
+        let widths = ships.entities().map(|ship| structures[ship].layout.hull.size().x);
+        let spacing = widths.fold(0.0, f32::max) + SHIP_GAP;
+        for (i, (_, (ship, frame))) in (ships, frames).join().enumerate() {
+            // The first is in the middle, and the others take turns to its right and left.
+            let side = if i % 2 == 1 { 1.0 } else { -1.0 };
+            let x = side * i.div_ceil(2) as f32 * spacing;
+            *frame = Frame::at(vec3(x, 0.0, 0.0));
+            ship.throttle = 0.0;
+        }
+    }
+
+    /// Replaces the surroundings of the ships. Sectors that end somewhere are entered at their entrance, as
+    /// ships could otherwise be inside or beyond their walls.
     pub fn change_biome(&mut self, biome: Biome) {
         let columns: Vec<Entity> =
             self.entities.columns.entities().chain(self.entities.obstacles.entities()).collect();
         let surfaces: Vec<Entity> = self.surfaces().collect();
         let had_debris = std::mem::replace(&mut self.biome, biome).rules().debris;
         self.add_scenery();
-        if !biome.rules().debris {
+        let enters = biome.rules().edge != Edge::Endless;
+        if enters {
+            self.enter_sector();
+        }
+        // It would still be around where the ships were.
+        if enters || !biome.rules().debris {
             self.entities.debris = Default::default();
-        } else if !had_debris {
+        }
+        if biome.rules().debris && (enters || !had_debris) {
             self.add_debris();
         }
         columns.into_iter().for_each(|column| self.entities.despawn(column));
@@ -248,6 +340,7 @@ impl World {
         self.entities.frames[on].pos.z + Layout::deck_z(deck)
     }
 
+    /// Close enough in height to use things, as if there was only one floor. What is seen, heard and hit asks `space`.
     pub fn same_level(&self, a: Place, b: Place) -> bool {
         (self.level_z(a.on, a.deck) - self.level_z(b.on, b.deck)).abs() < SAME_LEVEL
     }
@@ -294,67 +387,12 @@ impl World {
             .unwrap_or(to)
     }
 
-    /// The walls around a place that can stop sight or bullets, on everything at the same height.
-    /// Positions are relative to `base`.
-    pub fn level(&self, place: Place, base: &Frame) -> Level {
-        self.level_between(self.level_z(place.on, place.deck), SAME_LEVEL, base)
-    }
-
-    /// Like `level`, for someone who is falling past decks, by the height of their feet in the world.
-    pub fn level_at(&self, height: f32, base: &Frame) -> Level {
-        self.level_between(height, DECK_HEIGHT * 0.5, base)
-    }
-
-    fn level_between(&self, height: f32, reach: f32, base: &Frame) -> Level {
-        let mut pieces = Vec::new();
-        for (on, (frame, structure)) in (&self.entities.frames, &self.entities.structures).join() {
-            for index in 0..structure.layout.decks.len() {
-                if (self.level_z(on, index) - height).abs() < reach {
-                    pieces.push(self.level_piece(on, index, structure, frame.seen_from(base)));
-                }
-            }
-        }
-        Level { pieces }
-    }
-
-    /// Like `level`, but only the walls of one deck, in its own frame.
-    pub fn deck_level(&self, on: Entity, deck: usize) -> Level {
-        let structure = &self.entities.structures[on];
-        Level { pieces: vec![self.level_piece(on, deck, structure, Frame::default())] }
-    }
-
-    fn level_piece(
-        &self,
-        on: Entity,
-        deck: usize,
-        structure: &Structure,
-        frame: Frame,
-    ) -> LevelPiece {
-        let (mut blocks, mut doors) = (self.blocks(on, deck), Vec::new());
-        let tunnels = structure.tunnels.is_some().then(|| structure.clone());
-        if let Some(burrow) = structure.layout.burrow.as_ref().filter(|_| tunnels.is_some()) {
-            // There can be hundreds, so they are looked up by where they are.
-            doors.resize(burrow.doors.len(), [None; 2]);
-            for (_, (door, place)) in (&self.entities.doors, &self.entities.places).join() {
-                if place.on == on
-                    && let Some(parts) = doors.get_mut(usize::from(door.gate))
-                {
-                    *parts = door.parts();
-                }
-            }
-        } else {
-            blocks.extend(self.closed_doors(on, deck));
-        }
-        LevelPiece { frame, floor: Layout::deck_z(deck), blocks, tunnels, doors }
-    }
-
     /// Everything of hatches and doors that is in the way of sight and bullets now.
-    pub fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Block> + '_ {
+    pub fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Slat> + '_ {
         (&self.entities.doors, &self.entities.places)
             .join()
             .filter(move |(_, (_, place))| place.on == on && place.deck == deck)
             .flat_map(|(_, (door, _))| door.solid())
-            .map(|shape| Block { shape, kind: BlockKind::Hatch })
     }
 
     /// Distance between two places on the same level, even if they are on different things.
@@ -380,6 +418,8 @@ impl World {
         stations
             .chain(doors)
             .chain(pieces)
+            // Not through the hull.
+            .filter(|(_, _, usable, _)| *usable == Usable::Door || !self.is_climbing(person))
             .filter_map(|(e, place, usable, range)| {
                 let distance = self.distance(here, *place).filter(|d| *d <= range)?;
                 Some((distance, e, usable))
@@ -400,7 +440,8 @@ impl World {
         let out = shape.along.perp() * 0.4;
         [at.pos, at.pos + out, at.pos - out].iter().all(|goal| {
             let (dir, far) = (goal - from.pos).normalize_and_length();
-            tunnels.raycast(from.pos, dir, far) < far
+            let (eyes, dir) = (from.pos.extend(1.0), dir.extend(0.0));
+            tunnels.raycast_box(eyes, dir, far, BlockKind::Wall.height()).is_some()
         })
     }
 
@@ -541,91 +582,6 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
     ship
 }
 
-/// Walls at one height. See `World::level`.
-pub struct Level {
-    pieces: Vec<LevelPiece>,
-}
-
-struct LevelPiece {
-    frame: Frame,
-    /// Height of the floor in that frame.
-    floor: f32,
-    blocks: Vec<Block>,
-    /// With more walls, if it has `Tunnels`.
-    tunnels: Option<Structure>,
-    /// And the parts of its doors, by their numbers.
-    doors: Vec<[Option<Slat>; 2]>,
-}
-
-impl LevelPiece {
-    fn tunnels(&self) -> Option<&Tunnels> {
-        self.tunnels.as_ref()?.tunnels.as_ref()
-    }
-
-    /// Distance to a door, by its number.
-    fn door(&self, number: usize, hit: impl Fn(&Slat) -> Option<f32>) -> Option<f32> {
-        self.doors[number].iter().flatten().filter_map(hit).reduce(f32::min)
-    }
-}
-
-impl Level {
-    /// Distance to the first block matching `stops`, or `max`.
-    pub fn raycast(
-        &self,
-        origin: Vec2,
-        dir: Vec2,
-        max: f32,
-        stops: impl Fn(BlockKind) -> bool,
-    ) -> f32 {
-        self.pieces.iter().fold(max, |max, piece| {
-            let LevelPiece { frame, blocks, .. } = piece;
-            let origin = frame.to_local(origin.extend(0.0)).truncate();
-            let dir = frame.turn_to_local(dir);
-            let max = raycast(blocks, origin, dir, max, &stops);
-            let Some(tunnels) = piece.tunnels() else { return max };
-            let max = match stops(BlockKind::Wall) {
-                true => tunnels.raycast(origin, dir, max),
-                false => max,
-            };
-            let hit = |i| piece.door(i, |part| part.raycast(origin, dir));
-            match stops(BlockKind::Hatch) {
-                true => tunnels.raycast_doors(origin, dir, max, hit),
-                false => max,
-            }
-        })
-    }
-
-    /// Distance to the first block along a line in any direction, or `max`. `height` says how high
-    /// blocks are.
-    pub fn raycast_solid(
-        &self,
-        origin: Vec3,
-        dir: Vec3,
-        max: f32,
-        height: impl Fn(BlockKind) -> f32,
-    ) -> f32 {
-        self.pieces.iter().fold(max, |max, piece| {
-            let LevelPiece { frame, floor, blocks, .. } = piece;
-            let origin = frame.to_local(origin);
-            let dir = frame.turn_to_local(dir.truncate()).extend(dir.z);
-            let max = piece.tunnels().map_or(max, |tunnels| {
-                let origin = origin - Vec3::Z * floor;
-                let max = tunnels.raycast_box(origin, dir, max, height(BlockKind::Wall));
-                let top = height(BlockKind::Hatch);
-                let hit = |i| piece.door(i, |part| part.raycast_box(origin, dir, 0.0, top));
-                tunnels.raycast_doors_box(origin, dir, max, hit)
-            });
-            blocks
-                .iter()
-                .filter_map(|block| {
-                    let top = floor + height(block.kind);
-                    block.shape.raycast_box(origin, dir, *floor, top)
-                })
-                .fold(max, f32::min)
-        })
-    }
-}
-
 /// How the world changed between two ticks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorldPatch {
@@ -641,7 +597,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 9;
+    const PROTOCOL: u32 = 11;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -702,6 +658,7 @@ impl Simulation for World {
         PlayerInput {
             interact: false,
             jump: false,
+            tie: false,
             reload: false,
             respawn: false,
             slot: None,
@@ -710,7 +667,8 @@ impl Simulation for World {
             knock: None,
             wreck: None,
             blind: None,
-            ..*input
+            new_ship: None,
+            ..input.clone()
         }
     }
 
@@ -720,6 +678,7 @@ impl Simulation for World {
             // Pressing it twice cancels out.
             interact: older.interact != newer.interact,
             jump: older.jump || newer.jump,
+            tie: older.tie != newer.tie,
             crouch: older.crouch || newer.crouch,
             reload: older.reload || newer.reload,
             respawn: older.respawn || newer.respawn,
@@ -729,7 +688,8 @@ impl Simulation for World {
             wreck: newer.wreck.or(older.wreck),
             blind: newer.blind.or(older.blind),
             biome: newer.biome.or(older.biome),
-            ..*newer
+            new_ship: newer.new_ship.clone().or_else(|| older.new_ship.clone()),
+            ..newer.clone()
         }
     }
 
@@ -740,5 +700,6 @@ impl Simulation for World {
         input.knock = None;
         input.wreck = None;
         input.blind = None;
+        input.new_ship = None;
     }
 }

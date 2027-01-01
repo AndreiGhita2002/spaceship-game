@@ -90,7 +90,11 @@ impl World {
     pub(crate) fn breath(&self, person: Entity) -> f32 {
         let entities = &self.entities;
         let on = entities.places.get(person).and_then(|place| entities.ships.get(place.on));
-        let Some(ship) = on.filter(|_| !entities.bodies[person].is_lost()) else { return 1.0 };
+        let Some(ship) =
+            on.filter(|_| !entities.bodies[person].is_overboard() && !self.is_outside_ship(person))
+        else {
+            return 1.0;
+        };
         BREATHLESS + (1.0 - BREATHLESS) * (ship.air / THIN_AIR).clamp(0.0, 1.0)
     }
 
@@ -266,7 +270,7 @@ pub(crate) fn air(world: &mut World) {
     for ship in ships {
         let mut change = world.working(ship, MachineKind::LifeSupport) * AIR_SUPPLY;
         let entities = &world.entities;
-        if world.biome.breathable() {
+        if world.biome.rules().breathable {
             // It comes in by itself.
             change += AIR_SUPPLY;
         } else {
@@ -286,7 +290,7 @@ pub(crate) fn air(world: &mut World) {
         }
         let aboard = (&entities.bodies, &entities.places).join();
         let aboard = aboard.filter(|(who, (body, place))| {
-            place.on == ship && !body.is_lost() && world.alive(*who)
+            place.on == ship && !body.is_overboard() && world.alive(*who)
         });
         change -= aboard.count() as f32 * AIR_BREATHED;
         let air = &mut world.entities.ships[ship].air;

@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use super::{Connection, PlayerId, Simulation, ToClient, ToClientOf, ToServer, encode};
+use super::{
+    Connection, OTHER_VERSION, PlayerId, Simulation, ToClient, ToClientOf, ToServer, encode,
+};
 
 /// Ticks between updates to players elsewhere.
 const UPDATE_INTERVAL: u32 = 3;
@@ -134,7 +136,7 @@ impl<S: Simulation> Peer<S> {
             match (self.player, postcard::from_bytes(&bytes)) {
                 (None, Ok(ToServer::<S::Input>::Hello { protocol })) => {
                     if protocol != S::PROTOCOL {
-                        self.refuse("The server runs another version of the game");
+                        self.refuse(OTHER_VERSION);
                         return;
                     }
                     let player = PlayerId(*next_player);

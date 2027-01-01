@@ -10,8 +10,8 @@ use std::{
 };
 
 use engine::net::{Client, Connection, Listener, Server, Socket, Status, memory_pair};
-use glam::vec2;
-use sim::{Biome, DT, Entity, Event, PlayerInput, World};
+use glam::{Vec2, vec2};
+use sim::{Biome, DT, Entity, Event, Place, PlayerInput, World};
 
 /// Starts a server that ends with the test program, and returns its address.
 fn serve() -> String {
@@ -42,7 +42,7 @@ fn play(clients: &mut [(&mut Client<World>, PlayerInput)], seconds: f32) {
     for _ in 0..(seconds / DT) as u32 {
         for (client, input) in clients.iter_mut() {
             client.receive();
-            client.send(*input);
+            client.send(input.clone());
         }
         next += Duration::from_secs_f32(DT);
         thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -58,25 +58,25 @@ fn two_players_on_one_ship_see_each_other_move() {
     let address = serve();
     let (mut a, mut b) = (join(&address), join(&address));
     let still = PlayerInput::default();
-    play(&mut [(&mut a, still), (&mut b, still)], 0.3);
+    play(&mut [(&mut a, still.clone()), (&mut b, still.clone())], 0.3);
     let (me_a, me_b) = (entity(&a), entity(&b));
     assert_ne!(me_a, me_b);
 
     let place = |client: &Client<World>, who| client.now().unwrap().entities.places[who];
     let start = place(&b, me_a);
     assert_eq!(start.on, place(&b, me_b).on, "both are on the same ship");
-    let walking = PlayerInput { movement: vec2(-1.0, 0.0), aim: 1.0, ..still };
-    play(&mut [(&mut a, walking), (&mut b, still)], 0.5);
+    let walking = PlayerInput { movement: vec2(-1.0, 0.0), aim: 1.0, ..still.clone() };
+    play(&mut [(&mut a, walking), (&mut b, still.clone())], 0.5);
     let walked = place(&a, me_a).pos.distance(start.pos);
     assert!((1.0..2.5).contains(&walked), "{walked}");
-    play(&mut [(&mut a, still), (&mut b, still)], 0.5);
+    play(&mut [(&mut a, still.clone()), (&mut b, still.clone())], 0.5);
     let apart = place(&b, me_a).pos.distance(place(&a, me_a).pos);
     assert!(apart < 0.01, "both agree on where: {apart}");
 
     // Items, too.
-    let gun = PlayerInput { slot: Some(1), ..still };
+    let gun = PlayerInput { slot: Some(1), ..still.clone() };
     a.send(gun);
-    play(&mut [(&mut a, still), (&mut b, still)], 0.3);
+    play(&mut [(&mut a, still.clone()), (&mut b, still.clone())], 0.3);
     assert_eq!(b.now().unwrap().entities.crews[me_a].selected, 1);
 
     drop(a);
@@ -91,12 +91,12 @@ fn everyone_sees_a_leg_come_off() {
     let still = PlayerInput::default();
     // The second one starts to port of the first.
     // The rifle, which keeps shooting.
-    let ready = PlayerInput { slot: Some(2), ..still };
+    let ready = PlayerInput { slot: Some(2), ..still.clone() };
     a.send(ready);
-    let aim = PlayerInput { aim: std::f32::consts::PI, slope: -0.45, ..still };
-    play(&mut [(&mut a, aim), (&mut b, still)], 0.3);
-    play(&mut [(&mut a, PlayerInput { fire: true, ..aim }), (&mut b, still)], 0.6);
-    play(&mut [(&mut a, aim), (&mut b, still)], 0.8);
+    let aim = PlayerInput { aim: std::f32::consts::PI, slope: -0.45, ..still.clone() };
+    play(&mut [(&mut a, aim.clone()), (&mut b, still.clone())], 0.3);
+    play(&mut [(&mut a, PlayerInput { fire: true, ..aim.clone() }), (&mut b, still.clone())], 0.6);
+    play(&mut [(&mut a, aim.clone()), (&mut b, still)], 0.8);
     let victim = entity(&b);
     let (a, b) = (&a.now().unwrap().entities, &b.now().unwrap().entities);
     assert_eq!(a.parts[victim], b.parts[victim]);
@@ -144,9 +144,9 @@ fn someone_who_goes_silent_stops_walking() {
     let (mut a, mut b) = (join(&address), join(&address));
     let walking = PlayerInput { movement: vec2(-0.3, 0.0), ..Default::default() };
     let still = PlayerInput::default();
-    play(&mut [(&mut a, walking), (&mut b, still)], 0.2);
+    play(&mut [(&mut a, walking), (&mut b, still.clone())], 0.2);
     // Still connected, but silent.
-    play(&mut [(&mut b, still)], 0.8);
+    play(&mut [(&mut b, still.clone())], 0.8);
     let who = entity(&a);
     let before = b.now().unwrap().entities.places[who];
     play(&mut [(&mut b, still)], 0.3);
@@ -172,6 +172,59 @@ fn prediction_is_exact_when_nobody_interferes() {
     }
 }
 
+#[test]
+fn climbing_is_predicted_too() {
+    let mut world = World::demo(7);
+    let ship = world.entities.ships.entities().next().unwrap();
+    for door in world.entities.doors.values_mut() {
+        (door.opening, door.open) = (true, 1.0);
+    }
+    world.spawn = Place { on: ship, deck: 1, pos: vec2(6.9, 3.6) };
+    let platform = world.surfaces().next().unwrap();
+    world.remove(platform);
+    let mut server = Server::new(world);
+    let (ours, theirs) = memory_pair();
+    server.add_local(theirs);
+    let mut client = Client::<World>::new(ours);
+    server.tick();
+    client.receive();
+    let (mut climbed, mut dangled, mut walked) = (0, 0, 0);
+    for tick in 0..1800 {
+        let input = match tick {
+            0..18 => PlayerInput { movement: vec2(1.0, 0.0), ..Default::default() },
+            18..100 => {
+                PlayerInput { movement: vec2(0.0, -1.0), crouch: true, ..Default::default() }
+            }
+            100..400 => PlayerInput { climb: vec2(-0.6, 0.3), ..Default::default() },
+            400..405 => PlayerInput { jump: true, ..Default::default() },
+            405..500 => PlayerInput { crouch: tick > 415, ..Default::default() },
+            // Then the same with a rope.
+            500 => PlayerInput { tie: true, ..Default::default() },
+            501..700 => PlayerInput { climb: vec2(-0.9, -0.1), ..Default::default() },
+            700..702 => PlayerInput { jump: true, ..Default::default() },
+            702..850 => PlayerInput::default(),
+            850..1500 => PlayerInput { climb: vec2(0.3, 1.0), ..Default::default() },
+            // Around on the roof.
+            _ => PlayerInput {
+                movement: Vec2::from_angle(tick as f32 * 0.02),
+                jump: tick % 50 == 0,
+                ..Default::default()
+            },
+        };
+        client.send(input);
+        server.tick();
+        let predicted = client.now().unwrap().clone();
+        client.receive();
+        assert!(predicted == *client.now().unwrap(), "mispredicted tick {tick}");
+        assert!(predicted == server.state);
+        let me = predicted.player(client.me().unwrap()).unwrap();
+        dangled += u32::from(predicted.is_dangling(me));
+        climbed += u32::from(predicted.is_climbing(me));
+        walked += u32::from(predicted.is_on_roof(me) && predicted.in_control(me));
+    }
+    assert!(climbed > 700 && dangled > 140 && walked > 250, "{climbed} {dangled} {walked}");
+}
+
 #[cfg(unix)]
 #[test]
 fn works_without_a_network_through_a_file() {
@@ -194,16 +247,16 @@ fn everyone_is_told_once_about_every_shot() {
     let address = serve();
     let (mut a, mut b) = (join(&address), join(&address));
     let still = PlayerInput::default();
-    let aim = PlayerInput { aim: std::f32::consts::FRAC_PI_2, ..still };
-    a.send(PlayerInput { slot: Some(2), ..aim });
-    play(&mut [(&mut a, aim), (&mut b, still)], 0.3);
+    let aim = PlayerInput { aim: std::f32::consts::FRAC_PI_2, ..still.clone() };
+    a.send(PlayerInput { slot: Some(2), ..aim.clone() });
+    play(&mut [(&mut a, aim.clone()), (&mut b, still.clone())], 0.3);
     let (mut own, mut others) = (Vec::new(), Vec::new());
     let mut next = Instant::now();
     for tick in 0..90 {
         own.extend(a.receive());
         others.extend(b.receive());
-        own.extend(a.send(PlayerInput { fire: tick < 30, ..aim }));
-        others.extend(b.send(still));
+        own.extend(a.send(PlayerInput { fire: tick < 30, ..aim.clone() }));
+        others.extend(b.send(still.clone()));
         next += Duration::from_secs_f32(DT);
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }

@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/sim", "crates/client", "crates/server"]
+members = ["crates/engine", "crates/sim", "crates/render", "crates/client", "crates/server", "crates/editor"]
 default-members = ["crates/client"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
-repository = "https://github.com/AndreiGhita2002/spaceship-game"
+repository = "https://github.com/FloppaCrew/spaceship-game"
 publish = false
 
 [workspace.dependencies]

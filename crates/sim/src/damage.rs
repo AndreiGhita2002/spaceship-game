@@ -5,16 +5,20 @@ use engine::{Entity, Join};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Block, Layout, MachineKind, Place, Slat, World, input::Event};
+use crate::{
+    Block, DECK_HEIGHT, Frame, Layout, MachineKind, Place, Slat, Thing, World, climb::deck_at,
+    input::Event,
+};
 
 /// What a crash as bad as possible does to what is right there, before armour.
 const CRASH: f32 = 320.0;
 /// How far crashes reach, in metres: at least, and how much more the worst ones do.
 const CRASH_REACH: [f32; 2] = [1.2, 3.0];
-/// Bullets hit what is this close to where they end, in metres.
-const TOUCHING: f32 = 0.05;
 /// How far wrenches reach from the middle of a body, in metres.
 const WRENCH_RANGE: f32 = 1.7;
+/// Of standing people, in metres.
+const SHOULDERS: f32 = 1.4;
+const CHEST: f32 = 1.0;
 
 /// How much something takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,7 +68,7 @@ impl Walls {
         segment.map_or(Condition::Whole, |(_, segment)| self.of(number, segment.toughness()))
     }
 
-    fn of(&self, number: usize, toughness: Toughness) -> Condition {
+    pub(crate) fn of(&self, number: usize, toughness: Toughness) -> Condition {
         let health = self.0.get(number).map_or(toughness.health, |health| f32::from(*health));
         Condition::of(health / toughness.health)
     }
@@ -103,7 +107,9 @@ impl World {
     /// Everything solid on a deck right now, except for hatches.
     pub fn blocks(&self, on: Entity, deck: usize) -> Vec<Block> {
         let layout = &self.entities.structures[on].layout;
-        let (floor, first) = (&layout.decks[deck], layout.first_segment(deck));
+        // There are none on roofs.
+        let Some(floor) = layout.decks.get(deck) else { return Vec::new() };
+        let first = layout.first_segment(deck);
         let walls = self.entities.walls.get(on);
         let segments = floor.segments.iter().enumerate().flat_map(|(i, segment)| {
             let condition = |walls: &Walls| walls.of(first + i, segment.toughness());
@@ -142,52 +148,38 @@ impl World {
         if count > 0.0 { sum / count } else { 1.0 }
     }
 
-    /// Everything that can be damaged on the same level as a place: which deck of what it is on, and
-    /// its shape there.
-    fn targets(&self, near: Place) -> Vec<(Target, Entity, usize, Slat)> {
-        let mut found = Vec::new();
-        for (on, structure) in self.entities.structures.iter() {
-            if !self.entities.walls.has(on) {
-                continue;
-            }
-            for (number, (deck, segment)) in structure.layout.segments().enumerate() {
-                if self.same_level(near, Place { on, deck, pos: Vec2::ZERO }) {
-                    found.push((Target::Segment(on, number), on, deck, segment.shape()));
-                }
-            }
-        }
-        for (entity, (machine, place)) in (&self.entities.machines, &self.entities.places).join() {
-            if self.same_level(near, *place) {
-                found.push((Target::Machine(entity), place.on, place.deck, machine.shape));
-            }
-        }
-        found
-    }
-
-    /// `at` is relative to what `place` is on. Returns the closest target up to `reach` from there.
-    fn target_near(
-        &self,
-        place: Place,
-        at: Vec2,
-        reach: f32,
-        wanted: impl Fn(Target, &Slat, Entity) -> bool,
-    ) -> Option<Target> {
-        let frames = &self.entities.frames;
-        let at = frames[place.on].to_world(at.extend(0.0));
-        self.targets(place)
-            .into_iter()
-            .filter(|(target, on, _, shape)| wanted(*target, shape, *on))
-            .map(|(target, on, _, shape)| {
-                (shape.distance(frames[on].to_local(at).truncate()), target)
+    /// Everything that can be damaged: which deck of what it is on, and its shape there.
+    fn targets(&self) -> impl Iterator<Item = (Target, Entity, usize, Slat)> + '_ {
+        let structures = self.entities.structures.iter();
+        let walls = structures.filter(|(on, _)| self.entities.walls.has(*on));
+        let segments = walls.flat_map(|(on, structure)| {
+            let segments = structure.layout.segments().enumerate();
+            segments.map(move |(i, (deck, segment))| {
+                (Target::Segment(on, i), on, deck, segment.shape())
             })
-            .filter(|(distance, _)| *distance <= reach)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, target)| target)
+        });
+        let machines = (&self.entities.machines, &self.entities.places).join();
+        segments.chain(machines.map(|(entity, (machine, place))| {
+            (Target::Machine(entity), place.on, place.deck, machine.shape)
+        }))
     }
 
-    /// What a bullet ended in, if it can be damaged.
-    pub(crate) fn struck(&self, place: Place, at: Vec2) -> Option<Target> {
-        self.target_near(place, at, TOUCHING, |target, _, _| self.state(target) > 0.0)
+    /// What a bullet hit, if it can be damaged.
+    pub(crate) fn struck(&self, on: Entity, deck: usize, what: Option<Thing>) -> Option<Target> {
+        let target = match what? {
+            Thing::Segment(number) => {
+                self.entities.walls.has(on).then_some(Target::Segment(on, number))
+            }
+            Thing::Block(shape) => {
+                let mut machines = (&self.entities.machines, &self.entities.places).join();
+                let is_it = |(machine, place): (&Machine, &Place)| {
+                    (place.on, place.deck, machine.shape) == (on, deck, shape)
+                };
+                machines.find(|(_, it)| is_it(*it)).map(|(entity, _)| Target::Machine(entity))
+            }
+            _ => None,
+        };
+        target.filter(|target| self.state(*target) > 0.0)
     }
 
     /// Damages something, and says so if that destroys it.
@@ -267,13 +259,72 @@ impl World {
     /// What someone would repair now: something damaged in reach, the closest to where they point.
     /// `at` is relative to what they are on.
     pub fn repairable(&self, person: Entity, at: Vec2) -> Option<Target> {
-        let place = *self.entities.places.get(person)?;
+        self.entities.places.get(person)?;
+        if self.is_on_roof(person) || self.is_climbing(person) || self.is_dangling(person) {
+            return self.repairable_outside(person, at);
+        }
+        self.within_reach(person, at, WRENCH_RANGE, |target| self.state(target) < 1.0)
+    }
+
+    /// The target closest to `at` of those up to `range` metres from someone, through walls but not through floors.
+    /// `at` is relative to what they are on.
+    fn within_reach(
+        &self,
+        person: Entity,
+        at: Vec2,
+        range: f32,
+        wanted: impl Fn(Target) -> bool,
+    ) -> Option<Target> {
+        let place = self.entities.places[person];
         let frames = &self.entities.frames;
-        let body = frames[place.on].to_world(place.pos.extend(0.0));
-        self.target_near(place, at, f32::INFINITY, |target, shape, on| {
-            let from = frames[on].to_local(body).truncate();
-            shape.distance(from) <= WRENCH_RANGE && self.state(target) < 1.0
-        })
+        let [body, at] = [place.pos.extend(self.feet_z(person) + CHEST), at.extend(0.0)]
+            .map(|at| frames[place.on].to_world(at));
+        let mut space = None;
+        let reached = self.targets().filter(|(target, on, deck, shape)| {
+            let body = frames[*on].to_local(body);
+            let floor = Layout::deck_z(*deck) + 0.05;
+            let height = body.z.clamp(floor, floor + DECK_HEIGHT - 0.1);
+            let near = shape.closest(body.truncate()).extend(height);
+            near.distance(body) <= range && wanted(*target) && {
+                let space = space.get_or_insert_with(|| self.space(&Frame::default()));
+                space.floors(frames[*on].to_world(body), frames[*on].to_world(near)) == 0
+            }
+        });
+        let away = |(_, on, _, shape): &(Target, Entity, usize, Slat)| {
+            shape.distance(frames[*on].to_local(at).truncate())
+        };
+        reached.min_by(|a, b| away(a).total_cmp(&away(b))).map(|(target, ..)| target)
+    }
+
+    /// The same for those on the outside of a ship, who aren't really on a deck: whatever is close in any
+    /// direction. Through the roof, they only reach the hull and what is on it.
+    fn repairable_outside(&self, person: Entity, at: Vec2) -> Option<Target> {
+        let place = self.entities.places[person];
+        let feet = self.feet_z(person);
+        let layout = &self.entities.structures[place.on].layout;
+        let on_roof = self.is_on_roof(person);
+        let segments = layout.segments().enumerate();
+        let segments = segments.filter(|(_, (_, segment))| segment.hull || !on_roof);
+        let segments = segments
+            .map(|(i, (deck, segment))| (Target::Segment(place.on, i), deck, segment.shape()));
+        let machines = (&self.entities.machines, &self.entities.places).join();
+        let machines = machines
+            .filter(|(_, (_, there))| there.on == place.on)
+            .filter(|(_, (machine, _))| !on_roof || !layout.covers(machine.shape.middle))
+            .map(|(entity, (machine, there))| (Target::Machine(entity), there.deck, machine.shape));
+        let reached = segments.chain(machines).filter(|(target, deck, shape)| {
+            let floor = Layout::deck_z(*deck);
+            // From the feet to the shoulders.
+            let gap = (floor - (feet + SHOULDERS)).max(feet - (floor + DECK_HEIGHT)).max(0.0);
+            Vec2::new(shape.distance(place.pos), gap).length() <= WRENCH_RANGE
+                && self.state(*target) < 1.0
+        });
+        // Those further up or down are only for when there is nothing else.
+        let beside = deck_at(layout, feet);
+        let effort = |(_, deck, shape): &(Target, usize, Slat)| {
+            shape.distance(at) + if *deck == beside { 0.0 } else { 0.5 }
+        };
+        reached.min_by(|a, b| effort(a).total_cmp(&effort(b))).map(|(target, ..)| target)
     }
 
     /// Returns whether it is as good as new.
@@ -305,9 +356,8 @@ impl World {
 
     /// Damages what is closest to someone. For debugging.
     pub(crate) fn wreck(&mut self, person: Entity, damage: f32) -> Option<Event> {
-        let place = self.entities.places[person];
-        let target =
-            self.target_near(place, place.pos, 3.0, |target, _, _| self.state(target) > 0.0)?;
+        let at = self.entities.places[person].pos;
+        let target = self.within_reach(person, at, 3.0, |target| self.state(target) > 0.0)?;
         self.damage(target, damage, Some(person))
     }
 }

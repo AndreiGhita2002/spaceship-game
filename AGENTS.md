@@ -35,8 +35,8 @@ The native build can run scripted input and save screenshots with no window (`cr
 cargo run -- --debug --run 'zoom:-25 wait:1' --screenshot /tmp/outside.png
 cargo run -- --deck 1 --pos -2,6 --run 'aim:-60 W+D:0.5' --screenshot /tmp/out.png
 cargo run -- --pos 2.6,4.2 --run 'mouse:head 3 wait:0.5 click:1' --video /tmp/rifle.mp4
-cargo run -- --pos -0.75,-1.6 --run 'aim:90 E 2 W:3 camera:1' --screenshot /tmp/helm.png
-cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 E wait:1.5 W+D:1' --screenshot /tmp/hatch.png
+cargo run -- --pos -0.75,-1.6 --run 'aim:90 F 2 W:3 D:1 E:1 camera:1' --screenshot /tmp/helm.png
+cargo run -- --deck 1 --pos 4.8,4.3 --run 'aim:0 F wait:1.5 W+D:1' --screenshot /tmp/hatch.png
 cargo run -- --outside --pos -4.75,-20 --senses --run 'aim:-90 3 C+S+D:1' --screenshot /tmp/maze.png
 cargo run -- --pos 5.4,-5.1 --run 'wreck:200 wait:0.3 W+D:1.2 wait:1.4' --video /tmp/fall.mp4
 ```
@@ -47,7 +47,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `crates/engine`: what any game would need: the ECS (`ecs.rs`) and networking (`net`). Knows nothing
   about spaceships.
 - `crates/sim`: the whole game state and its rules. No rendering, IO, clocks or windowing.
-- `crates/client`: window, input, wgpu renderer, HUD. Reads the sim, never mutates it except
+- `crates/render`: the wgpu renderer with its shaders, and what turns a `World` into a `Scene`. The game and the floorplan editor share it,
+  so it knows nothing about windows, input, sound or the HUD. Whoever uses it fills a `Picture`.
+- `crates/client`: window, input, HUD, sound. Reads the sim, never mutates it except
   through `World::step`.
 - `crates/server`: a small program that only runs the server.
 
@@ -92,6 +94,14 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Iulia decides when. The server is usually newer than those programs, so bumping `PROTOCOL` matters.
 - `crates/server/tests/together.rs` plays with two clients over real sockets.
 
+### Keys
+- `keybinds.rs` in the client has every `Action` of players, which keys and buttons do it by default, and names for both. Nothing else may
+  name a key: read `Input` by action (`holds`, `take`), and write prompts with `Keybinds::prompt` and `Keybinds::name`. The sim and `render` only
+  know actions. To add one, add a line to `actions!`. Slots also go into `Action::SLOTS`.
+- Interacting is F, everywhere. The same key can do several things if they never work at the same time (`Group`), like walking and strafing.
+- They are in `Settings::keybinds`, ready to be saved and changed, but there is no window for that yet.
+- Scripts (`--run`) press keys, not actions.
+
 ### Coordinates and frames
 - Z is up, units are metres, angles are radians counter-clockwise.
 - Everything that moves with people on it has a `Frame`: every ship, and also the surfaces outside,
@@ -107,8 +117,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   heights of the world. Ships and surfaces are added in their own space with `Scene::within`, and the shader moves
   them, so their materials stay attached.
 - `Layout::decks` runs from the top down: deck 0's floor is at z = 0, and more decks go on the
-  end. Every entity and `Event` that has a position also has a `deck`. Walls, sight, shots and
-  stations only work on one level: one deck, and everything outside at the same height (`World::level`).
+  end. Every entity and `Event` that has a position also has a `deck`. Sight, shots and noises are in 3D and don't care
+  about decks (see Lines). Only using things, like stations, needs the same level (`World::same_level`).
 - Where crew can walk is the `NavMesh` (`nav.rs`, `Structure::nav`), not the walls or the visuals. It is
   made of convex polygons in 3D, of any shape and slope, which connect where their edges touch.
   Walking (`walk`), finding a way (`path`), the height of the floor and changing decks all use it.
@@ -116,9 +126,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Layout::nav_mesh` knows how to make it from the layout. See it with `--nav`.
   Polygons can have `gates`, and can only be walked on while all of them are open. Each hatch and each segment of
   wall is one, which opens when it is destroyed (`World::gates`).
-  Sight, shots and what the radar sees use `Block`s, which are rectangles turned any way (`Slat`). Get them with `World::blocks`:
-  those of the `Layout` don't know about damage.
-- `Stairs` are a slope covering the same area on two decks. Height comes from the navmesh, never from
+  Walls and clutter are `Block`s, which are rectangles turned any way (`Slat`). Ask `Space` about them (see Lines): those of the `Layout`
+  don't know about damage.
+- `Stairs` are a slope covering the same area on two decks. Ladders are `Stairs` too (`StairsKind`): very steep, and climbed slowly (`Stairs::fastest`). Height comes from the navmesh, never from
   stored state, and the deck changes at the halfway point. There are no railings:
   from below nobody gets in at the side, and from above people fall in.
 - `NavMesh::ledges` are where a floor ends with nothing in the way: holes, and all around the outside. Whoever moves over one falls
@@ -131,8 +141,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Space is 3D (`Frame::pos` is a `Vec3`) but flight is currently locked to the z = 0 plane. This is
   undecided, so do not bake 2D assumptions into anything outside `Ship::step`.
 
-- The camera is turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), so the client rotates WASD to match the
-  screen before sending it. The sim knows nothing about the camera.
+- The camera is usually turned 45 degrees, bow to the upper left (`CAMERA_YAW` in `scene.rs`), but players can turn it: with Q and E (at the helm those
+  turn the ship), or dragging with the middle button. A middle click turns it back. `Orbit` in the client knows where it is (`turn:90` in scripts). So never assume an angle: use
+  `Orbit::yaw`, or `Viewer::yaw` in the renderer, where texts on floors flip over instead of being upside down.
+  The client rotates walking to match the screen before sending it. The sim knows nothing about the camera.
 
 ### Walls, machines and damage
 - A ship is described by its floor plan (`Layout`), and everything drawn is made from that. The hull is `Layout::outline`, any convex
@@ -147,11 +159,96 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   The pistol must stay below the armour of everything on ships, so that it is safe indoors. The test
   `only_the_pistol_is_safe_to_use_indoors` checks that. The rifle damages walls and the shotgun most.
 - `World::damage` is the only way to hurt walls and machines, and `World::crash` does it for collisions. The wrench repairs both, also
-  what is destroyed, and through walls, so nobody has to go out to the engines.
+  what is destroyed, and through walls, so nobody has to go out to the engines, but not
+  through floors.
+- TODO: find a good reason to go outside for repairs. Iulia wants repairs from inside to stay complete (100%), so it must be something else.
 - Torn walls are only drawn that way: `tear` in `scene.wgsl` cuts them along noise, and destroyed ones leave stubs on neighbours that still
   stand. Walls are hollow boxes, drawn from both sides (`walls_pipeline`). If there are real models later, they have to
   provide the same: metres along the wall and up (`on_wall`).
 - Try it with `wreck:100` in a script, or in the settings in debug mode.
+
+### Floorplans and decorations
+- A `Floorplan` (`floorplan.rs`) is what people write, in code or with the editor: the hull, rooms, openings, mounts on the hull and stairs.
+  `Floorplan::build(seed)` makes a `Layout` from it. The walls are always the same, but the seed decides what the rooms are, from their weighted
+  `Choice`s, and where things in them go. Ships always get what they `needs`. It is meant for ships of enemies as well, and the player's ship
+  should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
+- `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
+  the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
+- `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.
+  A new kind of room needs an entry there, in `RoomKind::finish` and in `recipe` in `decor.rs`.
+- `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
+- Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
+- Any side of any segment of wall, and the floor of any room, can have a `Material` (`DeckPlan::materials`, `RoomPlan::floor`). That is only how it
+  looks: how strong a wall is comes from its `WallKind`. Without one it is worn metal.
+- Camera screens are an `OpeningKind::Screen`, bound to a camera among the mounts by its number. Several can show the same one.
+- `Floorplan::walls` makes only the walls, which is quick, and `start_building` builds a ship in small parts, for the editor.
+- In debug mode, the settings have a button that adds a ship from a file (`ship_file.rs`), as `ship:FILE` does in scripts. It goes through
+  `PlayerInput::new_ship`, and `World::place_for` finds a free place close to the player.
+- The game and the editor share `sim` and `render`, and must not depend on each other. Check with `cargo tree`.
+  "Floorplan editor" in the settings opens it (`open_editor.rs`): the program `editor` in the folder of the game, or `editor/` of the site in a new tab.
+- Files (`floorplan_file.rs`, feature `files`) have a version. **After changing what is saved, raise `VERSION` and add an upgrade.**
+- Decorations (`decor.rs` in `render`) are pipes, vents and so on. The sim doesn't know them: every client makes the same ones from
+  `Layout::seed`, and shows as many as the `Detail` setting says (`--detail high`). Less detail is always a part of more. They must stay thin and never
+  look like cover, so that nobody gets an advantage by switching them off. Those on damaged walls disappear.
+  They have a buffer of their own, which is only sent when something changes, and are not drawn through screens.
+
+### Climbing
+- `Body::climb` (`climb.rs`) is someone who holds on to the hull of what their `Place` is on. `Climb::z` is the height of their feet and the
+  truth, and `Body::height` follows from it, so that whatever adds it to the floor just works. `Body::is_overboard` is for all who
+  are on no floor. `hold` finds where to hang, on
+  `Layout::outline` and on the large machines outside, so any shape works. Thrusters and turrets are climbed over.
+- People get out by crouching while they walk over an edge, and anything they walk against from outside. Falling, a new press on crouch
+  close to the hull does it. Jumping lets go. Limbs only change how fast it goes, and NPCs don't climb.
+- TODO: figure out the vision cone while climbing: what people see who hang on the hull and face the wall. For now it is like anywhere else outside.
+- `PlayerInput::climb` is along the wall and up, because the camera turns towards the wall (`Orbit`), down to `CLIMB_ANGLE`.
+- When a ship hits something, `World::shake_off` throws people off its hull, towards the side that was hit. How hard depends on the crash and how
+  close it was. Crouching braces against slow ones, and those on the other side are only pressed against the hull.
+- Safety gear (`rope.rs`) is worn by whoever has a `Rope`, and is on a number key of its own until it is an item (`World::has_gear`). Everything
+  else is automatic: hooks are left behind every few metres and at corners, collected on the way back, and gone on any floor. At the end of the rope the
+  oldest ones come out, so that it moves along. Nobody can untie while they hang on it. Try crashes with `--cruise 45`. Those who
+  fall hang on the last one (`Rope::caught`), and winch themselves up. A hook comes out when its segment is destroyed. All of it is in the
+  space of the ship, so flying doesn't swing anyone.
+- People get onto the roof at the top of the wall (`World::climb_over`), and back by crouching at the rim. See Roofs.
+- `hanging.rs` has the poses, also for hanging on a rope, from `BodyPlan::climbing`. Ropes are drawn by `ropes.rs`. Climbers have a lamp, as it is dark outside (`LAMP` in `game.rs`).
+
+### Roofs
+- `Layout::roof` (`roof.rs` in the sim) describes the roof of a ship: how the hull goes on inwards from its rim (`RoofEdge`), raised parts and
+  items. The rim is the outline of the hull at `DECK_HEIGHT`. Surfaces outside have none.
+- `Structure::roof` is its shape on that hull: flat, convex faces, and `RoofShape::at` for the height and direction of any place. The faces of one part
+  share their corners. All but upright ones are gentle enough to walk on by default (`RoofFace::is_walkable`), but but nothing but people and shots collides with roofs.
+- They come from the `Floorplan`. `Roof::problems` finds what is wrong with them and where, also for the editor.
+- Items on roofs are placeholders in `roof.rs` of the renderer (`Scene::add_roof_item`), and so are the thin plates all over them, which are
+  decorations.
+- `Roof::idea` makes one up from the hull and a seed. The editor suggests those.
+- `roof_handles.rs` has the arrows in the picture of the game.
+- People walk on it (`roof_walk.rs`). It is a level of its own: `Place::deck` is `Layout::ROOF`, which is no index into `Layout::decks`, so use
+  `get`. Its floor is in the navmesh, apart from `is_connected`, and stays `AGENT_RADIUS` away from what is higher. It has no
+  `NavMesh::ledges`: `World::over_roof_edge` finds the edges, because people can stand right at them.
+- Jumping against something on it climbs onto or over it (`World::climb_up`), so nobody gets stuck. Walking off a raised part climbs down
+  by itself (`World::scramble`), and over the rim people fall. Nobody falls through a roof (`Plan::floor_below`).
+- To those on it, the ship is closed, and it is as dangerous as the rest of the outside. People on the roof and those inside, or on the
+  walls below, see and shoot each other when nothing is in between: the rim and the curve hide whoever is further back.
+  Try it with `--deck roof`.
+- In the editor the roof is open while `ShipView::roof` is set. Its tools are in `roof.rs` of the editor, and the changes in `roof_plan.rs`,
+  which also makes them on the other side of the ship.
+- Roofs must never depend on what rooms became, or they would show it from outside. They have no damage.
+- `roof.rs` in `render` draws the faces with wedges: about 320 for the usual roof, in every frame where a ship is closed. Its shadow is that of a box as
+  high as the roof is on average (`RoofShape::average`), and roofs cast none on themselves.
+
+### Outer ways
+- `OuterWay` (`outer.rs`) is rungs or stairs on the hull, from one deck up to the next one or the roof, in `Floorplan::outer_ways` and in the
+  `Layout`. `OuterShape` is where it is, for walking, drawing and the editor. Looks are placeholders (`Scene::add_outer_way`).
+- Rungs are as fast as ladders and easier to hold on to in a crash (`World::is_on_rungs`). The rest of the hull can still be climbed.
+- People grab rungs without crouching: by walking against them or over an edge beside them, also from the roof, and from further away by jumping or falling
+  towards them (`World::is_at_rungs`). Ladders inside are grabbed from any side in the same way (`World::grab_ladder`), but without getting
+  out onto the hull (`Climb::inside`). How far that reaches is at the start of `climb.rs`. After walking off the roof, keys do nothing until they are let go
+  (`Game::off_roof`), or people would climb right back up.
+- Stairs are slopes in the navmesh, only along straight walls. Their ends connect to other stairs and to ramps on the same wall within a few metres.
+  People don't walk over their railing (`World::is_held_by_railing`), but jump, climb or are thrown over it. They are part of the
+  shell of the ship, but don't stop shots or climbers, and have no damage.
+- On them and on the roof people are outside (`World::is_outside_ship`): it is as dangerous, and the ship is closed to them.
+- `Floorplan::outer_problems` finds overlaps with machines and openings. Those can't be built. The editor can flip and mirror them.
+- `freighter` has both kinds, and the usual ship has rungs astern of the hatch.
 
 ### Bodies
 - A `BodyPlan` (`body.rs`) describes a kind of body as data: a tree of parts with joints, bones, health and a
@@ -166,7 +263,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Lost limbs make things harder, never impossible: `Item::hands` says how many a tool needs. Guns still shoot with fewer, but wobble
   around the cursor (`World::wobble`) and are never accurate. Crawling needs a free arm (`World::hands_full`), so people without
   legs must put things away first. The first slot (`HANDS`) is always empty for that.
-- What comes off is an entity with a `Piece`, and the same `Anatomy` and `Parts` as a body. Use E to pick it up, and
+- What comes off is an entity with a `Piece`, and the same `Anatomy` and `Parts` as a body. Interact to pick it up, and
   again to attach it to someone who misses such a part, or put it down. It has no `Place` while carried (`Crew::carrying`).
 - Jumping doesn't get anyone over anything yet.
 - While moving, groups of limbs step in turns (`Body::cycle`). A limb stands while the body moves by `Stance::stride`, and then is
@@ -183,10 +280,32 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Test with `part:left-leg` in a script, or in the settings in debug mode. The same again puts it back. `--body spider` plays as
   another creature. New ones must be in `creatures::ALL`.
 
+### Lines
+- `space.rs` answers what is between two points, for everything in the world: `World::space(&frame)`, with points relative to that frame, and
+  then `is_clear`, `cast` or `floors`. There is no other way, and it has no special cases for decks or the roof. Use it for anything new.
+- A `Line` says what for: walls with holes, windows, low walls, stairs and hatches stop some lines and not others. Stairs only stop bullets, and
+  ladders nothing. Surfaces outside are solid, and floors and roofs thin.
+- Streets (`Burrow`) are dug into `Obstacle`s. Those don't stop lines where there is a street, which has walls, a floor and a ceiling of its own
+  (`Piece::is_in_street`, `cast_ceiling`). The cursor ignores the ceiling, as it isn't drawn.
+- Doors in streets are looked up in a grid of their own (`Tunnels::raycast_doors`), by where they can get to while they open. What is in the
+  way right now comes from `Door::solid`.
+- What never changes is in a grid (`Solids`, in the `Plan` of each ship and surface), so nothing is built for it in a tick. Making a `Space` is
+  cheap, but share it between many questions.
+- People are seen from the eyes to the head, chest and shins (`World::has_in_sight`). `World::could_see` is that for the client: players see
+  whoever could see them, by the same rules. `sighting.rs` decides it once for each body, and `Instance::wear` tells the shader
+  (`ON_OTHER_LEVEL`), since the map of `vision.rs` only knows the player's own level.
+
 ### Enemies
 - An enemy is a person with `Crew` (without a player, for the gun), `Npc` (where it patrols) and `Mind`: `World::add_guard`. While its
   `Mood` is calm, it does what every `Npc` does. Otherwise `minds.rs` makes a `PlayerInput` for it, so it walks and shoots by the same
-  rules as players. It doesn't fall over edges, and only knows the way on what it stands on, so it doesn't follow onto ships.
+  rules as players. It doesn't fall over edges, open hatches, climb or jump, but follows everywhere that one can walk.
+- Everyone without a player gets around with `World::way` (`ways.rs`): on any floor, over stairs, ladders and roofs, and between ships and
+  surfaces wherever `World::walk` steps over, like on ramps. Ships move, so those places (`Crossing`) are worked out whenever somebody
+  plans, and never saved. Each corner of a `Route` is a `Place`, on whatever that is on. Decks change halfway up stairs, so never
+  compare them to find out if someone is close: use `World::is_near`.
+- Without a way, enemies go to a place that they can reach and from where they would see the other one, and others stroll around where
+  they are, for example when the ship has left with them. Only every third tick is for planning, a different one for each person.
+  `how_long_planning_takes` in `tests/ways.rs` and `how_long_ticks_take` in `tests/timing.rs` and `tests/enemies.rs` print how slow it is.
 - They may only use what they sensed (`Mind::suspect` and so on), never where players really are. The test
   `enemies_guess_where_someone_went_from_what_they_saw` checks that. `Senses` belong to the `BodyPlan`.
 - Seeing: in a cone, with nothing in between, and it takes a moment to notice someone (`Mind::notice`). `BlockKind::Cover` is a low wall:
@@ -201,11 +320,15 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - See all of it with `--senses`, or in the settings: what they see (as low as the player is now), where they hear the player walk, and where they think
   the player is (purple). White is from where the player hears someone run.
 - `maze.rs` makes the maze at the stern end of the platform from the seed of the world. Enemies that died stay dead until the biome changes.
+- They see, shoot and hear between floors like everyone (see Lines). Someone far up or down takes longer to notice (`STEEP`). Without a way to
+  the suspect, they keep watching from below (`Mind::watched`), from places where they would see them (`World::would_see`).
+  `how_dangerous_the_roof_is` in `tests/ways.rs` prints from how far away they notice people on the roof, and how long those survive.
+- Put one somewhere for pictures with `--enemy roof:6.2,-1` or `--enemy outside:-3.5,-5`.
 
 ### Noises
 - `noises.rs` in the sim says what makes a `Noise`, where, in which direction and how far it reaches: `World::noise_of` for `Event`s, and
-  `World::steps`. Nothing is stored. `World::hears` decides who hears it, the same for enemies and players: less far through walls and
-  floors. Steps are quieter when slower, and almost silent when crouching.
+  `World::steps`. Nothing is stored. `World::hears` decides who hears it, the same for enemies and players: less far through walls, and
+  much less with each floor, whatever really is in between. Steps are quieter when slower, and almost silent when crouching.
 - `Game::notice` plays every noise, and draws those that the player hears and can't see, with `heard.rs`. Hard, harsh noises are kiki:
   spikes that jump out and jitter. Soft, dull ones are buba: round waves that swell. It is a number, so anything in between works. With a
   direction (`Noise::dir`) they are a fan, like chips from a wall, and otherwise they go all around, like steps. The louder, the larger.
@@ -222,13 +345,21 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The circle is an angle, so it is larger further away. `Shooting::unsteady` widens it: walking, jumping, tumbling and shots add to
   it, and `steady` takes it away gradually, faster for those who crouch and stand still. Missing hands widen it for good.
 - `Bullet`s are entities that need time to arrive. They fly straight, so only their start is sent. They hit whatever is in the way
-  by then: bodies, walls, floors, and clutter that is as high as they fly, which makes it cover. They stay on one level.
+  by then: bodies, walls, floors, and clutter that is as high as they fly, which makes it cover.
+  They go through holes, open hatches and stairwells, and `on` and `deck` of `Event::Hit` say what they hit.
+- With the cursor on a floor, people aim as high above it as they hold their gun above their own (`World::look_along`), so about at the chest of whoever
+  stands there: level on the same floor, and down from a roof. Inside, pointing at a floor further down that the gun can't reach shoots level
+  instead. Ships are closed for the cursor of those outside (`World::open_deck`).
+  Whatever is more than three floors above or below someone's feet (`FAR_FLOORS`) doesn't count: then they aim level.
+- Shooting up works only with the cursor right on someone, which is hard with this camera. So **nothing that is generated may need it**: no enemies, or
+  anything else to shoot at, on floors above those where players come from. Put them level or lower. The test `enemies_never_start_above_players`
+  checks the sectors; extend it with every new kind of structure.
 - In the sim bullets start in the middle of the shooter, so guns can't reach through walls. The client draws them from the muzzle
   (`held.rs`), which it finds as the front of the item's `Model`, so new models only have to point along +X and be held at the
   origin. Guns snap to the path of the bullet when they shoot.
 - Randomness comes from the number of shots someone made, not from the tick, so that clients predict it correctly.
 - There is no limit yet to how often guns can be reloaded.
-- Where players can't see, but on their level or outside below them (`shows` in `game.rs`), shots and impacts are drawn as noises (see Noises).
+- Where players can't see (`sighting.rs` in the client), shots and impacts are drawn as noises (see Noises).
   Everything else about them stays hidden.
 - Holes, sparks, blood and flashes are only in the client (`effects.rs`). Flashes are real lights with shadows for a moment.
 
@@ -236,28 +367,51 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `sounds.rs` makes all sounds from code when the game starts. They are placeholders. `Game` decides what is heard (`Playing`),
   and `Speaker` plays it: with `cpal`, or with Web Audio in browsers. Save them with `--sounds FOLDER`; `--video` records them too.
 
+### The floorplan editor
+- `cargo run -p editor -- FILE` (`crates/editor`) edits `Floorplan` files. `freighter` as the file is the example. In browsers:
+  `cd crates/editor && trunk serve`, on http://127.0.0.1:8081. `pages.yml` puts it into `editor/` next to the game. Look at
+  it without a window with `--screenshot PNG`, or `PICTURES=folder cargo test -p editor -- --ignored pictures`.
+- `document.rs` has everything that changes a floorplan, `geometry.rs` the bent edges, and `problems.rs` finds all mistakes, where the
+  game only finds the first. None of them know about egui. `tests.rs` uses the whole editor with a pretended mouse (`headless.rs`).
+- Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
+- A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
+- Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
+- "In game" (`ship_view.rs`) shows the ship with the renderer of the game, in a world where nothing happens. It sees everything, like the debug
+  setting. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
+- The game and the editor only share `sim` and `render`. `PICTURES=folder cargo test -p editor -- --ignored pictures` saves pictures of both.
+- `files.rs` is the interface for files: `desktop.rs` has folders, and `browser.rs` picking, downloads, and a copy of unsaved work in `localStorage`.
+- `materials.rs` paints segments of walls, which come from `Floorplan::walls`. After every
+  change to walls or openings, `refit` gives the new segments what was there before, in the same step to undo (`Editor::fit_materials`).
+- `evaluation.rs` builds the ship in parts, one attempt in each frame, because browsers have no threads. The preview and the list of problems use the
+  result. It starts after each change, or only on demand. The editor has no rules of its own about what ships are like.
+
 ### Stations, displays and flight
-- A `Station` is used with E, by one person at a time (`Station::user`). While using it, number
+- A `Station` is used by interacting (F), by one person at a time (`Station::user`). While using it, number
   keys pick its mode instead of an item, and the user can't walk, jump or shoot.
 - Helm: a ship can have several, and what their pilots do is added up. Fine mode, or cruise mode, where the throttle stays set after the pilot leaves. Piloting
   never changes the camera or what the pilot can see; they rely on the telemetry display.
+- W/S thrust, A/D strafe and Q/E turn (`Steering`, from `PlayerInput::movement` and `turn`). Engines only push ahead and astern. Strafing and
+  turning are done by small thrusters on the hull (`MachineKind::Thruster`, `thrusters.rs`), which push away from where they point. How much of
+  them still works, of those that push the right way, says how strong each direction is, never 0. Damage makes a ship weaker, but never makes
+  it drift another way. `Ship::steering` is what the pilots want now, and shows which thrusters fire (`Steering::fires`).
+- Floorplans have thrusters among their mounts. Those without any get four by themselves (`Floorplan::automatic_thrusters`), away from openings.
 - `stations.rs` has the other stations. All of its numbers are placeholders:
   - Turrets: a seat (`StationKind::Turret(number)`) controls the machine on the hull with the same number. They shoot `Item::Turret`,
     which nobody carries, over everything on their own hull and never towards it. Each has a `Radar` of its own (`RadarMode::Directed`), narrower than that of the bridge, which
     always looks where the barrel points. What it sees is only on the display next to the seat (`DisplayKind::GunRadar`). Damaged ones shoot slower, destroyed ones not at all.
-  - Healing tube: heals what is still attached to whoever stands in it. They can't do anything else, but can leave with E.
+  - Healing tube: heals what is still attached to whoever stands in it. They can't do anything else, but can leave by interacting.
   - Clone printer: brings dead players back by itself, one after the other. They get a new body and new items, and the old ones stay
     where they died. Using it changes the colour (`Crew::suit`). It costs only time, as there are no resources yet.
   - Lockers: a number key swaps what is in that slot with what the locker has in it.
-- Life support is a machine that fills `Ship::air`. Where people can't breathe outside (`Biome::breathable`), it gets out through damaged
+- Life support is a machine that fills `Ship::air`. Where people can't breathe outside (`BiomeRules::breathable`), it gets out through damaged
   walls and open hatches. Too little only makes people slower, never kills them. There is one number for the whole ship, not for each room.
 - Not made yet: the forklift and cargo containers, decorating bedrooms, and hydroponics and the workshop, which Iulia wants to wait with.
 - Radar (`radar.rs`): automatic, manual (narrower and further, where the user looks) or off. It works
   unattended. It casts level rays at three heights against the real surfaces, so the environment
   map shows shapes. Fixed things are remembered forever (`echoes`); moving things (`contacts`) are
   replaced each time the beam passes and fade in between. The map shows nothing else.
-- Ship information belongs on in-world floor displays (`Display` in the sim, contents in the
-  client's `displays.rs`), not in the HUD. They are hidden when out of sight and crew can stand on them.
+- Ship information belongs on in-world floor displays (`Display` in the sim, contents in
+  `displays.rs` of `render`), not in the HUD. They are hidden when out of sight and crew can stand on them.
 - Small displays can hang on walls (`Panel`, drawn by `Hanging` in `displays.rs`), and break with their segment. A right click opens a
   copy in the HUD right above it (`show_panel`), and an arrow shows which can be opened (`draw_arrow`). It stays open only while the player sees the real one, so that the HUD doesn't replace it. For now that is
   only the air level. Contents are made as if the display was lying on the floor, so any `DisplayKind` could hang there.
@@ -285,17 +439,21 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   settings in debug mode. The debug setting itself sees everything, so it looks past the screens.
 
 ### Vision
-- `client/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
+- `render/src/vision.rs` casts rays from the player into a 1D map (angle -> distance), and
   `scene.wgsl` tests each pixel against it.
 - From a deck above, the outside is seen where the camera's line of sight crosses the player's deck, so that it lines up with the
-  windows (`outside_visibility`). People and effects down there must use the same (`thing_visibility`), and not `seen` directly.
+  windows (`outside_visibility`). People and effects on other levels are
+  decided by `sighting.rs` (see Lines), and `thing_visibility` only for those on the same one.
 - Each instance has a `Layer` saying what happens when it is out of sight: the ship goes dim,
   creatures disappear, and the outside depends on the `Unseen` setting: a flat colour, or dimmed like
   the ship, with moving things (`Layer::Drifting`) hidden. The colours belong to the biome (`biomes.rs`
-  in the client).
+  in `render`).
 - On ships players see in every direction, so that they can follow what the rest of the crew is doing, but not
   through walls. The outside is dimmed where they can't see. The older versions are still settings
   (`--vision around`, `--vision cone`, `--unseen flat`). Elsewhere they only see in a cone, which narrows while stepping off (`--vision outside`, the default).
+- Whoever isn't on a ship sees it closed, with a roof (`Scene::add_hull`), and only the parts that anyone could see from outside. It fades over
+  `ROOF_TIME`. For those outside it is `Layer::Hull`, which has a hole around players who are behind it (`hides_player`), and for those on
+  another ship it is like the rest of the outside. The debug setting still shows the inside.
 - Decks above the player are not drawn; they dissolve as you go down the stairs. Decks below are
   drawn dimmed and creatures on them are hidden.
 - Hiding is only visual for now. A real server should avoid sending clients things they can't see.
@@ -322,11 +480,20 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Look at both when changing effects.
 - `Game::danger` goes from 0 to 1 when the player leaves a ship, over `DANGER_TIME`. Effects are weaker where it is safe
   (`Look::aboard`), and there is no fringe or contrast at all. Only ships are safe for now; other safe places belong in `danger` in `game.rs`.
-- `Material` (`scene.rs`, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a
+- `Material` (`floorplan.rs` in the sim, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a
   function that takes a `Spot` or parts of it and returns a `Surface`: colour, normal, reflection and glow. Add new ones to `SAMPLES`
   too: debug mode shows a sphere of each to port of the ship, all in the same light in every biome
   (`sample_light`). They are only visual. Look at them with `--debug --look -19,-1 --run 'zoom:-10'`. Reflections of a room only
   exist in that light, so metals look duller on the ship.
+- `fs_scene` only has the worn metal. Walls and floors of other materials are apart (`Scene::material_walls`) and use `fs_material`, which has
+  all of them, like `fs_sample` for the spheres. In Chrome each
+  material in a shader makes every pixel slower, even where it isn't used: with all of them in `fs_scene`, a frame took 29 ms instead of 5. So
+  ships only pay for it where they use other materials. Firefox was fine, so measure it in Chrome.
+- MSAA is off for WebGPU in browsers on Windows with AMD (`msaa.rs`), because drivers before Adrenalin 26.12.1 can hang the whole computer
+  with it (AMD's article PA-375). Without it the scene is drawn straight into the flat textures (`Smooth`).
+- TODO: when there is a panel for graphics settings, add MSAA to it. It must be off by default in that case, as `msaa::samples` decides now,
+  and on everywhere else. Changing it means making the pipelines and `Targets` again.
+- TODO: the game will use a lot of materials, so find a better solution for Chrome. Iulia wants to solve this later.
 - `walls.wgsl` has the materials from Iulia's board of inspiration, shown in the four rows closest to the ship.
   Many are laid out on `Spot::at` (metres sideways and up). `spot_on_ball` provides that for the spheres; their
   patterns must repeat every 3 m to join up there. Peeling layers use `coat`.
@@ -339,7 +506,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   meant to be dark apart from those lamps; the background light is a setting.
 
 - `World::biome` picks the scenery (`--biome`, or the settings). The ship and debris are the same in
-  all of them, but obstacles (`Biome::columns`, `Biome::wall`) belong to the biome. How they look is in `biomes.rs` of the client.
+  all of them, but obstacles (`Biome::columns`, `Biome::wall`) belong to the biome. How they look is in `biomes.rs` of `render`.
   New `Scenery` needs a number in `common.wgsl`.
   - Concrete: the ground detail, ceiling and shadows are all worked out in the shaders: `sunshine` in
     `common.wgsl` follows a point towards the sun and asks if the ceiling or the ship is in the way. The ceiling itself is never drawn.
@@ -350,11 +517,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 ### Sectors
 - The plan: the world is an endless row of sectors, one loaded at a time, and the ship flies on to the next through an exit. There is no
   way back. So far there is the route (`sector.rs`) and what is in each sector (`sector_plan.rs`), but no way to
-  get from one to the next. `World::change_biome` shows them, always as if they were the first of a run.
+  get from one to the next. `World::change_biome` shows them, always as if they were the first of a run, and puts all ships at the entrance.
 - A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
   before anything in the sector is made. Whatever makes a sector must find room for all of them first.
-- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title, description and flavour text, size, edges, debris, how many exits and where they can lead, and
-  `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of the client.
+- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title, description and flavour text, size, edges, debris, whether people can breathe, how many exits and where they can lead, and
+  `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of `render`.
   The tests check that nobody gets stuck.
 - `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. `fill_solid` doesn't: whoever made the map has to. Add new kinds of
   things there, with the same check, and not in the files of biomes.
@@ -385,24 +552,24 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Streets can have doors (`Burrow::doors`), at any angle. Each is an entity with a `Door`, like hatches, whose `DoorKind` says how it opens, and a
   gate in the navmesh. People can't walk through until it is nearly open, but see and shoot through the gap as soon as there is one (`Door::solid`).
   The posts beside them (`Burrow::posts`) are solid too, and belong to the walls.
-  There are three styles (`DoorStyle` in `sim/src/doors.rs`, looks in `passages.rs` of the client): light ones slide to one side, split ones to both, and
+  There are three styles (`DoorStyle` in `sim/src/doors.rs`, looks in `passages.rs` of `render`): light ones slide to one side, split ones to both, and
   heavy ones turn and then swing. What swings is solid all the time (`Door::leaf`), and waits for people who are in its way (`World::swings_into_someone`).
   Their lights are amber while they are shut and green when people fit through. Red is for locked or broken ones, which don't exist yet.
   They stay the way people leave them. `World::in_reach` ignores those behind walls.
   `biomes/doors.rs` decides where they are: heavy ones at most docks and rarely between blocks, light ones at most rooms, split ones at special
   rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. There must be fewer than `Gates::MAX` in a network. Try them with
-  `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.37,1.39` for a heavy one, `--network 0 --pos -5.27,5.33`
-  for a split one, and `--network 1 --pos -21.64,-5.45` for a light one.
+  `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.02,1.03` for a heavy one, `--network 0 --pos -12.64,48.81`
+  for a split one, and `--network 1 --pos -38.9,-29.45` for a light one.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
-  end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask the `Level`.
+  end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask `Space` (see Lines).
   There can be very many, so both walls and large navmeshes are looked up with a `Grid` (`grid.rs`).
   People walk there as circles that slide along the walls (`Grounds`), so there is nothing invisible in the way. They get closer to walls than
   on ships (`CLOSEST`), as streets are narrow. The polygons of the navmesh are only for finding the way.
   Ships bump into its platforms and the `Obstacle`s around it, but not into the area around all of it.
-- `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of the client), to look into streets from above. They cover all
+- `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of `render`), to look into streets from above. They cover all
   streets, and are only left out where someone at that height has one in sight (`is_opened` in `scene.wgsl`), so nobody sees around corners. Walls that hide what someone sees are left out too (`Layer::StreetWall`).
-- `passages.rs` in the client lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
+- `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
   the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.
 
@@ -416,4 +583,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The HUD is egui (`hud.rs`). egui decides the wgpu version, so bump `wgpu`, `egui`, `egui-wgpu`
   and `egui-winit` together.
 - `renderer.rs` draws into any texture; `gpu.rs` is only the window's surface.
+- The script in `index.html` looks for newer builds, by the hashes in the names of the files. An old page refreshes itself when it
+  starts, or when a server refuses it for its version (`OTHER_VERSION`), but only once for each build. While someone plays it only
+  offers to, because refreshing ends a game played alone.
 - `.github/workflows/pages.yml` deploys the web build to GitHub Pages on every push to `main`.

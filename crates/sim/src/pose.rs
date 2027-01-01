@@ -15,6 +15,8 @@ const DEEPEST: f32 = 0.6;
 const FALL_TIME: f32 = 0.22;
 /// In radians, however fast it goes.
 const MOST_LEAN: f32 = 0.25;
+/// About the middle of any body, above its feet, in metres.
+const BELLY: f32 = 0.7;
 /// Shots that miss by less than this still hit, in metres.
 const EASY_HITS: f32 = 0.04;
 
@@ -222,6 +224,9 @@ impl World {
 
     /// `now` is how many ticks after the last one, and may be negative.
     pub fn pose(&self, person: Entity, now: f32) -> Pose {
+        if let Some(pose) = self.climbing(person).or_else(|| self.dangling(person)) {
+            return pose;
+        }
         let entities = &self.entities;
         let (plan, parts) = (&entities.anatomies[person], &entities.parts[person]);
         let (body, place) = (&entities.bodies[person], entities.places[person]);
@@ -405,27 +410,40 @@ impl World {
         Some(limbs)
     }
 
-    /// The closest part that a ray hits, and how far away. Everything is relative to `on`.
+    /// The closest part that a line hits before `max` metres, and how far away. Everything is relative to `on`. `who`
+    /// is only asked about those close to the line.
     pub fn raycast_bodies(
         &self,
         on: Entity,
         origin: Vec3,
         dir: Vec3,
+        max: f32,
         now: f32,
-        who: impl Fn(Entity) -> bool,
+        mut who: impl FnMut(Entity) -> bool,
     ) -> Option<(f32, Entity, usize)> {
         let entities = &self.entities;
         let base = &entities.frames[on];
         let mut closest: Option<(f32, Entity, usize)> = None;
-        for person in entities.bodies.entities().filter(|person| who(*person)) {
+        for person in entities.bodies.entities() {
             let (plan, parts) = (&entities.anatomies[person], &entities.parts[person]);
-            let frame = entities.frames[entities.places[person].on].seen_from(base);
+            let place = entities.places[person];
+            let frame = entities.frames[place.on].seen_from(base);
+            let reach = plan.reach();
+            let near = |z: f32| {
+                let to = frame.to_world(place.pos.extend(z)) - origin;
+                let along = to.dot(dir).clamp(0.0, max);
+                to.distance(dir * along) < reach
+            };
+            if !near(self.feet_z(person) + BELLY) || !who(person) {
+                continue;
+            }
             for limb in self.pose(person, now).limbs(plan, parts) {
                 let ends = limb.points.windows(2).zip(&plan.parts[limb.part].bones);
                 for (ends, bone) in ends {
                     let [a, b] = [ends[0], ends[1]].map(|point| frame.to_world(point));
                     let radius = bone.width.element_sum() * 0.25 + EASY_HITS;
                     if let Some(distance) = ray_capsule(origin, dir, a, b, radius)
+                        && distance < max
                         && closest.is_none_or(|(best, ..)| distance < best)
                     {
                         closest = Some((distance, person, limb.part));

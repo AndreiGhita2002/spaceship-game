@@ -2,7 +2,7 @@
 //! unlike in the rest of a `Layout`, walls aren't listed. They are wherever a floor ends, and nothing can
 //! break them.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -204,7 +204,9 @@ impl Burrow {
 /// Where people walk in a `Burrow`: they are circles, which slide along its walls.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Grounds {
+    /// The platforms come first.
     floors: Vec<Slat>,
+    platforms: usize,
     grid: Grid,
     tunnels: Tunnels,
     doors: Vec<Slat>,
@@ -216,6 +218,7 @@ impl Grounds {
         let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
         Self {
             floors,
+            platforms: burrow.platforms.len(),
             grid,
             tunnels: burrow.tunnels(),
             doors: burrow.doors.iter().map(|door| door.shape).collect(),
@@ -244,6 +247,13 @@ impl Grounds {
             pos = next;
         }
         pos
+    }
+
+    /// Is there a floor right here? `platforms` stick out into the open, and the others are streets.
+    pub fn is_floor(&self, pos: Vec2, platforms: bool) -> bool {
+        let near = self.grid.near(Rect { min: pos, max: pos });
+        let first = if platforms { 0 } else { self.platforms };
+        near.into_iter().any(|i| i >= first && self.floors[i].contains(pos))
     }
 
     /// Those close to a place, and all doors that are shut.
@@ -290,17 +300,20 @@ impl Grounds {
 /// Like `Grid::raycast`, for a line in any direction.
 fn raycast_box(
     grid: &Grid,
-    origin: glam::Vec3,
-    dir: glam::Vec3,
+    origin: Vec3,
+    dir: Vec3,
     max: f32,
     hit: impl Fn(usize) -> Option<f32>,
-) -> f32 {
+) -> Option<f32> {
     let (flat, speed) = dir.truncate().normalize_and_length();
     if speed < 1e-6 {
-        return max;
+        return None;
     }
     let hit = |i: usize| hit(i).map(|distance| distance * speed);
-    (grid.raycast(origin.truncate(), flat, max * speed, hit) / speed).min(max)
+    let longest = max * speed;
+    let far = grid.raycast(origin.truncate(), flat, longest, hit);
+    // Not by comparing distances along `dir`, where rounding errors could make something out of nothing.
+    (far < longest).then_some(far / speed)
 }
 
 /// The closest point on or in a slat.
@@ -311,42 +324,26 @@ fn closest(slat: &Slat, pos: Vec2) -> Vec2 {
 
 impl Tunnels {
     /// Distance to the first wall, or `max`.
+    #[cfg(test)]
     pub(crate) fn raycast(&self, origin: Vec2, dir: Vec2, max: f32) -> f32 {
         self.grid.raycast(origin, dir, max, |i| self.walls[i].raycast(origin, dir))
     }
 
-    /// The same for a line in any direction, when walls are that high.
-    pub(crate) fn raycast_box(
-        &self,
-        origin: glam::Vec3,
-        dir: glam::Vec3,
-        max: f32,
-        top: f32,
-    ) -> f32 {
+    /// Distance to the first wall along a line in any direction, if one is closer than `max`, when walls are that high.
+    pub(crate) fn raycast_box(&self, origin: Vec3, dir: Vec3, max: f32, top: f32) -> Option<f32> {
         raycast_box(&self.grid, origin, dir, max, |i| {
             self.walls[i].raycast_box(origin, dir, 0.0, top)
         })
     }
 
-    /// Distance to the first door, or `max`. `hit` says how far away each is now, along the same line.
+    /// The same for doors. `hit` says how far away each is now, by its number.
     pub(crate) fn raycast_doors(
         &self,
-        origin: Vec2,
-        dir: Vec2,
+        origin: Vec3,
+        dir: Vec3,
         max: f32,
         hit: impl Fn(usize) -> Option<f32>,
-    ) -> f32 {
-        self.doors.raycast(origin, dir, max, hit)
-    }
-
-    /// The same for a line in any direction.
-    pub(crate) fn raycast_doors_box(
-        &self,
-        origin: glam::Vec3,
-        dir: glam::Vec3,
-        max: f32,
-        hit: impl Fn(usize) -> Option<f32>,
-    ) -> f32 {
+    ) -> Option<f32> {
         raycast_box(&self.doors, origin, dir, max, hit)
     }
 

@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{DT, Rng, geom::ray_circle, shapes, surroundings::Surroundings};
+use crate::{DT, Rng, shapes, surroundings::Surroundings};
 
 const COUNT: usize = 40;
 /// Debris stays in a square around the ship, this far to each side. Further than the radar reaches,
@@ -75,14 +75,14 @@ impl Debris {
         })
     }
 
-    /// Distance to its actual surface along a level ray, `height` above the flight plane.
-    pub(crate) fn raycast(&self, origin: Vec2, dir: Vec2, height: f32) -> Option<f32> {
-        ray_circle(origin, dir, self.pos, self.radius)?;
-        let from = (origin - self.pos).extend(height);
-        self.parts()
-            .iter()
-            .filter_map(|part| part.raycast(from, dir.extend(0.0)))
-            .min_by(f32::total_cmp)
+    /// Distance to its actual surface along a line in the world.
+    pub(crate) fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        let from = origin - self.pos.extend(0.0);
+        let along = (-from.dot(dir)).max(0.0);
+        if (from + dir * along).length() > self.radius {
+            return None;
+        }
+        self.parts().iter().filter_map(|part| part.raycast(from, dir)).min_by(f32::total_cmp)
     }
 
     /// Relative to `ship::MASS`.

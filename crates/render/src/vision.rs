@@ -6,8 +6,8 @@ use std::{
     sync::Arc,
 };
 
-use glam::Vec2;
-use sim::{BlockKind, Condition, Entity, Level, Slat, World};
+use glam::{Vec2, Vec3};
+use sim::{Condition, Cover, Entity, Layout, Slat, Space, World};
 
 /// Half of the 120 degree view cone.
 const HALF_CONE: f32 = PI / 3.0;
@@ -49,13 +49,16 @@ impl Vision {
 pub const RAYS: usize = 2048;
 const FAR: f32 = 10_000.0;
 
-/// Distance to the nearest sight blocker in every direction, starting at -PI.
+/// How high above the floor of a deck light is stopped by whatever stops sight, in metres.
+pub const LIGHT_HEIGHT: f32 = 1.2;
+
+/// Distance to the nearest sight blocker in every direction, starting at -PI, at the height of the eye.
 /// Windows let sight through, so those rays run on to the outside.
-pub fn visibility_map(level: &Level, eye: Vec2) -> Vec<f32> {
+pub fn visibility_map(space: &Space, eye: Vec3) -> Vec<f32> {
     (0..RAYS)
         .map(|i| {
             let angle = (i as f32 + 0.5) / RAYS as f32 * TAU - PI;
-            level.raycast(eye, Vec2::from_angle(angle), FAR, BlockKind::blocks_sight)
+            space.level(eye, Vec2::from_angle(angle), FAR, Cover::Low)
         })
         .collect()
 }
@@ -110,10 +113,11 @@ impl LightMaps {
             }
             let known = self.decks.get_mut(&(*on, *deck)).expect("it was just added");
             let pos = layout.decks[*deck].lights[*index];
-            let doors = world.closed_doors(*on, *deck).map(|door| door.shape);
+            let doors = world.closed_doors(*on, *deck);
             let doors: Vec<Slat> = doors.filter(|door| door.distance(pos) < LIGHT_RANGE).collect();
             if known.maps.get(index).is_none_or(|known| known.doors != doors) {
-                let map = visibility_map(&world.deck_level(*on, *deck), pos);
+                let space = world.space(&world.entities.frames[*on]).only(*on);
+                let map = visibility_map(&space, pos.extend(Layout::deck_z(*deck) + LIGHT_HEIGHT));
                 known.maps.insert(*index, LightMap { doors, map });
                 changed = true;
             }

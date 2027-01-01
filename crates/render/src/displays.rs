@@ -5,12 +5,12 @@ use std::f32::consts::TAU;
 
 use glam::{Mat3, Quat, Vec2, Vec3, vec2, vec3};
 use sim::{
-    Blip, BlockKind, Condition, Display, DisplayKind, Entity, FlightMode, Join, Layout, RadarMode,
-    Rect, StationKind, WALL_THICKNESS, World,
+    Blip, BlockKind, Condition, Display, DisplayKind, Entity, FlightMode, Join, Layout, Prop,
+    RadarMode, Rect, StationKind, WALL_THICKNESS, World,
 };
 
-use crate::game::clock;
-use crate::scene::{CAMERA_YAW, Instance, Layer, Scene, condition_color, instance};
+use crate::picture::clock;
+use crate::scene::{Instance, Layer, Scene, condition_color, instance};
 
 const GREEN: Vec3 = vec3(0.3, 1.0, 0.5);
 const DIM_GREEN: Vec3 = vec3(0.08, 0.32, 0.18);
@@ -37,6 +37,8 @@ const BLIP_SPACING: f32 = 0.05;
 struct Canvas<'a> {
     out: &'a mut Vec<Instance>,
     z: f32,
+    /// Texts are upside down, for whoever looks from the other side.
+    flipped: bool,
 }
 
 impl Canvas<'_> {
@@ -66,9 +68,11 @@ impl Canvas<'_> {
     }
 
     /// Writes towards starboard, with the top of the letters towards the bow.
-    /// `top_left` is the forward port corner.
+    /// `top_left` is the forward port corner. Flipped texts take the same space.
     fn text(&mut self, text: &str, top_left: Vec2, color: Vec3) {
+        let end = vec2((text.chars().count() * 4) as f32 - 1.0, -5.0);
         for cell in text_cells(text) {
+            let cell = if self.flipped { end - cell } else { cell };
             self.rect(top_left + cell * TEXT, Vec2::splat(TEXT), 0.0, 3, color);
         }
     }
@@ -86,19 +90,19 @@ pub fn text_cells(text: &str) -> impl Iterator<Item = Vec2> + '_ {
 
 impl Scene {
     /// Big letters lying below something, straight on the screen.
-    pub fn add_sample_label(&mut self, text: &str, below: Vec3) {
+    pub fn add_sample_label(&mut self, text: &str, below: Vec3, camera_yaw: f32) {
         const PIXEL: f32 = 0.07;
         let top_left = vec2((text.len() * 4 - 1) as f32 * -0.5, -1.5 / PIXEL);
-        let on_screen = |at: Vec2| Vec2::from_angle(CAMERA_YAW).rotate(at * PIXEL);
+        let on_screen = |at: Vec2| Vec2::from_angle(camera_yaw).rotate(at * PIXEL);
         // Readable in front of bright places too.
         let plate = vec3(top_left.x * -2.0 + 3.0, 8.0, 0.0) * PIXEL + Vec3::Z * 0.01;
         let middle = below + on_screen(vec2(0.0, top_left.y - 2.5)).extend(-0.03);
-        self.cubes.push(instance(middle, plate, CAMERA_YAW, Vec3::splat(0.06), Layer::Glow));
+        self.cubes.push(instance(middle, plate, camera_yaw, Vec3::splat(0.06), Layer::Glow));
         for cell in text_cells(text) {
             let offset = on_screen(top_left + cell);
             let size = vec3(PIXEL, PIXEL, 0.01);
             let pos = below + offset.extend(0.0);
-            self.cubes.push(instance(pos, size, CAMERA_YAW, WHITE, Layer::Glow));
+            self.cubes.push(instance(pos, size, camera_yaw, WHITE, Layer::Glow));
         }
     }
 
@@ -108,8 +112,9 @@ impl Scene {
         ship: Entity,
         display: &Display,
         floor_z: f32,
+        flipped: bool,
     ) {
-        self.screens.extend(contents(world, ship, display, floor_z + SURFACE));
+        self.screens.extend(contents(world, ship, display, floor_z + SURFACE, flipped));
     }
 
     /// `active` ones have contents.
@@ -120,13 +125,13 @@ impl Scene {
         let back = Instance { layer: layer as u8 as f32, ..background(&display, 0.0) };
         self.solid_cubes.push(hanging.hang(back));
         if active && hanging.works {
-            let shown = contents(world, id.on, &display, SURFACE);
+            let shown = contents(world, id.on, &display, SURFACE, false);
             self.screens.extend(shown.into_iter().map(|part| hanging.hang(part)));
         }
     }
 
     /// Names the station on the floor, on the side away from the bow.
-    pub fn add_station_label(&mut self, kind: StationKind, pos: Vec2, floor_z: f32) {
+    pub fn add_station_label(&mut self, kind: StationKind, pos: Vec2, floor_z: f32, flipped: bool) {
         let text = match kind {
             StationKind::Helm => "HELM",
             StationKind::Radar => "RADAR",
@@ -136,7 +141,7 @@ impl Scene {
             StationKind::Locker => "LOCKER",
         };
         let width = (text.len() * 4 - 1) as f32 * TEXT;
-        let mut canvas = Canvas { out: &mut self.cubes, z: floor_z };
+        let mut canvas = Canvas { out: &mut self.cubes, z: floor_z, flipped };
         // Not under the tube.
         let below = if kind == StationKind::Healer { -0.72 } else { -0.42 };
         canvas.text(text, pos + vec2(-width * 0.5, below), AMBER);
@@ -145,9 +150,15 @@ impl Scene {
 
 /// What a display shows, lying flat with its surface at `z`. Lowest first, as this can be drawn without
 /// a depth buffer.
-fn contents(world: &World, ship: Entity, display: &Display, z: f32) -> Vec<Instance> {
+fn contents(
+    world: &World,
+    ship: Entity,
+    display: &Display,
+    z: f32,
+    flipped: bool,
+) -> Vec<Instance> {
     let mut out = Vec::new();
-    let mut canvas = Canvas { out: &mut out, z };
+    let mut canvas = Canvas { out: &mut out, z, flipped };
     match display.kind {
         DisplayKind::Telemetry => telemetry(&mut canvas, world, ship, display),
         DisplayKind::ShipMap => ship_map(&mut canvas, world, ship, display),
@@ -258,7 +269,7 @@ pub fn flat(world: &World, id: PanelId) -> Option<(Vec2, Vec<FlatPart>)> {
     let display = hanging.display();
     let mut parts = vec![background(&display, 0.0)];
     if hanging.works {
-        parts.extend(contents(world, id.on, &display, SURFACE));
+        parts.extend(contents(world, id.on, &display, SURFACE, false));
     }
     let corners = |part: Instance| {
         let half = part.size.truncate() * 0.5;
@@ -315,6 +326,16 @@ fn telemetry(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display
         let reach = (drift / ship.mode.top_speed()).clamp_length_max(1.0) * radius;
         canvas.line(dial, dial + reach, 0.05, 2, AMBER);
     }
+    // How fast it goes sideways, and to which side.
+    let side = match drift.x {
+        ..-0.5 => "L",
+        0.5.. => "R",
+        _ => " ",
+    };
+    let text = format!("{side}{:02.0}", drift.x.abs());
+    let width = (text.len() * 4 - 1) as f32 * TEXT;
+    let color = if side == " " { GREEN } else { AMBER };
+    canvas.text(&text, dial + vec2(width * -0.5, -radius - 0.08), color);
 }
 
 fn air(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display) {
@@ -358,8 +379,9 @@ fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display)
             let size = vec2(max - min, step * 1.05) * scale;
             canvas.rect(on_map(vec2((min + max) * 0.5, y)), size, 0.0, 0, DIM_GREEN * 0.6);
         }
-        for rect in &deck.furniture {
-            canvas.rect(on_map(rect.center()), rect.size() * scale, 0.0, 1, DIM_GREEN);
+        for Prop { shape, .. } in &deck.props {
+            let size = shape.half * 2.0 * scale;
+            canvas.rect(on_map(shape.middle), size, shape.along.to_angle(), 1, DIM_GREEN);
         }
         let blink = 0.65 + 0.35 * (seconds(world) * 7.2).sin();
         let conditions = entities.walls[ship].conditions(layout);

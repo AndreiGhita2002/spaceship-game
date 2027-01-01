@@ -13,6 +13,7 @@ pub static RULES: BiomeRules = BiomeRules {
     size: vec2(800.0, 800.0),
     edge: Edge::Pull,
     debris: true,
+    breathable: false,
     exits: 1..=1,
     leads: &[Lead::to(Biome::MaintenanceAccess)],
     fill: |_| {},

@@ -1,5 +1,5 @@
 //! Passages for whoever kept the megastructure running. Everything is solid apart from the void of `Passages`. Its streets
-//! and rooms aren't there yet.
+//! and rooms are made in `networks.rs`.
 
 use glam::vec2;
 
@@ -14,6 +14,7 @@ pub static RULES: BiomeRules = BiomeRules {
     size: vec2(600.0, 600.0),
     edge: Edge::Solid,
     debris: false,
+    breathable: true,
     exits: 1..=3,
     leads: &[Lead::to(Biome::Outside), Lead::to(Biome::MaintenanceAccess)],
     fill,

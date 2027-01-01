@@ -1,27 +1,26 @@
 //! Window, input and rendering for the game. All rules live in the `sim` crate.
 
 mod app;
-mod biomes;
 mod bodies;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
-mod displays;
 mod effects;
-mod feeds;
 mod game;
 mod gpu;
 mod heard;
 mod held;
 mod hud;
 mod input;
-mod look;
-mod mesh;
-mod noise;
-mod passages;
-mod renderer;
-mod scene;
+mod keybinds;
+mod open_editor;
+mod orbit;
+mod outside;
+mod ropes;
+mod ship_file;
+mod sighting;
 mod sounds;
-mod vision;
+
+use render::{decor, displays, look, passages, picture, renderer, scene, vision};
 
 pub fn run() {
     #[cfg(target_arch = "wasm32")]
@@ -45,6 +44,27 @@ pub fn run() {
         )
         .init();
         cli::run();
+    }
+}
+
+/// A server refused us because it runs another version. The web page then looks for a newer build
+/// (`index.html`).
+fn other_version() {
+    #[cfg(target_arch = "wasm32")]
+    if let Err(error) = page::other_version() {
+        log::warn!("could not look for a newer version: {error:?}");
+    }
+}
+
+/// What the script in `index.html` provides.
+#[cfg(target_arch = "wasm32")]
+mod page {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name = otherVersion, catch)]
+        pub fn other_version() -> Result<(), JsValue>;
     }
 }
 

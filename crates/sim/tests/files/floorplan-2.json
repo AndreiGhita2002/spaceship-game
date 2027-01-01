@@ -1,0 +1,992 @@
+{
+  "version": 2,
+  "floorplan": {
+    "name": "freighter",
+    "outline": [
+      {
+        "at": [
+          -7.0,
+          -8.0
+        ],
+        "bend": 0.0
+      },
+      {
+        "at": [
+          -5.0,
+          -12.0
+        ],
+        "bend": 0.0
+      },
+      {
+        "at": [
+          5.0,
+          -12.0
+        ],
+        "bend": 0.0
+      },
+      {
+        "at": [
+          7.0,
+          -8.0
+        ],
+        "bend": 0.0
+      },
+      {
+        "at": [
+          7.0,
+          4.0
+        ],
+        "bend": 0.7
+      },
+      {
+        "at": [
+          3.0,
+          12.0
+        ],
+        "bend": 0.0
+      },
+      {
+        "at": [
+          -3.0,
+          12.0
+        ],
+        "bend": 0.7
+      },
+      {
+        "at": [
+          -7.0,
+          4.0
+        ],
+        "bend": 0.0
+      }
+    ],
+    "hull": "Reinforced",
+    "decks": [
+      {
+        "rooms": [
+          {
+            "outline": [
+              {
+                "at": [
+                  7.0,
+                  4.0
+                ],
+                "bend": 0.7
+              },
+              {
+                "at": [
+                  3.0,
+                  12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -3.0,
+                  12.0
+                ],
+                "bend": 0.7
+              },
+              {
+                "at": [
+                  -7.0,
+                  4.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Bridge",
+                "weight": 1.0
+              }
+            ],
+            "finish": null,
+            "floor": "Planks"
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -1.25,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  1.25,
+                  0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  1.25,
+                  4.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -1.25,
+                  4.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Corridor",
+                "weight": 1.0
+              }
+            ],
+            "finish": null,
+            "floor": "TreadPlate"
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  -1.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -1.25,
+                  -1.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -1.25,
+                  4.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  4.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "LifeSupport",
+                "weight": 15.0
+              },
+              {
+                "kind": "Gunnery",
+                "weight": 30.0
+              },
+              {
+                "kind": "Medbay",
+                "weight": 15.0
+              },
+              {
+                "kind": "Quarters",
+                "weight": 20.0
+              },
+              {
+                "kind": "Cargo",
+                "weight": 20.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -1.25,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -1.25,
+                  -1.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  -1.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "LifeSupport",
+                "weight": 15.0
+              },
+              {
+                "kind": "Gunnery",
+                "weight": 30.0
+              },
+              {
+                "kind": "Medbay",
+                "weight": 15.0
+              },
+              {
+                "kind": "Quarters",
+                "weight": 20.0
+              },
+              {
+                "kind": "Cargo",
+                "weight": 20.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  1.25,
+                  0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  4.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  1.25,
+                  4.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "LifeSupport",
+                "weight": 15.0
+              },
+              {
+                "kind": "Gunnery",
+                "weight": 30.0
+              },
+              {
+                "kind": "Medbay",
+                "weight": 15.0
+              },
+              {
+                "kind": "Quarters",
+                "weight": 20.0
+              },
+              {
+                "kind": "Cargo",
+                "weight": 20.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  -8.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -5.0,
+                  -12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  1.8,
+                  -12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  1.8,
+                  -6.5
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Engineering",
+                "weight": 60.0
+              },
+              {
+                "kind": "LifeSupport",
+                "weight": 20.0
+              },
+              {
+                "kind": "Cargo",
+                "weight": 20.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  1.8,
+                  -12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  5.0,
+                  -12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -8.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  1.8,
+                  -6.5
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Engineering",
+                "weight": 30.0
+              },
+              {
+                "kind": "LifeSupport",
+                "weight": 40.0
+              },
+              {
+                "kind": "Quarters",
+                "weight": 30.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          }
+        ],
+        "openings": [
+          {
+            "kind": "Door",
+            "at": [
+              0.0,
+              4.0
+            ],
+            "width": 1.7
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -1.25,
+              1.5
+            ],
+            "width": 1.7
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -1.25,
+              -3.5
+            ],
+            "width": 1.7
+          },
+          {
+            "kind": "Door",
+            "at": [
+              3.0,
+              0.5
+            ],
+            "width": 1.7
+          },
+          {
+            "kind": "Door",
+            "at": [
+              0.2,
+              -6.5
+            ],
+            "width": 1.7
+          },
+          {
+            "kind": "Door",
+            "at": [
+              3.6,
+              -6.5
+            ],
+            "width": 1.7
+          },
+          {
+            "kind": {
+              "Screen": {
+                "camera": 0,
+                "facing": [
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            "at": [
+              -4.1,
+              4.0
+            ],
+            "width": 4.4
+          },
+          {
+            "kind": "Window",
+            "at": [
+              0.0,
+              12.0
+            ],
+            "width": 4.5
+          },
+          {
+            "kind": "Window",
+            "at": [
+              5.7,
+              8.3
+            ],
+            "width": 4.0
+          },
+          {
+            "kind": "Window",
+            "at": [
+              -5.7,
+              8.3
+            ],
+            "width": 4.0
+          },
+          {
+            "kind": "Window",
+            "at": [
+              -7.0,
+              1.5
+            ],
+            "width": 2.0
+          },
+          {
+            "kind": "Window",
+            "at": [
+              7.0,
+              1.8
+            ],
+            "width": 2.0
+          },
+          {
+            "kind": "Window",
+            "at": [
+              7.0,
+              -3.0
+            ],
+            "width": 3.0
+          }
+        ],
+        "walls": [],
+        "materials": [
+          {
+            "at": [
+              1.7,
+              0.5
+            ],
+            "facing": [
+              0.0,
+              -1.0
+            ],
+            "material": "RustSheet"
+          },
+          {
+            "at": [
+              6.0,
+              0.5
+            ],
+            "facing": [
+              0.0,
+              -1.0
+            ],
+            "material": "StationTiles"
+          }
+        ],
+        "mounts": [
+          {
+            "kind": {
+              "Turret": 0
+            },
+            "at": [
+              -7.0,
+              -3.5
+            ]
+          },
+          {
+            "kind": {
+              "Turret": 1
+            },
+            "at": [
+              7.0,
+              3.4
+            ]
+          },
+          {
+            "kind": {
+              "Camera": 0
+            },
+            "at": [
+              0.0,
+              -12.0
+            ]
+          }
+        ],
+        "props": []
+      },
+      {
+        "rooms": [
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  1.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  1.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  4.0
+                ],
+                "bend": 0.7
+              },
+              {
+                "at": [
+                  3.0,
+                  12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -3.0,
+                  12.0
+                ],
+                "bend": 0.7
+              },
+              {
+                "at": [
+                  -7.0,
+                  4.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Cargo",
+                "weight": 1.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -1.25,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  1.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -1.25,
+                  1.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Corridor",
+                "weight": 1.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -1.25,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -1.25,
+                  1.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  1.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "LifeSupport",
+                "weight": 15.0
+              },
+              {
+                "kind": "Gunnery",
+                "weight": 30.0
+              },
+              {
+                "kind": "Medbay",
+                "weight": 15.0
+              },
+              {
+                "kind": "Quarters",
+                "weight": 20.0
+              },
+              {
+                "kind": "Cargo",
+                "weight": 20.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  -8.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -5.0,
+                  -12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  0.7,
+                  -12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  0.7,
+                  -6.5
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Engineering",
+                "weight": 30.0
+              },
+              {
+                "kind": "LifeSupport",
+                "weight": 40.0
+              },
+              {
+                "kind": "Quarters",
+                "weight": 30.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  0.7,
+                  -12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  5.0,
+                  -12.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -8.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -6.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  0.7,
+                  -6.5
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Engineering",
+                "weight": 20.0
+              },
+              {
+                "kind": "Medbay",
+                "weight": 30.0
+              },
+              {
+                "kind": "Quarters",
+                "weight": 50.0
+              }
+            ],
+            "finish": null,
+            "floor": null
+          }
+        ],
+        "openings": [
+          {
+            "kind": "Door",
+            "at": [
+              1.5,
+              1.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -1.25,
+              -2.5
+            ],
+            "width": 1.7
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -0.3,
+              -6.5
+            ],
+            "width": 1.5
+          },
+          {
+            "kind": "Door",
+            "at": [
+              2.5,
+              -6.5
+            ],
+            "width": 1.7
+          },
+          {
+            "kind": "Hatch",
+            "at": [
+              7.0,
+              2.5
+            ],
+            "width": 2.4
+          },
+          {
+            "kind": "Window",
+            "at": [
+              -7.0,
+              -2.5
+            ],
+            "width": 3.0
+          }
+        ],
+        "walls": [],
+        "materials": [],
+        "mounts": [
+          {
+            "kind": "Engine",
+            "at": [
+              -3.0,
+              -12.0
+            ]
+          },
+          {
+            "kind": "Engine",
+            "at": [
+              3.0,
+              -12.0
+            ]
+          }
+        ],
+        "props": []
+      }
+    ],
+    "stairs": [
+      {
+        "kind": "Stairs",
+        "upper_deck": 0,
+        "rect": {
+          "min": [
+            5.4,
+            -5.1
+          ],
+          "max": [
+            6.85,
+            -1.0
+          ]
+        },
+        "down": [
+          0.0,
+          -1.0
+        ]
+      },
+      {
+        "kind": "Ladder",
+        "upper_deck": 0,
+        "rect": {
+          "min": [
+            -5.35,
+            5.2999997
+          ],
+          "max": [
+            -4.4500003,
+            5.9
+          ]
+        },
+        "down": [
+          0.0,
+          1.0
+        ]
+      }
+    ],
+    "needs": [
+      "Bridge",
+      "Engineering",
+      "LifeSupport",
+      "Medbay",
+      "Quarters",
+      "Gunnery",
+      "Gunnery"
+    ]
+  }
+}

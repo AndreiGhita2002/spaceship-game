@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Anatomy, Body, Bullet, Burrow, Debris, Door, Feet, Frame, Layout, Locker, Machine, Mind,
-    NavMesh, NavPoint, Parts, Piece, Printer, Radar, Ship, Shooting, Slat, StationKind, Tunnels,
-    Turret, Walls,
+    NavMesh, NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof, RoofShape, Rope, Route,
+    Ship, Shooting, Slat, StationKind, Tunnels, Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
+    space::Solids,
 };
 
 components! {
@@ -19,6 +20,7 @@ components! {
     /// - ship: `Frame`, `Structure`, `Walls`, `Ship`, `Radar`
     /// - surface to walk on: `Frame`, `Structure`, `Walls`
     /// - person or creature: `Place`, `Anatomy`, `Parts`, `Body`, `Feet`, and `Crew` or `Npc`
+    /// - person who is tied in: also `Rope`
     /// - enemy: like a person, with all of `Crew`, `Npc` and `Mind`
     /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
     /// - station: `Place`, `Station`, and `Printer` or `Locker` for those
@@ -39,6 +41,7 @@ components! {
         feet: Feet,
         pieces: Piece,
         crews: Crew,
+        ropes: Rope,
         npcs: Npc,
         minds: Mind,
         stations: Station,
@@ -56,15 +59,15 @@ components! {
 
 // `Radar` and `Feet` have their own way.
 whole_components!(
-    Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Npc, Mind, Station,
-    Door, Machine, Turret, Printer, Locker, Column, Obstacle, Debris, Bullet,
+    Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Rope, Npc, Mind,
+    Station, Door, Machine, Turret, Printer, Locker, Column, Obstacle, Debris, Bullet,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub on: Entity,
-    /// Index into `Layout::decks`.
+    /// Index into `Layout::decks`, or `Layout::ROOF`.
     pub deck: usize,
     pub pos: Vec2,
 }
@@ -91,8 +94,14 @@ pub struct Plan {
     pub layout: Layout,
     /// Where people can walk.
     pub nav: NavMesh,
-    /// The floor of each deck in convex pieces, for drawing it.
-    pub floors: Vec<Vec<Shape>>,
+    /// The floor of each deck in convex pieces, for drawing it, and which room each is in.
+    pub floors: Vec<Vec<(Shape, Option<usize>)>>,
+    /// What it is like up there, for walking, shooting and drawing.
+    pub roof: Option<RoofShape>,
+    /// Rungs and stairs on the outside.
+    pub outer: Vec<OuterShape>,
+    /// What is in the way of sight and bullets.
+    pub(crate) solids: Solids,
     /// What others bump into, in convex pieces.
     pub(crate) shell: Vec<Shape>,
     /// Walls of floors that are dug into something.
@@ -124,9 +133,28 @@ impl Structure {
 
     pub fn new(layout: Layout) -> Self {
         let floors = (0..layout.decks.len()).map(|deck| layout.floor(deck)).collect();
-        let (nav, shell) = (layout.nav_mesh(), layout.shell());
+        let (mut nav, shell) = (layout.nav_mesh(), layout.shell());
+        let roof = layout.roof.as_ref().map(|roof| roof.shape(&layout.outline));
+        let (beside, above) = layout.outer_floor();
+        nav.add(beside);
+        nav.add([roof.as_ref().map(RoofShape::floor).unwrap_or_default(), above].concat());
+        let outer = layout.outer_shapes();
         let tunnels = layout.burrow.as_ref().map(Burrow::tunnels);
-        Self(Arc::new(Plan { layout, nav, floors, shell, tunnels }))
+        let solids = Solids::new(&layout, roof.as_ref(), &outer, tunnels.as_ref());
+        Self(Arc::new(Plan { layout, nav, floors, roof, outer, solids, shell, tunnels }))
+    }
+
+    /// The same with another roof, for the editor. Much faster than making all of it again.
+    pub fn with_roof(&self, roof: Option<Roof>) -> Self {
+        let Plan { layout, nav, floors, outer, shell, .. } = &**self;
+        let shape = roof.as_ref().map(|roof| roof.shape(&layout.outline));
+        let layout = Layout { roof, ..layout.clone() };
+        let (mut nav, floors, shell) = (nav.without_roof(), floors.clone(), shell.clone());
+        let (_, above) = layout.outer_floor();
+        nav.add([shape.as_ref().map(RoofShape::floor).unwrap_or_default(), above].concat());
+        let (roof, outer) = (shape, outer.clone());
+        let solids = Solids::new(&layout, roof.as_ref(), &outer, None);
+        Self(Arc::new(Plan { layout, nav, floors, roof, outer, solids, shell, tunnels: None }))
     }
 }
 
@@ -194,13 +222,14 @@ impl Crew {
     }
 }
 
-/// Walks back and forth between two places, wherever they are on what it stands on. See `Mind` for enemies.
+/// Walks back and forth between two places, which can be on different things. While it can't get there, it walks
+/// around where it is. See `Mind` for enemies.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Npc {
-    pub patrol: [NavPoint; 2],
+    pub patrol: [Place; 2],
     pub target: usize,
-    /// Corners left on the way to the target. Empty before setting off.
-    pub path: Vec<NavPoint>,
+    /// To the target, usually.
+    pub route: Route,
     /// Compared to how fast its body can go.
     pub pace: f32,
     /// How many seconds they stay at each end and look around, and until which tick.

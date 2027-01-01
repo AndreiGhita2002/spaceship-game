@@ -51,6 +51,8 @@ pub struct BiomeRules {
     pub edge: Edge,
     /// Are there rocks drifting around the ship?
     pub debris: bool,
+    /// Can people breathe outside? If not, ships lose air through holes.
+    pub breathable: bool,
     /// How many exits. There are fewer if they can't all lead to different biomes.
     pub exits: RangeInclusive<u32>,
     /// Where they can lead. There has to be somewhere to go at any depth.

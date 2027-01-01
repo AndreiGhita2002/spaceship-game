@@ -8,10 +8,110 @@
     <style>
       html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
       #game { display: block; width: 100%; height: 100%; outline: none; cursor: crosshair; }
+      #notice {
+        position: fixed; top: 100px; left: 50%; transform: translateX(-50%); padding: 8px 12px;
+        box-sizing: border-box; width: max-content; max-width: 90vw;
+        background: #222; color: #ddd; font: 14px sans-serif;
+      }
+      #notice[hidden] { display: none; }
+      #notice button { margin-left: 8px; font: inherit; }
     </style>
   </head>
   <body>
     <canvas id="game" tabindex="0"></canvas>
-    <script>document.getElementById("game").focus();</script>
+    <div id="notice" role="status" hidden>
+      <span></span><button id="refresh">Refresh</button><button id="later">Later</button>
+    </div>
+    <script>
+      document.getElementById("game").focus();
+
+      // Browsers may keep this page for a while, and tabs stay open for days. So this looks whether there
+      // is a newer build: the names of the files in the page have hashes that change with each one.
+      (() => {
+        const CHECK_EVERY = 5 * 60 * 1000;
+        const CHECK_AT_MOST_EVERY = 60 * 1000;
+        // If the first answer takes longer than this, someone may be playing already.
+        const STARTING = 5 * 1000;
+
+        const notice = document.getElementById("notice");
+        const buildIn = (html) =>
+          [...new Set(html.match(/spaceship-[0-9a-f]+(_bg\.wasm|\.js)/g))].sort().join();
+        const build = buildIn(document.head.innerHTML);
+        let checked = 0;
+        let postponed = null;
+
+        /// The newest build, or null if we have it or can't find out.
+        async function newerBuild() {
+          checked = Date.now();
+          try {
+            // "reload" also replaces the page in the cache of the browser.
+            const response = await fetch(location.href, { cache: "reload" });
+            const newest = response.ok ? buildIn(await response.text()) : "";
+            return newest && newest !== build ? newest : null;
+          } catch {
+            return null;
+          }
+        }
+
+        function show(text, newest) {
+          notice.firstElementChild.textContent = text;
+          notice.hidden = false;
+          document.getElementById("later").onclick = () => {
+            postponed = newest;
+            notice.hidden = true;
+            document.getElementById("game").focus();
+          };
+        }
+
+        function offer(newest) {
+          if (newest !== postponed) {
+            show("There is a new version. Refreshing restarts your game.", newest);
+          }
+        }
+
+        /// Refreshes by itself, but only once for each build, so that it never goes on forever.
+        function refresh(newest) {
+          try {
+            const tried = JSON.parse(sessionStorage.getItem("refreshed for") ?? "[]");
+            if (!tried.includes(newest)) {
+              sessionStorage.setItem("refreshed for", JSON.stringify([...tried, newest]));
+              location.reload();
+              return;
+            }
+          } catch {
+            // Without storage we can't know whether we tried already.
+          }
+          offer(newest);
+        }
+
+        async function checkWhilePlaying() {
+          if (document.hidden || Date.now() - checked < CHECK_AT_MOST_EVERY) return;
+          const newest = await newerBuild();
+          if (newest) offer(newest);
+        }
+
+        /// The game calls this when a server refuses it for having another version.
+        window.otherVersion = async () => {
+          const newest = await newerBuild();
+          if (newest) {
+            refresh(newest);
+          } else {
+            show("The server may still be updating. Try again in a few minutes.", null);
+          }
+        };
+
+        document.getElementById("refresh").onclick = () => location.reload();
+        document.addEventListener("visibilitychange", checkWhilePlaying);
+        window.addEventListener("focus", checkWhilePlaying);
+        setInterval(checkWhilePlaying, CHECK_EVERY);
+
+        const started = Date.now();
+        newerBuild().then((newest) => {
+          if (!newest) return;
+          if (Date.now() - started < STARTING) refresh(newest);
+          else offer(newest);
+        });
+      })();
+    </script>
   </body>
 </html>
