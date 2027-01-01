@@ -174,6 +174,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Choice`s, and where things in them go. Ships always get what they `needs`. It is meant for ships of enemies as well, and the player's ship
   should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
 - Hatches and doors get narrower where their wall is too short, down to 1.5 m and 1.2 m (`Opening::fitted`). The file keeps how wide they should be.
+- Doorways on ships have sliding doors (`SlidingDoor`, from `Deck::doors`), which open by themselves for everyone alive who is close, enemies
+  too (`sliding_doors` in `systems.rs`). Closed ones stop sight, bullets, noises and light, but never anyone who walks: they aren't in the
+  navmesh. They open so early that nobody notices. They have no damage.
 - `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
   the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
 - `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.

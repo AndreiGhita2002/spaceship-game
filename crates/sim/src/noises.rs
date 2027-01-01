@@ -21,6 +21,7 @@ const HIT: f32 = 8.0;
 const HANDLING: f32 = 4.0;
 const WRENCH: f32 = 12.0;
 const BREAKING: f32 = 22.0;
+const DOOR: f32 = 6.0;
 /// From the feet to the ears, in metres.
 const TALL: f32 = 1.8;
 /// What is left of a noise behind walls, however many there are, and after each floor or ceiling.
@@ -38,6 +39,9 @@ pub enum NoiseKind {
     Handling(GunNoise),
     Wrench,
     Breaking,
+    Door {
+        opens: bool,
+    },
     Step,
     Landing,
 }
@@ -88,6 +92,9 @@ impl World {
             }
             Event::Broke { on, deck, at, by } => {
                 noise(NoiseKind::Breaking, by, (on, deck, at), None, BREAKING)
+            }
+            Event::Door { on, deck, at, opens, by } => {
+                noise(NoiseKind::Door { opens }, by, (on, deck, at), None, DOOR)
             }
             Event::Impact { .. } => return None,
         };

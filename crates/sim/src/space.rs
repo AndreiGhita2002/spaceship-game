@@ -6,8 +6,8 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 
 use crate::{
     BlockKind, Condition, DECK_HEIGHT, Door, Frame, Hatch, Layout, OUTER_RUN, OUTER_WIDTH,
-    OuterKind, OuterShape, Place, RoofShape, Slat, Stairs, StairsKind, Toughness, Tunnels, Walls,
-    World, entities::Plan, geom::ray_circle, shapes,
+    OuterKind, OuterShape, Place, RoofShape, Slat, SlidingDoor, Stairs, StairsKind, Toughness,
+    Tunnels, Walls, World, entities::Plan, geom::ray_circle, shapes,
 };
 
 /// Of the grid, in metres.
@@ -68,6 +68,7 @@ pub enum Thing {
     Segment(usize),
     /// A machine or clutter.
     Block(Slat),
+    /// Or a sliding door.
     Hatch,
     Floor,
     /// Where people can walk on it.
@@ -94,12 +95,16 @@ enum Item {
     /// Of the roof.
     Face(u32),
     Standing(u32),
+    /// The number of a sliding door.
+    Door(u32),
 }
 
 /// Everything in the way on one structure, in a grid.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Solids {
     uprights: Vec<Upright>,
+    /// Doorways, and the deck that each is on.
+    doors: Vec<(usize, Slat)>,
     /// Around everything.
     min: Vec3,
     max: Vec3,
@@ -145,6 +150,12 @@ impl Solids {
         for (i, upright) in uprights.iter().enumerate() {
             all.push((Item::Upright(i as u32), slat(&upright.shape)));
             top = top.max(upright.bottom + upright.kind.height().max(HIDING));
+        }
+        let doors = layout.decks.iter().enumerate();
+        let doors: Vec<(usize, Slat)> =
+            doors.flat_map(|(deck, floor)| floor.doors.iter().map(move |d| (deck, *d))).collect();
+        for (i, (_, door)) in doors.iter().enumerate() {
+            all.push((Item::Door(i as u32), slat(door)));
         }
         if let Some(roof) = roof {
             for (i, face) in roof.faces().iter().enumerate() {
@@ -193,6 +204,7 @@ impl Solids {
         let bottom = Layout::deck_z(layout.decks.len().saturating_sub(1));
         Self {
             uprights,
+            doors,
             min: min.extend(bottom - SURFACE_DEPTH - 0.01),
             max: max.extend(top + 0.01),
             size,
@@ -224,6 +236,8 @@ struct Piece<'a> {
     plan: &'a Plan,
     walls: Option<&'a Walls>,
     doors: Vec<(usize, &'a Door)>,
+    /// How far open each sliding door is.
+    sliding: Vec<f32>,
 }
 
 impl World {
@@ -242,12 +256,19 @@ impl World {
                     plan: structure,
                     walls: entities.walls.get(on),
                     doors: Vec::new(),
+                    // Doorways without a door are open.
+                    sliding: vec![1.0; structure.solids.doors.len()],
                 }
             })
             .collect();
         for (_, (door, place)) in (&entities.doors, &entities.places).join() {
             if let Some(piece) = pieces.iter_mut().find(|piece| piece.on == place.on) {
                 piece.doors.push((place.deck, door));
+            }
+        }
+        for (_, (door, place)) in (&entities.sliding_doors, &entities.places).join() {
+            if let Some(piece) = pieces.iter_mut().find(|piece| piece.on == place.on) {
+                piece.sliding[door.number as usize] = door.open;
             }
         }
         Space { world: self, base: *base, pieces }
@@ -643,6 +664,19 @@ impl Piece<'_> {
                 }
                 if let Some(far) = item.raycast(ray.from, ray.dir) {
                     ray.meet(far, Thing::OnRoof, Layout::ROOF);
+                }
+            }
+            Item::Door(index) => {
+                let (deck, shape) = &self.plan.solids.doors[index as usize];
+                if open.is_some_and(|open| *deck < open) {
+                    return;
+                }
+                let floor = Layout::deck_z(*deck);
+                let top = floor + ray.height(BlockKind::Hatch, self.is_closed(open));
+                for panel in SlidingDoor::panels(shape, self.sliding[index as usize]) {
+                    if let Some(far) = panel.raycast_box(ray.from, ray.dir, floor, top) {
+                        ray.meet(far, Thing::Hatch, *deck);
+                    }
                 }
             }
             Item::Upright(index) => {

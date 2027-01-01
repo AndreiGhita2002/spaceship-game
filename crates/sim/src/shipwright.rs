@@ -595,6 +595,16 @@ fn build_walls(
             let at = |along: f32| wall.ends[0] + wall.along() * along;
             deck.wall([0.0, wall.length()], [false; 2], curve, &Vec::from_iter(gap), at);
             finish(deck);
+            // Each piece of a curve made its own door, but together they are only one.
+            if let [.., before, last] = deck.doors[..]
+                && let [[start, joint], [next, end]] = [before, last].map(|door| door.ends())
+                && i > 0
+                && walls[i - 1].bend != 0.0
+                && joint.distance(next) < SAME
+            {
+                deck.doors.truncate(deck.doors.len() - 2);
+                deck.doors.push(Slat::between(start, end, last.half.y * 2.0));
+            }
             continue;
         }
         let (start, along, length) = (wall.ends[0], wall.along(), wall.length());
@@ -683,7 +693,8 @@ pub(crate) fn place_in_hull(
 fn gap(opening: &Opening, wall: &Edge, from: f32, to: f32) -> Gap {
     match opening.kind {
         OpeningKind::Window => Gap::Window(from, to),
-        OpeningKind::Door | OpeningKind::Hatch => Gap::Door(from, to),
+        OpeningKind::Door => Gap::Door(from, to),
+        OpeningKind::Hatch => Gap::Open(from, to),
         OpeningKind::Screen { camera, facing } => {
             Gap::Monitor(from, to, camera, wall.along().perp_dot(facing) > 0.0)
         }

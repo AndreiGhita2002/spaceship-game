@@ -344,6 +344,8 @@ pub struct Deck {
     pub screens: Vec<Screen>,
     pub stations: Vec<StationSpot>,
     pub hatches: Vec<Hatch>,
+    /// Doorways, along their wall. On ships, they have sliding doors in them: `SlidingDoor`.
+    pub doors: Vec<Slat>,
     pub displays: Vec<Display>,
     pub panels: Vec<Panel>,
     /// Ceiling lights, or lamp posts where there is no ceiling.
@@ -440,9 +442,13 @@ const BREACH_HEIGHT: f32 = 0.4;
 const EDGE: f32 = 0.01;
 /// How far an open hatch reaches out of the hull.
 const RAMP_LENGTH: f32 = 2.0;
+/// Of sliding doors, so that they fit into walls.
+const DOOR_THICKNESS: f32 = 0.08;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Gap {
+    /// For hatches.
+    Open(f32, f32),
     Door(f32, f32),
     Window(f32, f32),
     /// Like a window with the picture of a camera. On the left?
@@ -450,7 +456,7 @@ pub(crate) enum Gap {
     /// Low, to hide behind.
     Low(f32, f32),
 }
-use Gap::{Door, Low, Monitor, Window};
+use Gap::{Door, Low, Monitor, Open, Window};
 
 /// Of the demo ship, at the bow on the starboard side.
 const CURVE: f32 = 4.0;
@@ -892,7 +898,7 @@ impl Deck {
         deck.wall_x(10.0, [-6.0, 6.0 - CURVE], [true, false], &[]);
         deck.wall_x(-10.0, [-6.0, 6.0], corners, &[Window(-2.0, 2.0)]);
         deck.wall_y(-6.0, [-10.0, 10.0], corners, &[Window(-4.0, -1.0), Window(4.0, 7.0)]);
-        deck.wall_y(6.0, [-10.0, 10.0 - CURVE], [true, false], &[Door(3.0, 5.6)]);
+        deck.wall_y(6.0, [-10.0, 10.0 - CURVE], [true, false], &[Open(3.0, 5.6)]);
         deck.segments.extend(Self::curve().segments);
         let hatch = Rect::new(vec2(5.85, 3.0), vec2(6.15, 5.6));
         deck.hatches.push(Hatch { rect: hatch, outwards: Vec2::X });
@@ -1022,11 +1028,15 @@ impl Deck {
         };
         let mut cursor = from;
         for gap in gaps {
-            let (Door(start, end) | Window(start, end) | Low(start, end) | Monitor(start, end, ..)) =
-                *gap;
+            let (Open(start, end)
+            | Door(start, end)
+            | Window(start, end)
+            | Low(start, end)
+            | Monitor(start, end, ..)) = *gap;
             add(cursor, start, BlockKind::Wall);
             match *gap {
-                Door(..) => {}
+                Open(..) => {}
+                Door(..) => self.doors.push(Slat::between(at(start), at(end), DOOR_THICKNESS)),
                 Window(..) => _ = add(start, end, BlockKind::Window),
                 Low(..) => _ = add(start, end, BlockKind::Cover),
                 Monitor(_, _, camera, left) => {

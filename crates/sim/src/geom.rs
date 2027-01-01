@@ -97,6 +97,11 @@ impl Slat {
         Self { middle: a.midpoint(b), along, half: Vec2::new(length, width) * 0.5 }
     }
 
+    /// The middles of both ends, along it.
+    pub fn ends(&self) -> [Vec2; 2] {
+        [-1.0, 1.0].map(|side| self.middle + self.along * self.half.x * side)
+    }
+
     /// The same as a `Rect`, if it isn't slanted.
     pub(crate) fn straight(&self) -> Option<Rect> {
         let half = if self.along.y.abs() < 1e-6 {

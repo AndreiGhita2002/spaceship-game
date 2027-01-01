@@ -12,8 +12,8 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use sim::{
     Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Finish, FloorKind, Frame, Hatch, Join,
     Layout, LightKind, Machine, MachineKind, Material, Mood, NavMesh, NavPoint, OUTER_RUN,
-    OUTER_WIDTH, OuterKind, OuterShape, RUNG_WIDTH, Rect, Rng, Segment, Ship, Slat, Stairs,
-    StairsKind, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, WallKind, World,
+    OUTER_WIDTH, OuterKind, OuterShape, RUNG_WIDTH, Rect, Rng, Segment, Ship, Slat, SlidingDoor,
+    Stairs, StairsKind, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, WallKind, World,
     megastructure,
 };
 
@@ -511,6 +511,17 @@ impl Scene {
         for (_, (door, place)) in (&entities.doors, &entities.places).join() {
             if place.on == ship && place.deck == index {
                 self.add_hatch(door, z, layer);
+            }
+        }
+        for (_, (door, place)) in (&entities.sliding_doors, &entities.places).join() {
+            if place.on == ship && place.deck == index {
+                let height = closed.unwrap_or(BlockKind::Hatch.shown_height());
+                for panel in SlidingDoor::panels(&door.shape, door.open) {
+                    let size = (panel.half * 2.0).extend(height);
+                    let (at, turn) = (panel.middle.extend(z), panel.along.to_angle());
+                    let color = vec3(0.3, 0.5, 0.52);
+                    self.solid_cubes.push(worn(0.4, instance(at, size, turn, color, layer)));
+                }
             }
         }
         for (entity, (station, place)) in (&entities.stations, &entities.places).join() {

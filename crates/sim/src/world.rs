@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Anatomy, Body, BodyPlan, Crew, Door, Edge, Entities, EntitiesPatch, Feet, Frame, Gates, HANDS,
     Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc, Parts, Place, Printer, Radar,
-    Route, SectorNode, Ship, Shooting, Station, StationKind, Structure, TICK_RATE, Turret, Walls,
-    creatures, debris,
+    Route, SectorNode, Ship, Shooting, SlidingDoor, Station, StationKind, Structure, TICK_RATE,
+    Turret, Walls, creatures, debris,
     input::{Event, PlayerInput},
     maze::Maze,
     megastructure::Biome,
@@ -492,6 +492,7 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
     let ship = entities.spawn();
     // After those of the walls.
     let mut gates = layout.segments().count() as u32..;
+    let mut doors = 0..;
     for (deck, floor) in layout.decks.iter().enumerate() {
         for spot in &floor.stations {
             let station = entities.spawn();
@@ -507,6 +508,12 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
             let door = entities.spawn();
             entities.insert(door, Place { on: ship, deck, pos: hatch.rect.center() });
             entities.insert(door, Door { hatch: *hatch, gate, opening: false, open: 0.0 });
+        }
+        for (shape, number) in floor.doors.iter().zip(doors.by_ref()) {
+            let door = entities.spawn();
+            entities.insert(door, Place { on: ship, deck, pos: shape.middle });
+            let shape = *shape;
+            entities.insert(door, SlidingDoor { shape, number, opening: false, open: 0.0 });
         }
         for spot in &floor.machines {
             let machine = entities.spawn();
@@ -542,7 +549,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 11;
+    const PROTOCOL: u32 = 12;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -592,10 +599,13 @@ impl Simulation for World {
             | Event::Gun { person, .. }
             | Event::Landed { person }
             | Event::Repair { person, .. }
-            | Event::Broke { by: Some(person), .. } => {
+            | Event::Broke { by: Some(person), .. }
+            | Event::Door { by: Some(person), .. } => {
                 self.entities.crews.get(*person).and_then(|crew| crew.player)
             }
-            Event::Impact { .. } | Event::Broke { by: None, .. } => None,
+            Event::Impact { .. } | Event::Broke { by: None, .. } | Event::Door { by: None, .. } => {
+                None
+            }
         }
     }
 

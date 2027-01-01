@@ -128,6 +128,14 @@ pub enum Event {
         at: Vec3,
         by: Option<Entity>,
     },
+    /// A sliding door started to open or to close. Someone made it open.
+    Door {
+        on: Entity,
+        deck: usize,
+        at: Vec3,
+        opens: bool,
+        by: Option<Entity>,
+    },
     /// A ship hit something. `pos` is on its hull, in its frame, and `severity` is 0..1.
     Impact {
         ship: Entity,

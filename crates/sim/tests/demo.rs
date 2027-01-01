@@ -88,9 +88,11 @@ fn world() -> (World, Entity) {
     (world, me)
 }
 
+/// Doors open and close all the time, which has tests of its own.
 fn run(world: &mut World, ticks: u32, input: PlayerInput) -> Vec<Event> {
     let inputs = BTreeMap::from([(P1, input)]);
-    (0..ticks).flat_map(|_| world.step(&inputs)).collect()
+    let events = (0..ticks).flat_map(|_| world.step(&inputs));
+    events.filter(|event| !matches!(event, Event::Door { .. })).collect()
 }
 
 fn walk(x: f32, y: f32) -> PlayerInput {
@@ -1349,7 +1351,7 @@ fn crouching_in_a_jump_lunges_and_then_takes_a_while_to_get_up() {
     let mut lowest = f32::MAX;
     while !world.in_control(me) {
         let shots = world.step(&BTreeMap::from([(P1, all.clone())]));
-        let landed = |event: &Event| matches!(event, Event::Landed { .. });
+        let landed = |e: &Event| matches!(e, Event::Landed { .. } | Event::Door { .. });
         assert!(shots.iter().all(landed) || world.in_control(me));
         let head = part(&world, me, "head");
         lowest = lowest.min(

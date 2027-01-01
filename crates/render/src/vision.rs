@@ -81,8 +81,9 @@ pub struct LightMaps {
 }
 
 struct DeckMaps {
-    /// Which of its hatches were closed.
+    /// Which of its hatches were closed, and how far its sliding doors were open, in steps.
     closed: Vec<bool>,
+    doors: Vec<u8>,
     /// Of all walls of what it belongs to.
     walls: Vec<Condition>,
     /// For the lights that were needed so far, as there can be hundreds.
@@ -101,12 +102,25 @@ impl LightMaps {
                 .filter(|(_, (_, place))| (place.on, place.deck) == (*on, *deck))
                 .map(|(_, (door, _))| door.blocks_sight())
                 .collect();
+            let doors = (&world.entities.sliding_doors, &world.entities.places).join();
+            // Only in a few steps, as all lights of the deck are worked out again for each.
+            let step = |open: f32| match open {
+                0.0 => 0,
+                1.0 => 4,
+                _ => 1 + (open * 3.0) as u8,
+            };
+            let doors: Vec<u8> = doors
+                .filter(|(_, (_, place))| (place.on, place.deck) == (*on, *deck))
+                .map(|(_, (door, _))| step(door.open))
+                .collect();
             let layout = &world.entities.structures[*on].layout;
             let walls: Vec<_> = world.entities.walls[*on].conditions(layout).collect();
             let known = self.decks.get(&(*on, *deck));
-            if known.is_none_or(|known| known.closed != closed || known.walls != walls) {
+            if known.is_none_or(|known| {
+                known.closed != closed || known.doors != doors || known.walls != walls
+            }) {
                 let maps = BTreeMap::new();
-                self.decks.insert((*on, *deck), DeckMaps { closed, walls, maps });
+                self.decks.insert((*on, *deck), DeckMaps { closed, doors, walls, maps });
                 changed = true;
             }
             let known = self.decks.get_mut(&(*on, *deck)).expect("it was just added");
