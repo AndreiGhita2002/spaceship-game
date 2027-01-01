@@ -237,8 +237,6 @@ pub struct Floorplan {
     pub roof: Roof,
     /// Every ship has at least these. A kind can be in it more than once.
     pub needs: Vec<RoomKind>,
-    /// Nothing is put into rooms because of their kind, apart from lights: only what is in the floorplan is there.
-    pub by_hand: bool,
 }
 
 /// There are walls along the hull and around all rooms. Rooms next to each other share a wall. What is left
@@ -256,7 +254,7 @@ pub struct DeckPlan {
     pub mounts: Vec<Mount>,
     /// Placed by hand. What rooms get because of their kind is put around them.
     pub props: Vec<Prop>,
-    /// Also placed by hand. Rooms with any of these in them get nothing else because of their kind.
+    /// Also placed by hand.
     pub fittings: Vec<Fitting>,
 }
 
@@ -357,6 +355,9 @@ pub struct RoomPlan {
     pub finish: Option<Finish>,
     /// `None` looks like its `FloorKind` usually does.
     pub floor: Option<Material>,
+    /// Only what is in the floorplan is in it, and lights. Otherwise it gets what belongs into its kind of room, around
+    /// what is there already.
+    pub handmade: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -463,6 +464,7 @@ impl Floorplan {
                 .collect(),
             finish: None,
             floor: None,
+            handmade: false,
         };
         let open = |kind, x, y, width| Opening { kind, at: vec2(x, y), width };
         let mount = |kind, x, y| Mount { kind, at: vec2(x, y) };
@@ -629,7 +631,6 @@ impl Floorplan {
             ],
             roof: Roof::default(),
             needs: vec![Bridge, Engineering, LifeSupport, Medbay, Quarters, Gunnery, Gunnery],
-            by_hand: false,
         }
     }
 }

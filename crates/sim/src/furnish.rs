@@ -4,8 +4,8 @@
 use glam::{Vec2, vec2};
 
 use crate::{
-    BlockKind, Deck, Display, DisplayKind, Floorplan, Layout, MachineKind, MachineSpot, Panel,
-    Prop, PropKind, Rect, Rng, RoomKind, Slat, StationKind, StationSpot, WALL_THICKNESS,
+    BlockKind, Deck, Display, DisplayKind, Fitting, Floorplan, Layout, MachineKind, MachineSpot,
+    Panel, Prop, PropKind, Rect, Rng, RoomKind, Slat, StationKind, StationSpot, WALL_THICKNESS,
     shapes::{self, encloses},
 };
 
@@ -15,10 +15,14 @@ const AISLE: f32 = 1.0;
 const TO_WALL: f32 = 0.02;
 /// Places to try, in metres.
 const STEP: f32 = 0.25;
+/// How many of these there are at most along a room, so more than 50 m.
+const MOST_STEPS: f32 = 200.0;
 const TRIES: usize = 60;
 /// One ceiling light is enough for this many square metres, and no room has more than `MOST_LIGHTS`.
 const LIT_AREA: f32 = 30.0;
 const MOST_LIGHTS: usize = 3;
+/// How often to try again to fill a room.
+const ATTEMPTS: u64 = 10;
 
 /// A room that is being filled.
 struct Furnisher {
@@ -30,7 +34,7 @@ struct Furnisher {
     clear: Vec<Slat>,
 }
 
-/// Puts nothing into rooms that somebody has done by hand, apart from lights.
+/// Puts nothing into handmade rooms, apart from lights.
 pub(crate) fn furnish(layout: &mut Layout, plan: &Floorplan, rng: &mut Rng) -> Result<(), String> {
     let mut turrets: Vec<(u8, usize, Vec2)> = Vec::new();
     for (number, deck) in layout.decks.iter().enumerate() {
@@ -50,26 +54,76 @@ pub(crate) fn furnish(layout: &mut Layout, plan: &Floorplan, rng: &mut Rng) -> R
         let mut clear = doors(deck);
         let here = stairs.iter().filter(|s| s.upper_deck == number || s.upper_deck + 1 == number);
         clear.extend(here.map(|stairs| Slat::from(stairs.rect.grow(AISLE))));
+        // What was placed by hand.
+        clear.extend(deck.displays.iter().map(|display| Slat::from(display.rect)));
+        let reach = Vec2::splat(AISLE);
+        clear.extend(
+            deck.stations
+                .iter()
+                .map(|station| Slat::from(Rect::new(station.pos - reach, station.pos + reach))),
+        );
+        let fittings = plan.decks[number].fittings.iter();
+        let machines = fittings.filter(|f| matches!(f, Fitting::Machine(_))).map(Fitting::shape);
+        let solid: Vec<Slat> = deck.props.iter().map(|prop| prop.shape).chain(machines).collect();
         for room in 0..deck.rooms.len() {
-            let mut furnisher = Furnisher {
-                // Each has its own, so that changing one room leaves the others as they are.
-                rng: Rng::of(seed, (number as u64) << 32 | room as u64),
-                outline: deck.rooms[room].outline.clone(),
-                solid: deck.props.iter().map(|prop| prop.shape).collect(),
+            let outline = deck.rooms[room].outline.clone();
+            // The rest can't be in the way of anything.
+            let near = |slats: &[Slat]| -> Vec<Slat> {
+                let near = slats
+                    .iter()
+                    .filter(|slat| !shapes::far_apart(&slat.grow(AISLE * 2.0).corners(), &outline));
+                near.copied().collect()
+            };
+            let (solid, clear) = (near(&solid), near(&clear));
+            // Each has its own, so that changing one room leaves the others as they are.
+            let furnisher = |attempt: u64| Furnisher {
+                rng: Rng::of(seed, attempt << 48 | (number as u64) << 32 | room as u64),
+                outline: outline.clone(),
+                solid: solid.clone(),
                 clear: clear.clone(),
             };
             let kind = deck.rooms[room].kind;
-            let fittings = &plan.decks[number].fittings;
-            let done = fittings.iter().any(|f| encloses(&furnisher.outline, f.at()));
-            if !plan.by_hand && !done {
-                fill(&mut furnisher, deck, kind, (number, &mut turrets))
-                    .ok_or(format!("there is no space for everything in the {kind:?}"))?;
+            let mut filled = furnisher(0);
+            if !plan.decks[number].rooms.get(room).is_some_and(|room| room.handmade) {
+                // Only this room again, as in large ships there is always one that doesn't work at once.
+                let before = Before::new(deck, &turrets);
+                let done = (0..ATTEMPTS).find_map(|attempt| {
+                    before.restore(deck, &mut turrets);
+                    let mut furnisher = furnisher(attempt);
+                    fill(&mut furnisher, deck, kind, (number, &mut turrets)).map(|()| furnisher)
+                });
+                filled = done.ok_or(format!("there is no space for everything in the {kind:?}"))?;
             }
+            let furnisher = filled;
             let lights = furnisher.lights();
             deck.lights.extend(lights);
         }
     }
     Ok(())
+}
+
+/// How much there was on a deck before something was added.
+struct Before {
+    counts: [usize; 5],
+    turrets: Vec<(u8, usize, Vec2)>,
+}
+
+impl Before {
+    fn new(deck: &Deck, turrets: &[(u8, usize, Vec2)]) -> Self {
+        let Deck { props, stations, displays, machines, panels, .. } = deck;
+        let counts = [props.len(), stations.len(), displays.len(), machines.len(), panels.len()];
+        Self { counts, turrets: turrets.to_vec() }
+    }
+
+    fn restore(&self, deck: &mut Deck, turrets: &mut Vec<(u8, usize, Vec2)>) {
+        let [props, stations, displays, machines, panels] = self.counts;
+        deck.props.truncate(props);
+        deck.stations.truncate(stations);
+        deck.displays.truncate(displays);
+        deck.machines.truncate(machines);
+        deck.panels.truncate(panels);
+        turrets.clone_from(&self.turrets);
+    }
 }
 
 /// In front of and behind all gaps in the walls. They are where two segments don't meet.
@@ -223,13 +277,15 @@ impl Furnisher {
     fn places(&self, size: Vec2) -> Vec<Vec2> {
         let min = self.outline.iter().copied().reduce(Vec2::min).unwrap_or_default();
         let max = self.outline.iter().copied().reduce(Vec2::max).unwrap_or_default();
-        let count = ((max - min - size) / STEP).floor();
+        // Huge rooms don't need to be looked at as closely.
+        let step = STEP.max((max - min).max_element() / MOST_STEPS);
+        let count = ((max - min - size) / step).floor();
         if count.min_element() < 0.0 {
             return Vec::new();
         }
-        let spare = max - min - size - count * STEP;
+        let spare = max - min - size - count * step;
         let first = min + (size + spare) * 0.5;
-        let row = |y| (0..=count.x as u32).map(move |x| first + vec2(x as f32, y as f32) * STEP);
+        let row = |y| (0..=count.x as u32).map(move |x| first + vec2(x as f32, y as f32) * step);
         (0..=count.y as u32).flat_map(row).collect()
     }
 

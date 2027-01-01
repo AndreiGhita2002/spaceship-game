@@ -21,6 +21,8 @@ use crate::{
 
 /// How finely arcs are drawn, in radians.
 const STEP: f32 = 0.05;
+/// Pixels for each metre, zoomed out as far as possible: enough for ships that are kilometres long.
+const SMALLEST: f32 = 0.1;
 pub const SELECTED: Color32 = Color32::from_rgb(255, 210, 60);
 const HULL: Color32 = Color32::from_rgb(205, 210, 220);
 const SCREEN: Color32 = Color32::from_rgb(90, 240, 200);
@@ -71,7 +73,7 @@ impl View {
     /// Keeps the place under the cursor where it is.
     pub fn zoom(&mut self, by: f32, around: Pos2) {
         let before = self.to_plan(around);
-        self.scale = (self.scale * by).clamp(4.0, 400.0);
+        self.scale = (self.scale * by).clamp(SMALLEST, 400.0);
         self.center += before - self.to_plan(around);
     }
 
@@ -81,7 +83,7 @@ impl View {
         let size = bounds.size().max(Vec2::ONE);
         self.center = bounds.center();
         let scale = (self.rect.width() / size.x).min(self.rect.height() / size.y) * 0.85;
-        self.scale = scale.clamp(4.0, 400.0);
+        self.scale = scale.clamp(SMALLEST, 400.0);
     }
 }
 
@@ -164,7 +166,8 @@ impl Brush<'_> {
             self.view.to_plan(self.view.rect.left_bottom()),
             self.view.to_plan(self.view.rect.right_top()),
         );
-        let step = [step, 1.0, 5.0].into_iter().find(|s| s * self.view.scale > 7.0).unwrap_or(10.0);
+        let step = [step, 1.0, 5.0, 10.0, 50.0, 100.0];
+        let step = step.into_iter().find(|s| s * self.view.scale > 7.0).unwrap_or(500.0);
         let color = |at: f32| match at {
             _ if at.abs() < 1e-3 => Color32::from_gray(75),
             _ if (at / 5.0 - (at / 5.0).round()).abs() < 1e-3 => Color32::from_gray(55),
@@ -390,6 +393,7 @@ impl Brush<'_> {
                 [only] => format!("{:?}", only.kind),
                 several => several.iter().map(name).collect::<Vec<_>>().join("\n"),
             };
+            let text = if room.handmade { format!("{text}\nhandmade") } else { text };
             let text = match room.floor.filter(|_| painting) {
                 Some(material) => format!("{text}\n{material:?}"),
                 None => text,
@@ -695,7 +699,9 @@ impl Brush<'_> {
 
     /// How long something is, in a corner of the canvas.
     pub fn ruler(&self) {
-        let metres = [1.0, 2.0, 5.0, 10.0].into_iter().find(|m| m * self.view.scale > 50.0);
+        let metres = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0]
+            .into_iter()
+            .find(|m| m * self.view.scale > 50.0);
         let metres = metres.unwrap_or(20.0);
         let start = self.view.rect.left_bottom() + vec2(12.0, -12.0);
         let end = pos2(start.x + metres * self.view.scale, start.y);

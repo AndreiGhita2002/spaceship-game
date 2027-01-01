@@ -95,7 +95,7 @@ impl Eye {
                 _ => zoom = 1.15_f32.powf(delta.y),
             }
         }
-        self.half_height = (self.half_height / zoom).clamp(2.0, 120.0);
+        self.half_height = (self.half_height / zoom).clamp(2.0, 2000.0);
     }
 
     /// The floor follows the mouse. `by` is in metres on the screen, with y down.

@@ -847,12 +847,28 @@ fn the_generator_can_be_switched_off() {
         ship.decks.iter().map(count).sum::<usize>()
     };
     assert!(things(&mut stage) > 0);
-    stage.press("Only what I place");
-    assert!(stage.editor.document.plan.by_hand);
+    stage.press("Handmade");
+    let rooms = |stage: &Stage| -> Vec<bool> {
+        let decks = &stage.editor.document.plan.decks;
+        decks.iter().flat_map(|deck| &deck.rooms).map(|room| room.handmade).collect()
+    };
+    assert_eq!(rooms(&stage), [true; 5]);
     assert_eq!(things(&mut stage), 0);
     stage.editor.tool = fitting("Helm");
     stage.click(vec2(0.0, 9.0));
     assert_eq!(things(&mut stage), 1);
+
+    // Each room has its own switch, and becomes handmade when something is placed in it.
+    stage.press("Generated");
+    assert_eq!(rooms(&stage), [false; 5]);
+    stage.click(vec2(0.0, 9.5));
+    assert_eq!(rooms(&stage), [true, false, false, false, false]);
+    assert!(stage.shows("Bridge\nhandmade"));
+    stage.editor.tool = Tool::Select;
+    stage.editor.select(Selection::Outline(BRIDGE));
+    // The one in the properties is drawn last.
+    stage.press("Generated");
+    assert_eq!(rooms(&stage), [false; 5]);
 }
 
 #[test]
@@ -875,6 +891,17 @@ fn what_would_be_placed_is_shown_at_the_cursor() {
         stage.editor.tool = tool;
         assert_eq!(count(&mut stage), without + 1, "{text}");
         assert!(stage.editor.document.plan == before);
+    }
+}
+
+#[test]
+fn ships_of_any_size_fit_into_the_view() {
+    let mut plan = document::new_plan();
+    plan.outline.iter_mut().for_each(|corner| corner.at *= 100.0);
+    let mut stage = Stage::new(editor(plan), [1400, 900]);
+    stage.press("Fit");
+    for corner in &stage.editor.document.plan.outline {
+        assert!(stage.editor.view.rect.contains(stage.at(corner.at)), "{}", corner.at);
     }
 }
 

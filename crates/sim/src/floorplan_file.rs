@@ -49,9 +49,11 @@ fn add_outer_ways(plan: &mut Value) -> Result<(), String> {
 
 fn add_fittings(plan: &mut Value) -> Result<(), String> {
     for deck in list(plan, "decks")? {
+        for room in list(deck, "rooms")? {
+            room["handmade"] = false.into();
+        }
         deck["fittings"] = Value::Array(Vec::new());
     }
-    plan["by_hand"] = false.into();
     Ok(())
 }
 

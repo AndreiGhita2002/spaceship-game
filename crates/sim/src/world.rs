@@ -350,7 +350,7 @@ impl World {
         }
         if let Some(walls) = self.entities.walls.get(on) {
             for (number, _) in walls.0.iter().enumerate().filter(|(_, health)| **health == 0) {
-                gates.open(number as u16);
+                gates.open(number as u32);
             }
         }
         gates
@@ -360,7 +360,7 @@ impl World {
     /// there is one, for example from a ramp onto a surface. From then on they move with that one.
     pub fn walk(&self, from: Place, step: Vec2) -> Place {
         let structure = &self.entities.structures[from.on];
-        let to = from.at(structure.nav.walk(from.point(), step, self.gates(from.on)));
+        let to = from.at(structure.nav.walk(from.point(), step, &self.gates(from.on)));
         let goal = from.pos + step;
         if to.pos.distance(goal) < 1e-3 {
             return to;
@@ -372,7 +372,7 @@ impl World {
             .filter(|(on, _)| *on != from.on)
             .find_map(|(on, (frame, structure))| {
                 let point =
-                    structure.nav.floor_at(frame.to_local(goal), STEP_HEIGHT, self.gates(on))?;
+                    structure.nav.floor_at(frame.to_local(goal), STEP_HEIGHT, &self.gates(on))?;
                 Some(Place { on, deck: point.deck, pos: point.pos })
             })
             .unwrap_or(to)
@@ -491,7 +491,7 @@ impl World {
 fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
     let ship = entities.spawn();
     // After those of the walls.
-    let mut gates = layout.segments().count() as u16..;
+    let mut gates = layout.segments().count() as u32..;
     for (deck, floor) in layout.decks.iter().enumerate() {
         for spot in &floor.stations {
             let station = entities.spawn();

@@ -471,6 +471,7 @@ pub fn add_room(plan: &mut Floorplan, deck: usize, points: &[Vec2]) -> Option<us
         can_be: Vec::new(),
         finish: None,
         floor: None,
+        handmade: false,
     });
     stitch(plan, deck);
     Some(plan.decks[deck].rooms.len() - 1)

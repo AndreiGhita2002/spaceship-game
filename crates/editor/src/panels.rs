@@ -141,18 +141,28 @@ impl Editor {
             for fitting in Fitting::all() {
                 let hint = match fitting {
                     Fitting::Station(_) => {
-                        "People stand here to use it. The generator then leaves the room alone."
+                        "People stand here to use it. The room becomes handmade."
                     }
                     Fitting::Display(_) => {
-                        "Lies on the floor. R turns it. The generator then leaves the room alone."
+                        "Lies on the floor. R turns it. The room becomes handmade."
                     }
-                    Fitting::Machine(_) => "R turns it. The generator then leaves the room alone.",
+                    Fitting::Machine(_) => "R turns it. The room becomes handmade.",
                 };
                 tool(ui, Tool::Fitting(fitting), fitting_name(&fitting), hint);
             }
         });
-        ui.checkbox(&mut self.document.plan.by_hand, "Only what I place")
-            .on_hover_text("Nothing is put into rooms because of their kind, apart from lights. Otherwise only rooms with something from \"In rooms\" are left alone.");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("All rooms:");
+            for (handmade, name) in [(false, "Generated"), (true, "Handmade")] {
+                let hint = "On all decks. Each room also has this in its properties.";
+                let mut rooms = self.document.plan.decks.iter().flat_map(|deck| &deck.rooms);
+                let on = rooms.clone().next().is_some() && rooms.all(|r| r.handmade == handmade);
+                if ui.selectable_label(on, name).on_hover_text(hint).clicked() {
+                    let rooms = self.document.plan.decks.iter_mut().flat_map(|d| &mut d.rooms);
+                    rooms.for_each(|room| room.handmade = handmade);
+                }
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("Outside:");
             for kind in OuterKind::ALL {
@@ -297,8 +307,15 @@ impl Editor {
             OutlineId::RoofPart(part) => self.part_properties(ui, part),
             OutlineId::Room { deck, room } => {
                 ui.heading(format!("Room {room}"));
-                ui.label("The seed picks one of these:");
                 let room = &mut self.document.plan.decks[deck].rooms[room];
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut room.handmade, false, "Generated")
+                        .on_hover_text("Gets what belongs into it, around what you place");
+                    ui.selectable_value(&mut room.handmade, true, "Handmade")
+                        .on_hover_text("Only what you place is in it, and lights");
+                });
+                ui.separator();
+                ui.label("The seed picks one of these:");
                 choices(ui, &mut room.can_be);
                 ui.label(if room.can_be.is_empty() {
                     "With none of them it is a corridor, and stays empty."

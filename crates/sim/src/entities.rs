@@ -249,7 +249,7 @@ pub struct Station {
 pub struct Door {
     pub hatch: Hatch,
     /// Its number in the navmesh.
-    pub gate: u16,
+    pub gate: u32,
     /// Is it opening or open, or closing or closed?
     pub opening: bool,
     /// 0 is closed, 1 is open.

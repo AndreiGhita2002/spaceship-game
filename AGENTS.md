@@ -124,6 +124,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Walking (`walk`), finding a way (`path`), the height of the floor and changing decks all use it.
   It is where the middle of a body can be, so it stays `AGENT_RADIUS` away from walls. Only
   `Layout::nav_mesh` knows how to make it from the layout. See it with `--nav`.
+  Ships can have any size (`tests/huge.rs`), so don't add limits on how many walls or rooms there are, and keep in mind that some have thousands.
   Polygons can have `gates`, and can only be walked on while all of them are open. Each hatch and each segment of
   wall is one, which opens when it is destroyed (`World::gates`).
   Walls and clutter are `Block`s, which are rectangles turned any way (`Slat`). Ask `Space` about them (see Lines): those of the `Layout`
@@ -180,8 +181,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   A new kind of room needs an entry there, in `RoomKind::finish` and in `recipe` in `decor.rs`.
 - Whatever is enclosed by walls and isn't a room is a corridor (`corridors.rs`), and so are rooms without any choice. The first ones are worked
   out from the walls and never saved. In a `Deck` they come after the rooms of the floorplan, which keep their numbers. The editor shows them fainter.
-- `Fitting`s (`DeckPlan::fittings`) are stations, displays, batteries and life support placed by hand. `furnish.rs` leaves rooms with any of them
-  alone, apart from lights, and with `Floorplan::by_hand` all rooms. A seat or display for a turret needs that turret. `Prop`s that are lockers get
+- `Fitting`s (`DeckPlan::fittings`) are stations, displays, batteries and life support placed by hand. Rooms are either generated or
+  `RoomPlan::handmade`: `furnish.rs` only puts lights into those. The editor makes rooms handmade when such a thing is placed in them. A seat or display for a turret needs that turret. `Prop`s that are lockers get
   their station by themselves. Displays can't be turned freely, as they are a `Rect`.
 - `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
 - Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.

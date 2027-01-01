@@ -279,15 +279,19 @@ impl Roof {
     /// The widest edge, and the largest items.
     pub const WIDEST: f32 = 20.0;
     pub const LOWEST_PART: f32 = 0.1;
-    pub const MOST_PARTS: usize = 32;
-    pub const MOST_ITEMS: usize = 64;
+    /// Larger roofs can have more, in proportion to their area.
+    const MOST_PARTS: usize = 32;
+    const MOST_ITEMS: usize = 64;
+    const AREA_FOR_MOST: f32 = 300.0;
 
     /// Everything that is wrong with it on a hull, and where.
     pub fn problems(&self, hull: &[Vec2]) -> Vec<(RoofPlace, String)> {
         let mut found = Vec::new();
         let mut add = |at, text: String| found.push((at, text));
-        if self.parts.len() > Self::MOST_PARTS || self.items.len() > Self::MOST_ITEMS {
-            let (parts, items) = (Self::MOST_PARTS, Self::MOST_ITEMS);
+        let size = (shapes::area(hull).abs() / Self::AREA_FOR_MOST).max(1.0);
+        let [parts, items] =
+            [Self::MOST_PARTS, Self::MOST_ITEMS].map(|most| (most as f32 * size) as usize);
+        if self.parts.len() > parts || self.items.len() > items {
             let text = format!("a roof can have {parts} raised parts and {items} items at most");
             // The shape takes too long with any number of them.
             return vec![(RoofPlace::Hull, text)];

@@ -328,7 +328,7 @@ fn someone_can_walk_from_the_hut_into_every_maze() {
         let nav = &world.entities.structures[platform].nav;
         let from = NavPoint { deck: 0, pos: Vec2::ZERO };
         for (_, _, place) in world.enemies() {
-            let path = nav.path(from, place.point(), Gates::CLOSED);
+            let path = nav.path(from, place.point(), &Gates::CLOSED);
             assert!(path.is_some_and(|path| path.last().unwrap().pos.distance(place.pos) < 0.1));
         }
     }

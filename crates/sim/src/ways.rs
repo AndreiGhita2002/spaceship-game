@@ -277,7 +277,7 @@ impl World {
             }
             // Not before the next corner can be reached in a straight line, or they get stuck at this one.
             if !crosses {
-                let end = nav.walk(here.point(), next.pos - here.pos, self.gates(here.on));
+                let end = nav.walk(here.point(), next.pos - here.pos, &self.gates(here.on));
                 if !self.is_near(here.at(end), next, 0.02) {
                     break;
                 }
@@ -312,7 +312,7 @@ impl World {
         // Someone could be hanging beside a floor.
         let is_on_floor = || {
             let nav = &self.entities.structures[to.on].nav;
-            let floor = nav.locate(to.point(), self.gates(to.on));
+            let floor = nav.locate(to.point(), &self.gates(to.on));
             floor.is_some_and(|(_, pos)| pos.distance(to.pos) < OFF_FLOOR)
         };
         let goal = (otherwise == Otherwise::Stroll || is_on_floor()).then_some(to);
@@ -379,7 +379,7 @@ impl World {
         let mut search = Search { grounds, start: from.pos, reached: vec![None; count] };
         let locate = |place: Place| {
             let ground = search.grounds.iter().find(|ground| ground.on == place.on)?;
-            let (polygon, pos) = ground.nav.locate(place.point(), ground.gates)?;
+            let (polygon, pos) = ground.nav.locate(place.point(), &ground.gates)?;
             Some((ground.first + polygon, pos))
         };
         let Some((start, start_pos)) = locate(from) else { return (search, None) };
@@ -454,7 +454,7 @@ impl World {
                     if apart(area, *bounds) {
                         continue;
                     }
-                    let near = other_nav.within(box_in(frame, onto, *bounds), *other_gates);
+                    let near = other_nav.within(box_in(frame, onto, *bounds), other_gates);
                     let floor = |pos: Vec2, height: f32| {
                         let at = onto.to_local(frame.to_world(pos.extend(height)));
                         let on_it = near.iter().find(|i| {
@@ -464,7 +464,7 @@ impl World {
                         });
                         on_it.map(|i| (*i, at.truncate()))
                     };
-                    nav.rim(area, *gates, |polygon, pos, out, height| {
+                    nav.rim(area, gates, |polygon, pos, out, height| {
                         if floor(pos + out * 0.01, height).is_none() {
                             return false;
                         }

@@ -265,9 +265,6 @@ impl Floorplan {
         layout.stairs = self.stairs.clone();
         layout.outer_ways = self.outer_ways.clone();
         layout.roof = Some(self.roof.clone());
-        if layout.segments().count() + 32 > Gates::MAX {
-            return Err("there are too many walls".into());
-        }
         furnish(&mut layout, self, &mut rng)?;
         is_reachable(&layout, &self.decks.iter().map(|d| d.rooms.len()).collect::<Vec<_>>())?;
         Ok(layout)
@@ -375,8 +372,8 @@ impl Floorplan {
 
     /// What each room is, for all decks in order.
     fn choose_rooms(&self, rng: &mut Rng) -> Result<Vec<RoomKind>, String> {
-        let rooms = self.decks.iter().flat_map(|deck| &deck.rooms);
-        let options: Vec<&[Choice]> = rooms.map(|room| &room.can_be[..]).collect();
+        let rooms = || self.decks.iter().flat_map(|deck| &deck.rooms);
+        let options: Vec<&[Choice]> = rooms().map(|room| &room.can_be[..]).collect();
         let mounts = self.decks.iter().flat_map(|deck| &deck.mounts);
         let turrets = mounts.filter(|m| matches!(m.kind, MachineKind::Turret(_))).count();
         let count = |kinds: &[RoomKind], kind| kinds.iter().filter(|k| **k == kind).count();
@@ -386,7 +383,9 @@ impl Floorplan {
         for _ in 0..DRAWS {
             let kinds: Vec<RoomKind> = options.iter().map(|options| draw(options, rng)).collect();
             // Without a turret, gunners have nothing to do.
-            let useful = self.by_hand || count(&kinds, RoomKind::Gunnery) <= turrets;
+            let gunneries = rooms().zip(&kinds);
+            let gunneries = gunneries.filter(|(r, k)| !r.handmade && **k == RoomKind::Gunnery);
+            let useful = gunneries.count() <= turrets;
             if useful && needs.iter().all(|kind| count(&kinds, *kind) >= needed(*kind)) {
                 return Ok(kinds);
             }
@@ -672,7 +671,7 @@ fn is_reachable(layout: &Layout, number_of_rooms: &[usize]) -> Result<(), String
                 let light = floor.lights.iter().find(|at| shapes::encloses(&room.outline, **at));
                 let (Some(start), Some(light)) = (start, light) else { continue };
                 let to = NavPoint { deck, pos: *light };
-                if nav.path(nav.nearest(start), nav.nearest(to), Gates::CLOSED).is_none() {
+                if nav.path(nav.nearest(start), nav.nearest(to), &Gates::CLOSED).is_none() {
                     let kind = room.kind;
                     if number_of_rooms.get(deck).is_some_and(|count| i >= *count) {
                         return Err(format!(

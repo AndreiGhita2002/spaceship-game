@@ -266,9 +266,9 @@ mod tests {
             for (network, (frame, layout)) in networks.iter().zip(map.floors()) {
                 let nav = Structure::new(layout).nav.clone();
                 let mut reached = vec![false; nav.polygons.len()];
-                let start = nav.floor_at(glam::Vec3::ZERO, 0.1, Gates::CLOSED).expect("a dock");
+                let start = nav.floor_at(glam::Vec3::ZERO, 0.1, &Gates::CLOSED).expect("a dock");
                 let number = |at: Vec2| {
-                    let there = nav.floor_at(at.extend(0.0), 0.1, Gates::CLOSED);
+                    let there = nav.floor_at(at.extend(0.0), 0.1, &Gates::CLOSED);
                     there.unwrap_or_else(|| panic!("{seed}: no floor at {at}"));
                     nav.polygon_at(NavPoint { deck: 0, pos: at }).unwrap()
                 };

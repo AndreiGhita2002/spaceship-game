@@ -222,6 +222,7 @@ mod tests {
             can_be: vec![Choice { kind: RoomKind::Cargo, weight: 1.0 }],
             finish: None,
             floor: None,
+            handmade: false,
         });
         Floorplan {
             outline: square(Vec2::splat(-10.0), Vec2::splat(10.0)),

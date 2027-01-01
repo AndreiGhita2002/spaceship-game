@@ -32,7 +32,7 @@ pub struct NavPoint {
 pub struct NavPolygon {
     pub deck: usize,
     /// Can only be entered while all of these are open.
-    pub gates: Vec<u16>,
+    pub gates: Vec<u32>,
     /// Convex, and counter-clockwise when seen from above. In the space of its `Frame`.
     pub corners: Vec<Vec3>,
 }
@@ -48,25 +48,30 @@ pub struct NavLink {
 
 /// Which gates of a mesh are open. The mesh itself never changes. Gates are hatches, and pieces of
 /// wall that can be destroyed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Gates([u64; Self::MAX / 64]);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gates {
+    all: bool,
+    /// A bit for each, as far as the last one that is open. So it is empty most of the time.
+    open: Vec<u64>,
+}
 
 impl Gates {
-    /// How many there can be on one thing.
-    pub const MAX: usize = 512;
-    pub const CLOSED: Self = Self([0; Self::MAX / 64]);
-    pub const OPEN: Self = Self([u64::MAX; Self::MAX / 64]);
+    pub const CLOSED: Self = Self { all: false, open: Vec::new() };
+    pub const OPEN: Self = Self { all: true, open: Vec::new() };
 
-    pub fn open(&mut self, gate: u16) {
-        if let Some(some) = self.0.get_mut(usize::from(gate) / 64) {
-            *some |= 1 << (gate % 64);
+    pub fn open(&mut self, gate: u32) {
+        let place = gate as usize / 64;
+        if place >= self.open.len() {
+            self.open.resize(place + 1, 0);
         }
+        self.open[place] |= 1 << (gate % 64);
     }
 
     pub(crate) fn lets_into(&self, polygon: &NavPolygon) -> bool {
-        polygon.gates.iter().all(|gate| {
-            self.0.get(usize::from(*gate) / 64).is_some_and(|some| some >> (gate % 64) & 1 == 1)
-        })
+        let is_open = |gate: &u32| {
+            self.open.get(*gate as usize / 64).is_some_and(|some| some >> (gate % 64) & 1 == 1)
+        };
+        self.all || polygon.gates.iter().all(is_open)
     }
 }
 
@@ -162,8 +167,15 @@ impl NavMesh {
         if polygons.is_empty() {
             return;
         }
-        // Those with a grid are never ships.
-        assert!(self.grid.is_none(), "the grid doesn't know them");
+        if self.grid.take().is_some() {
+            // It only knows those that it was made of.
+            let all = [std::mem::take(&mut self.polygons), polygons].concat();
+            (self.polygons, self.links, self.grid) = {
+                let Self { polygons, links, grid, .. } = Self::new(all);
+                (polygons, links, grid)
+            };
+            return;
+        }
         let old = self.polygons.len();
         self.polygons.extend(polygons);
         self.links.resize(self.polygons.len(), Vec::new());
@@ -205,11 +217,11 @@ impl NavMesh {
 
     #[cfg(test)]
     pub fn polygon_at(&self, at: NavPoint) -> Option<usize> {
-        self.locate(at, Gates::CLOSED).map(|(i, _)| i)
+        self.locate(at, &Gates::CLOSED).map(|(i, _)| i)
     }
 
     /// The polygon under a place, or else the closest one on that deck, and the closest point on it.
-    pub(crate) fn locate(&self, at: NavPoint, gates: Gates) -> Option<(usize, Vec2)> {
+    pub(crate) fn locate(&self, at: NavPoint, gates: &Gates) -> Option<(usize, Vec2)> {
         if self.grid.is_some() {
             for reach in [0.5, 4.0, 32.0] {
                 let area = Rect { min: at.pos, max: at.pos }.grow(reach);
@@ -226,7 +238,7 @@ impl NavMesh {
     fn closest(
         &self,
         at: NavPoint,
-        gates: Gates,
+        gates: &Gates,
         among: impl Iterator<Item = usize>,
     ) -> Option<(usize, Vec2)> {
         let polygons = among.map(|i| (i, &self.polygons[i]));
@@ -247,16 +259,16 @@ impl NavMesh {
 
     /// The closest place to stand on the same deck, but not in a gate.
     pub fn nearest(&self, at: NavPoint) -> NavPoint {
-        self.locate(at, Gates::CLOSED).map_or(at, |(_, pos)| NavPoint { pos, ..at })
+        self.locate(at, &Gates::CLOSED).map_or(at, |(_, pos)| NavPoint { pos, ..at })
     }
 
     /// Height of the floor, or of the closest bit of it.
     pub fn height(&self, at: NavPoint) -> f32 {
-        self.locate(at, Gates::OPEN).map_or(0.0, |(i, pos)| self.polygons[i].height(pos))
+        self.locate(at, &Gates::OPEN).map_or(0.0, |(i, pos)| self.polygons[i].height(pos))
     }
 
     /// The floor at exactly this place, if there is one at about this height.
-    pub fn floor_at(&self, pos: Vec3, tolerance: f32, gates: Gates) -> Option<NavPoint> {
+    pub fn floor_at(&self, pos: Vec3, tolerance: f32, gates: &Gates) -> Option<NavPoint> {
         let found = self.at(pos.xy()).find(|polygon| {
             gates.lets_into(polygon)
                 && polygon.contains(pos.xy())
@@ -279,7 +291,7 @@ impl NavMesh {
     }
 
     /// The ledge at this place, for someone at this height.
-    pub fn ledge_at(&self, at: NavPoint, height: f32, gates: Gates) -> Option<&Ledge> {
+    pub fn ledge_at(&self, at: NavPoint, height: f32, gates: &Gates) -> Option<&Ledge> {
         self.ledges.iter().find(|Ledge { area, .. }| {
             area.deck == at.deck
                 && gates.lets_into(area)
@@ -289,7 +301,7 @@ impl NavMesh {
     }
 
     /// The highest floor under a point, and its height.
-    pub fn floor_below(&self, pos: Vec3, gates: Gates) -> Option<(NavPoint, f32)> {
+    pub fn floor_below(&self, pos: Vec3, gates: &Gates) -> Option<(NavPoint, f32)> {
         self.at(pos.xy())
             .filter(|polygon| gates.lets_into(polygon) && polygon.contains(pos.xy()))
             .map(|polygon| {
@@ -307,7 +319,7 @@ impl NavMesh {
     }
 
     /// The numbers of those polygons that are at least partly in a box.
-    pub(crate) fn within(&self, (min, max): (Vec3, Vec3), gates: Gates) -> Vec<usize> {
+    pub(crate) fn within(&self, (min, max): (Vec3, Vec3), gates: &Gates) -> Vec<usize> {
         let near = |polygon: &NavPolygon| {
             let corners = || polygon.corners.iter().copied();
             let low = corners().fold(Vec3::INFINITY, Vec3::min);
@@ -322,7 +334,7 @@ impl NavMesh {
     pub(crate) fn rim(
         &self,
         area: (Vec3, Vec3),
-        gates: Gates,
+        gates: &Gates,
         mut found: impl FnMut(usize, Vec2, Vec2, f32) -> bool,
     ) {
         /// Between places, and between those that are of use, in metres.
@@ -362,7 +374,7 @@ impl NavMesh {
     }
 
     /// Moves along the floor, sliding along its edges. Anyone not on the floor is first put back.
-    pub fn walk(&self, from: NavPoint, step: Vec2, gates: Gates) -> NavPoint {
+    pub fn walk(&self, from: NavPoint, step: Vec2, gates: &Gates) -> NavPoint {
         if let Some(grounds) = &self.grounds {
             return NavPoint { pos: grounds.walk(from.pos, step), ..from };
         }
@@ -432,7 +444,7 @@ impl NavMesh {
 
     /// Corners to walk to, one after the other, to get to `to` by a short way. The last one is `to`,
     /// or the closest place to it. `None` if there is no way.
-    pub fn path(&self, from: NavPoint, to: NavPoint, gates: Gates) -> Option<Vec<NavPoint>> {
+    pub fn path(&self, from: NavPoint, to: NavPoint, gates: &Gates) -> Option<Vec<NavPoint>> {
         let start = self.locate(from, gates)?;
         let goal = self.locate(to, gates)?;
         let (start_pos, goal_pos) = (start.1, goal.1);
@@ -445,7 +457,7 @@ impl NavMesh {
         &self,
         (start, from): (usize, Vec2),
         (goal, to): (usize, Vec2),
-        gates: Gates,
+        gates: &Gates,
     ) -> Option<Vec<NavLink>> {
         /// Lengths in millimetres, because floats can't be sorted.
         fn mm(length: f32) -> u64 {
@@ -638,7 +650,7 @@ mod tests {
         for corner in path {
             for _ in 0..2000 {
                 let left = corner.pos - at.pos;
-                at = nav.walk(at, left.clamp_length_max(0.05), Gates::CLOSED);
+                at = nav.walk(at, left.clamp_length_max(0.05), &Gates::CLOSED);
                 if at.pos.distance(corner.pos) < 0.01 {
                     break;
                 }
@@ -655,7 +667,7 @@ mod tests {
         let mut at = NavPoint { deck: 0, pos: vec2(5.0, 0.0) };
         for i in 0..2000 {
             let ahead = at.pos.perp().normalize();
-            at = nav.walk(at, ahead * 0.05, Gates::CLOSED);
+            at = nav.walk(at, ahead * 0.05, &Gates::CLOSED);
             let radius = at.pos.length();
             assert!((3.9..=6.001).contains(&radius), "left the ring at {i}: {at:?}");
             let slope = at.pos.y / radius;
@@ -664,7 +676,7 @@ mod tests {
         // The way to the other side bends around the hole.
         let (from, to) = (vec2(5.0, 0.0), vec2(-5.0, 0.1));
         let path = nav
-            .path(NavPoint { deck: 0, pos: from }, NavPoint { deck: 0, pos: to }, Gates::CLOSED)
+            .path(NavPoint { deck: 0, pos: from }, NavPoint { deck: 0, pos: to }, &Gates::CLOSED)
             .unwrap();
         let mut length = 0.0;
         let mut last = from;
@@ -686,7 +698,7 @@ mod tests {
         };
         for _ in 0..1000 {
             let (from, to) = (place(), place());
-            let path = nav.path(from, to, Gates::CLOSED).unwrap();
+            let path = nav.path(from, to, &Gates::CLOSED).unwrap();
             let end = follow(&nav, from, &path);
             assert!(
                 end.pos.distance(to.pos) < 0.02,
@@ -708,7 +720,7 @@ mod tests {
             if i % 40 == 0 {
                 dir = Vec2::from_angle(rng.range(0.0, TAU));
             }
-            let next = nav.walk(at, dir * 0.07, Gates::CLOSED);
+            let next = nav.walk(at, dir * 0.07, &Gates::CLOSED);
             assert!(next.pos.distance(at.pos) < 0.08, "jumped from {at:?} to {next:?}");
             at = next;
             decks[at.deck] = true;
@@ -721,13 +733,31 @@ mod tests {
     }
 
     #[test]
+    fn large_meshes_can_grow() {
+        let strip = |from: usize, to: usize| {
+            let square = |i: usize| {
+                let corner = |x: usize, y: f32| Vec3::new((i + x) as f32, y, 0.0);
+                let corners = vec![corner(0, 0.0), corner(1, 0.0), corner(1, 1.0), corner(0, 1.0)];
+                NavPolygon { deck: 0, gates: Vec::new(), corners }
+            };
+            (from..to).map(square).collect::<Vec<_>>()
+        };
+        let mut nav = NavMesh::new(strip(0, LARGE + 1));
+        nav.add(strip(LARGE + 1, LARGE + 4));
+        let at = |x: usize| NavPoint { deck: 0, pos: Vec2::new(x as f32 + 0.5, 0.5) };
+        assert!(nav.grid.is_some());
+        assert_eq!(nav.polygon_at(at(LARGE + 3)), Some(LARGE + 3));
+        assert!(nav.path(at(0), at(LARGE + 3), &Gates::CLOSED).is_some());
+    }
+
+    #[test]
     fn no_way_is_not_a_path() {
         let at = |x| NavPoint { deck: 0, pos: vec2(x, 0.5) };
         let step = NavMesh::new(vec![square(0.0, 0.0), square(1.0, 0.05)]);
-        assert_eq!(step.path(at(0.5), at(1.5), Gates::CLOSED), Some(vec![at(1.5)]));
+        assert_eq!(step.path(at(0.5), at(1.5), &Gates::CLOSED), Some(vec![at(1.5)]));
         let ledge = NavMesh::new(vec![square(0.0, 0.0), square(1.0, 1.0)]);
-        assert_eq!(ledge.path(at(0.5), at(1.5), Gates::CLOSED), None);
-        assert_eq!(ledge.walk(at(0.5), Vec2::X, Gates::CLOSED), at(1.0));
+        assert_eq!(ledge.path(at(0.5), at(1.5), &Gates::CLOSED), None);
+        assert_eq!(ledge.walk(at(0.5), Vec2::X, &Gates::CLOSED), at(1.0));
     }
 
     #[test]
@@ -738,13 +768,13 @@ mod tests {
         let at = |x| NavPoint { deck: 0, pos: vec2(x, 0.5) };
         let mut open = Gates::CLOSED;
         open.open(3);
-        assert_eq!(nav.walk(at(0.5), vec2(2.0, 0.0), open), at(1.0), "it needs both");
+        assert_eq!(nav.walk(at(0.5), vec2(2.0, 0.0), &open), at(1.0), "it needs both");
         open.open(200);
-        assert_eq!(nav.walk(at(0.5), vec2(2.0, 0.0), Gates::CLOSED), at(1.0));
-        assert_eq!(nav.walk(at(0.5), vec2(2.0, 0.0), open), at(2.5));
-        assert_eq!(nav.path(at(0.5), at(2.5), Gates::CLOSED), None);
-        assert!(nav.path(at(0.5), at(2.5), open).is_some());
-        assert_eq!(nav.floor_at(at(1.5).pos.extend(0.0), 0.1, Gates::CLOSED), None);
-        assert_eq!(nav.floor_at(at(1.5).pos.extend(0.0), 0.1, open), Some(at(1.5)));
+        assert_eq!(nav.walk(at(0.5), vec2(2.0, 0.0), &Gates::CLOSED), at(1.0));
+        assert_eq!(nav.walk(at(0.5), vec2(2.0, 0.0), &open), at(2.5));
+        assert_eq!(nav.path(at(0.5), at(2.5), &Gates::CLOSED), None);
+        assert!(nav.path(at(0.5), at(2.5), &open).is_some());
+        assert_eq!(nav.floor_at(at(1.5).pos.extend(0.0), 0.1, &Gates::CLOSED), None);
+        assert_eq!(nav.floor_at(at(1.5).pos.extend(0.0), 0.1, &open), Some(at(1.5)));
     }
 }

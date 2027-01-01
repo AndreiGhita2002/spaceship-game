@@ -161,7 +161,7 @@ impl OuterShape {
             && (0.0..OUTER_WIDTH).contains(&off.dot(self.out))
     }
 
-    fn floor(&self, gate: impl Fn(usize, usize) -> u16) -> Vec<NavPolygon> {
+    fn floor(&self, gate: impl Fn(usize, usize) -> u32) -> Vec<NavPolygon> {
         if self.kind == OuterKind::Rungs {
             return Vec::new();
         }
@@ -254,7 +254,7 @@ impl Layout {
     pub(crate) fn outer_floor(&self) -> (Vec<NavPolygon>, Vec<NavPolygon>) {
         let gate = |deck: usize, hatch: usize| {
             let before: usize = self.decks[..deck].iter().map(|deck| deck.hatches.len()).sum();
-            (self.segments().count() + before + hatch) as u16
+            (self.segments().count() + before + hatch) as u32
         };
         let floors = self.outer_shapes().into_iter().flat_map(|shape| shape.floor(gate));
         floors.partition(|polygon| polygon.deck != Self::ROOF)

@@ -2,8 +2,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AGENT_RADIUS, Burrow, Condition, Finish, Gates, Ledge, Material, NavMesh, NavPolygon, OuterWay,
-    Prop, PropKind, Rect, Rng, Roof, RoomKind, Slat, Toughness, WallKind, burrow,
+    AGENT_RADIUS, Burrow, Condition, Finish, Ledge, Material, NavMesh, NavPolygon, OuterWay, Prop,
+    PropKind, Rect, Rng, Roof, RoomKind, Slat, Toughness, WallKind, burrow,
     maze::{Maze, Run},
     shapes::{self, Shape},
 };
@@ -640,9 +640,8 @@ impl Layout {
         }
         let (mut polygons, mut ledges) = (Vec::new(), Vec::new());
         let mut hatches = self.segments().count()..;
-        debug_assert!(hatches.start < Gates::MAX - 32, "too many walls");
         for (index, deck) in self.decks.iter().enumerate() {
-            let polygon = |shape: Shape, gates: &[u16], height: &dyn Fn(Vec2) -> f32| NavPolygon {
+            let polygon = |shape: Shape, gates: &[u32], height: &dyn Fn(Vec2) -> f32| NavPolygon {
                 deck: index,
                 gates: gates.to_vec(),
                 corners: shape.into_iter().map(|c| c.extend(height(c))).collect(),
@@ -693,7 +692,7 @@ impl Layout {
                 }));
             }
             for hatch in &deck.hatches {
-                let gate = hatches.next().map_or(0, |gate| gate as u16);
+                let gate = hatches.next().map_or(0, |gate| gate as u32);
                 let passage = hatch.passage();
                 let shapes = free_space(&passage.corners(), &solid);
                 polygons.extend(shapes.into_iter().map(|shape| polygon(shape, &[gate], &flat)));
@@ -727,13 +726,17 @@ impl Layout {
 
 /// Where segments of walls keep bodies out, in pieces that don't overlap, and all segments that do so
 /// there. `first` is the number of the first one.
-fn wall_zones(first: usize, walls: &[Slat]) -> Vec<(Shape, Vec<u16>)> {
-    let mut zones: Vec<(Shape, Vec<u16>)> = Vec::new();
+fn wall_zones(first: usize, walls: &[Slat]) -> Vec<(Shape, Vec<u32>)> {
+    let mut zones: Vec<(Shape, Vec<u32>)> = Vec::new();
     for (i, wall) in walls.iter().enumerate() {
-        let (gate, wall) = ((first + i) as u16, wall.corners().to_vec());
+        let (gate, wall) = ((first + i) as u32, wall.corners().to_vec());
         let mut alone = vec![wall.clone()];
         let mut next = Vec::new();
         for (zone, gates) in zones {
+            if shapes::far_apart(&zone, &wall) {
+                next.push((zone, gates));
+                continue;
+            }
             let (both, outside) = shapes::cut(&zone, &wall);
             if let Some(both) = both {
                 alone = shapes::cut_all(alone, [&zone]);
@@ -776,11 +779,20 @@ fn free_rectangles(area: Rect, solid: &[Rect]) -> Vec<Rect> {
     let (xs, ys) = (lines(0), lines(1));
     let cell = |x: usize, y: usize| Rect::new(vec2(xs[x], ys[y]), vec2(xs[x + 1], ys[y + 1]));
     let (width, height) = (xs.len() - 1, ys.len() - 1);
-    let mut free: Vec<Vec<bool>> = (0..height)
-        .map(|y| {
-            (0..width).map(|x| !solid.iter().any(|r| r.contains(cell(x, y).center()))).collect()
-        })
-        .collect();
+    let mut free = vec![vec![true; width]; height];
+    // The cells whose middles are inside.
+    let covered = |lines: &[f32], min: f32, max: f32| {
+        let middles = || lines.windows(2).map(|pair| (pair[0] + pair[1]) * 0.5);
+        let near = lines.partition_point(|line| *line < min).saturating_sub(1);
+        let from = near + middles().skip(near).take_while(|middle| *middle < min).count();
+        from..from + middles().skip(from).take_while(|middle| *middle <= max).count()
+    };
+    for r in solid {
+        let across = covered(&xs, r.min.x, r.max.x);
+        for y in covered(&ys, r.min.y, r.max.y) {
+            free[y][across.clone()].fill(false);
+        }
+    }
     let mut found = Vec::new();
     for y in 0..height {
         for x in 0..width {

@@ -885,6 +885,10 @@ fn place(
         }
         Tool::Fitting(mut fitting) => {
             fitting.move_to(at);
+            // Otherwise the generator would add the same things again.
+            if let Some(OutlineId::Room { deck, room }) = document::outline_at(plan, deck, at) {
+                plan.decks[deck].rooms[room].handmade = true;
+            }
             ObjectId::Fitting { deck, index: document::add_fitting(plan, deck, fitting) }
         }
         Tool::Stairs(kind) => {

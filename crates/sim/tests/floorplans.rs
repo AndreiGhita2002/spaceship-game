@@ -172,6 +172,7 @@ fn only_what_was_placed_by_hand_is_there() {
     map.turn();
     assert!((map.shape().half - vec2(1.3, 1.5)).length() < 1e-5);
     plan.decks[0].fittings = vec![helm, map];
+    plan.decks[0].rooms[0].handmade = true;
     let count = |plan: &Floorplan| {
         let ship = plan.build(1).unwrap();
         let all = |deck: &sim::Deck| (deck.stations.len(), deck.displays.len());
@@ -186,7 +187,24 @@ fn only_what_was_placed_by_hand_is_there() {
     assert_eq!(ship.decks[0].displays.iter().filter(|d| inside(d.rect.center())).count(), 1);
     assert!(props > 0 && ship.decks[1].stations.len() + ship.decks[0].stations.len() > 3);
 
-    plan.by_hand = true;
+    // In a generated room, the rest is put around what is there.
+    let mut mixed = plan.clone();
+    mixed.decks[0].rooms[0].handmade = false;
+    let mut air = Fitting::all()[9];
+    air.move_to(vec2(-4.0, 6.5));
+    mixed.decks[0].fittings = vec![air];
+    let ship = mixed.build(1).unwrap();
+    let displays: Vec<_> =
+        ship.decks[0].displays.iter().filter(|d| inside(d.rect.center())).collect();
+    assert_eq!(displays.len(), 4);
+    for (i, a) in displays.iter().enumerate() {
+        for b in &displays[..i] {
+            let apart = a.rect.min.cmpge(b.rect.max).any() || b.rect.min.cmpge(a.rect.max).any();
+            assert!(apart, "{a:?} {b:?}");
+        }
+    }
+
+    plan.decks.iter_mut().flat_map(|deck| &mut deck.rooms).for_each(|room| room.handmade = true);
     let (things, props, ship) = count(&plan);
     assert_eq!((things, props), ((1, 1), 0));
     assert!(ship.decks.iter().all(|deck| deck.lights.len() >= deck.rooms.len()));
@@ -208,7 +226,13 @@ fn hatches_get_narrower_in_short_walls() {
         let square = |x: f32, from: f32, to: f32| {
             vec![corner(-x, from), corner(x, from), corner(x, to), corner(-x, to)]
         };
-        let room = |outline| sim::RoomPlan { outline, can_be: vec![], finish: None, floor: None };
+        let room = |outline| sim::RoomPlan {
+            outline,
+            can_be: vec![],
+            finish: None,
+            floor: None,
+            handmade: false,
+        };
         let split = 4.0 - length;
         let opening = |kind, at, width| sim::Opening { kind, at, width };
         let deck = sim::DeckPlan {
@@ -231,10 +255,19 @@ fn hatches_get_narrower_in_short_walls() {
         let spot = |pos| nav.nearest(sim::NavPoint { deck: 0, pos });
         let (inside, ramp) = (spot(Vec2::ZERO), hatch.ramp().center());
         let ramp = sim::NavPoint { deck: 0, pos: ramp };
-        let way = nav.path(inside, ramp, sim::Gates::OPEN).unwrap();
+        let way = nav.path(inside, ramp, &sim::Gates::OPEN).unwrap();
         assert!(way.last().unwrap().pos.distance(ramp.pos) < 1e-3, "{length}: {way:?}");
     }
     assert!(with(1.2).build(1).err().unwrap().contains("wider than its wall"));
+}
+
+/// Some of them have so many pieces of floor that these are looked up in another way.
+#[test]
+fn every_ship_can_be_in_a_world() {
+    for seed in 0..40 {
+        let ship = Floorplan::demo().build(seed).unwrap();
+        World::with_ship(seed, ship).step(&Default::default());
+    }
 }
 
 #[test]
@@ -265,7 +298,7 @@ fn people_can_walk_through_the_whole_ship() {
     for (deck, floor) in ship.decks.iter().enumerate() {
         for light in &floor.lights {
             let to = nav.nearest(NavPoint { deck, pos: *light });
-            assert!(nav.path(start, to, sim::Gates::CLOSED).is_some(), "{to:?}");
+            assert!(nav.path(start, to, &sim::Gates::CLOSED).is_some(), "{to:?}");
         }
     }
 }
