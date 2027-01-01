@@ -199,6 +199,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Layout::outline` and on the large machines outside, so any shape works. Thrusters and turrets are climbed over.
 - People get out by crouching while they walk over an edge, and anything they walk against from outside. Falling, a new press on crouch
   close to the hull does it. Jumping lets go. Limbs only change how fast it goes, and NPCs don't climb.
+- TODO: figure out the vision cone while climbing: what people see who hang on the hull and face the wall. For now it is like anywhere else outside.
 - `PlayerInput::climb` is along the wall and up, because the camera turns towards the wall (`Orbit`), down to `CLIMB_ANGLE`.
 - When a ship hits something, `World::shake_off` throws people off its hull, towards the side that was hit. How hard depends on the crash and how
   close it was. Crouching braces against slow ones, and those on the other side are only pressed against the hull.
