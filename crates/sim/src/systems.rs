@@ -359,8 +359,12 @@ fn npcs(world: &mut World) {
 fn doors(world: &mut World) {
     let all: Vec<Entity> = world.entities.doors.entities().collect();
     for entity in all {
-        let blocked = world.is_blocked(entity);
         let door = &world.entities.doors[entity];
+        if door.open == f32::from(door.opening) {
+            // Most of them, and there can be hundreds.
+            continue;
+        }
+        let blocked = world.is_blocked(entity);
         let step = DT / door.kind.time();
         let open = match door.opening || (blocked && door.lets_through()) {
             true => (door.open + step).min(1.0),

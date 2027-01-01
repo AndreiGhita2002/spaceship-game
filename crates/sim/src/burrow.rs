@@ -46,6 +46,8 @@ pub struct Tunnels {
     /// How many belong to floors.
     pub inside: usize,
     grid: Grid,
+    /// Where each door can be while it moves, by its number.
+    doors: Grid,
 }
 
 /// Around a slat that is turned.
@@ -139,7 +141,8 @@ impl Burrow {
         }
         walls.extend(self.posts());
         let grid = Grid::new(&Vec::from_iter(walls.iter().map(around)));
-        Tunnels { walls, inside, grid }
+        let doors = self.doors.iter().map(|door| around(&door.reach()));
+        Tunnels { walls, inside, grid, doors: Grid::new(&Vec::from_iter(doors)) }
     }
 
     pub(crate) fn nav_mesh(&self) -> NavMesh {
@@ -284,6 +287,22 @@ impl Grounds {
     }
 }
 
+/// Like `Grid::raycast`, for a line in any direction.
+fn raycast_box(
+    grid: &Grid,
+    origin: glam::Vec3,
+    dir: glam::Vec3,
+    max: f32,
+    hit: impl Fn(usize) -> Option<f32>,
+) -> f32 {
+    let (flat, speed) = dir.truncate().normalize_and_length();
+    if speed < 1e-6 {
+        return max;
+    }
+    let hit = |i: usize| hit(i).map(|distance| distance * speed);
+    (grid.raycast(origin.truncate(), flat, max * speed, hit) / speed).min(max)
+}
+
 /// The closest point on or in a slat.
 fn closest(slat: &Slat, pos: Vec2) -> Vec2 {
     let off = Vec2::new(slat.along.x, -slat.along.y).rotate(pos - slat.middle);
@@ -304,14 +323,31 @@ impl Tunnels {
         max: f32,
         top: f32,
     ) -> f32 {
-        let (flat, speed) = dir.truncate().normalize_and_length();
-        if speed < 1e-6 {
-            return max;
-        }
-        let hit = |i: usize| {
-            self.walls[i].raycast_box(origin, dir, 0.0, top).map(|distance| distance * speed)
-        };
-        (self.grid.raycast(origin.truncate(), flat, max * speed, hit) / speed).min(max)
+        raycast_box(&self.grid, origin, dir, max, |i| {
+            self.walls[i].raycast_box(origin, dir, 0.0, top)
+        })
+    }
+
+    /// Distance to the first door, or `max`. `hit` says how far away each is now, along the same line.
+    pub(crate) fn raycast_doors(
+        &self,
+        origin: Vec2,
+        dir: Vec2,
+        max: f32,
+        hit: impl Fn(usize) -> Option<f32>,
+    ) -> f32 {
+        self.doors.raycast(origin, dir, max, hit)
+    }
+
+    /// The same for a line in any direction.
+    pub(crate) fn raycast_doors_box(
+        &self,
+        origin: glam::Vec3,
+        dir: glam::Vec3,
+        max: f32,
+        hit: impl Fn(usize) -> Option<f32>,
+    ) -> f32 {
+        raycast_box(&self.doors, origin, dir, max, hit)
     }
 
     /// The numbers of the walls that could be in this area.

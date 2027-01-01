@@ -310,14 +310,7 @@ impl World {
         for (on, (frame, structure)) in (&self.entities.frames, &self.entities.structures).join() {
             for index in 0..structure.layout.decks.len() {
                 if (self.level_z(on, index) - height).abs() < reach {
-                    let mut blocks = self.blocks(on, index);
-                    blocks.extend(self.closed_doors(on, index));
-                    pieces.push(LevelPiece {
-                        frame: frame.seen_from(base),
-                        floor: Layout::deck_z(index),
-                        blocks,
-                        tunnels: structure.tunnels.is_some().then(|| structure.clone()),
-                    });
+                    pieces.push(self.level_piece(on, index, structure, frame.seen_from(base)));
                 }
             }
         }
@@ -326,12 +319,33 @@ impl World {
 
     /// Like `level`, but only the walls of one deck, in its own frame.
     pub fn deck_level(&self, on: Entity, deck: usize) -> Level {
-        let mut blocks = self.blocks(on, deck);
-        blocks.extend(self.closed_doors(on, deck));
-        let floor = Layout::deck_z(deck);
         let structure = &self.entities.structures[on];
+        Level { pieces: vec![self.level_piece(on, deck, structure, Frame::default())] }
+    }
+
+    fn level_piece(
+        &self,
+        on: Entity,
+        deck: usize,
+        structure: &Structure,
+        frame: Frame,
+    ) -> LevelPiece {
+        let (mut blocks, mut doors) = (self.blocks(on, deck), Vec::new());
         let tunnels = structure.tunnels.is_some().then(|| structure.clone());
-        Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks, tunnels }] }
+        if let Some(burrow) = structure.layout.burrow.as_ref().filter(|_| tunnels.is_some()) {
+            // There can be hundreds, so they are looked up by where they are.
+            doors.resize(burrow.doors.len(), [None; 2]);
+            for (_, (door, place)) in (&self.entities.doors, &self.entities.places).join() {
+                if place.on == on
+                    && let Some(parts) = doors.get_mut(usize::from(door.gate))
+                {
+                    *parts = door.parts();
+                }
+            }
+        } else {
+            blocks.extend(self.closed_doors(on, deck));
+        }
+        LevelPiece { frame, floor: Layout::deck_z(deck), blocks, tunnels, doors }
     }
 
     /// Everything of hatches and doors that is in the way of sight and bullets now.
@@ -522,11 +536,18 @@ struct LevelPiece {
     blocks: Vec<Block>,
     /// With more walls, if it has `Tunnels`.
     tunnels: Option<Structure>,
+    /// And the parts of its doors, by their numbers.
+    doors: Vec<[Option<Slat>; 2]>,
 }
 
 impl LevelPiece {
     fn tunnels(&self) -> Option<&Tunnels> {
         self.tunnels.as_ref()?.tunnels.as_ref()
+    }
+
+    /// Distance to a door, by its number.
+    fn door(&self, number: usize, hit: impl Fn(&Slat) -> Option<f32>) -> Option<f32> {
+        self.doors[number].iter().flatten().filter_map(hit).reduce(f32::min)
     }
 }
 
@@ -544,8 +565,16 @@ impl Level {
             let origin = frame.to_local(origin.extend(0.0)).truncate();
             let dir = frame.turn_to_local(dir);
             let max = raycast(blocks, origin, dir, max, &stops);
-            let tunnels = piece.tunnels().filter(|_| stops(BlockKind::Wall));
-            tunnels.map_or(max, |tunnels| tunnels.raycast(origin, dir, max))
+            let Some(tunnels) = piece.tunnels() else { return max };
+            let max = match stops(BlockKind::Wall) {
+                true => tunnels.raycast(origin, dir, max),
+                false => max,
+            };
+            let hit = |i| piece.door(i, |part| part.raycast(origin, dir));
+            match stops(BlockKind::Hatch) {
+                true => tunnels.raycast_doors(origin, dir, max, hit),
+                false => max,
+            }
         })
     }
 
@@ -564,7 +593,10 @@ impl Level {
             let dir = frame.turn_to_local(dir.truncate()).extend(dir.z);
             let max = piece.tunnels().map_or(max, |tunnels| {
                 let origin = origin - Vec3::Z * floor;
-                tunnels.raycast_box(origin, dir, max, height(BlockKind::Wall))
+                let max = tunnels.raycast_box(origin, dir, max, height(BlockKind::Wall));
+                let top = height(BlockKind::Hatch);
+                let hit = |i| piece.door(i, |part| part.raycast_box(origin, dir, 0.0, top));
+                tunnels.raycast_doors_box(origin, dir, max, hit)
             });
             blocks
                 .iter()

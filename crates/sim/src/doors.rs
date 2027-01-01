@@ -83,6 +83,11 @@ impl StreetDoor {
         if self.style == DoorStyle::Heavy { self.disk() } else { 0.0 }
     }
 
+    /// All the places that any of it can be in while it opens.
+    pub(crate) fn reach(&self) -> Slat {
+        self.shape.grow(POST.x + DISK + self.swing())
+    }
+
     /// How far it or its posts are in the way on each side while it is open, from the walls.
     pub(crate) fn beside(&self) -> f32 {
         if self.style == DoorStyle::Heavy { POST.y + SUNK } else { POST.y }
@@ -203,11 +208,14 @@ impl Door {
 
     /// What is in the way of sight and bullets now.
     pub fn solid(&self) -> impl Iterator<Item = Slat> + use<> {
-        let parts = match self.kind {
+        self.parts().into_iter().flatten()
+    }
+
+    pub(crate) fn parts(&self) -> [Option<Slat>; 2] {
+        match self.kind {
             DoorKind::Hatch(hatch) => [(self.open < 0.35).then(|| hatch.rect.into()), None],
             DoorKind::Street(door) => door.parts(self.apart()),
-        };
-        parts.into_iter().flatten()
+        }
     }
 
     /// Of a heavy door: where it has swung to. People can't walk through it there either.
