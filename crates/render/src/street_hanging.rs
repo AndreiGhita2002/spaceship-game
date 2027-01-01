@@ -14,13 +14,13 @@ use crate::{
 };
 
 /// About how many metres of street there are for each thing that hangs along it.
-const APART: f32 = 16.0;
-const LIKELY: f32 = 0.35;
+const APART: f32 = 11.0;
+const LIKELY: f32 = 0.5;
 /// Of trays, which are only where cables lead to a room.
-const TRAYS: f32 = 0.8;
+const TRAYS: f32 = 0.9;
 /// The same for those that go across.
 const ACROSS_APART: f32 = 9.0;
-const ACROSS: f32 = 0.2;
+const ACROSS: f32 = 0.35;
 /// How long they are, unless there is a wall before that.
 const LENGTH: [f32; 2] = [5.0, 15.0];
 /// Nobody bumps their head.

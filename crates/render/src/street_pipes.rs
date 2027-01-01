@@ -27,7 +27,8 @@ const FOR_WIRES: u32 = 2;
 const FOR_TRAY: u32 = 4;
 const FOR_MORE: u32 = 7;
 /// How likely there are pipes in streets that lead to no room.
-const ANYWAY: f32 = 0.2;
+const ANYWAY: f32 = 0.5;
+const DUCT_ABOVE: f32 = 0.45;
 /// Half of how wide streets are, for something large to fit in.
 const WIDE: f32 = 0.44;
 /// Nothing is longer than this in one piece.
@@ -100,6 +101,8 @@ enum Lane {
     Tray,
     /// Several pipes together, instead of a duct or tray.
     Bundle,
+    /// A second tray above the other one.
+    Upper,
 }
 
 /// Those of a bundle: how high they are, how far from the wall, and how thick.
@@ -109,10 +112,13 @@ const BUNDLE: [[f32; 3]; 3] = [[0.94, 0.015, 0.05], [1.01, 0.008, 0.115], [1.145
 const WIRES: [[f32; 3]; 3] = [[0.77, 0.01, 0.045], [0.825, 0.01, 0.035], [0.87, 0.01, 0.045]];
 
 /// All that leads to rooms.
-const CABLES: u16 = 1 << Lane::Conduit as u16 | 1 << Lane::Wires as u16 | 1 << Lane::Tray as u16;
+const CABLES: u16 = 1 << Lane::Conduit as u16
+    | 1 << Lane::Wires as u16
+    | 1 << Lane::Tray as u16
+    | 1 << Lane::Upper as u16;
 
 impl Lane {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Small,
         Self::Big,
         Self::Large,
@@ -122,6 +128,7 @@ impl Lane {
         Self::Wires,
         Self::Tray,
         Self::Bundle,
+        Self::Upper,
     ];
 
     fn bit(self) -> u16 {
@@ -139,10 +146,11 @@ impl Lane {
             Self::Big => [0.74, 0.85],
             Self::Large => [0.74, 0.91],
             Self::Huge => [0.86, 1.13],
-            Self::Duct => [0.92, 1.14],
+            Self::Duct => [0.95, 1.17],
             Self::Conduit => [0.86, 0.9],
             Self::Wires => [0.77, 0.915],
             Self::Tray => [0.99, 1.05],
+            Self::Upper => [1.15, 1.21],
             Self::Bundle => [0.94, 1.22],
         }
     }
@@ -157,7 +165,7 @@ impl Lane {
             Self::Duct => [0.0, 0.12],
             Self::Conduit => [0.01, 0.04],
             Self::Wires => [0.01, 0.045],
-            Self::Tray => [0.0, 0.12],
+            Self::Tray | Self::Upper => [0.0, 0.12],
             Self::Bundle => [0.008, 0.115],
         }
     }
@@ -426,8 +434,10 @@ fn stretches(floor: &Slat, flow: &Flow, seed: u64, run: &Run) -> Vec<(f32, u16)>
             true => cables(floor, flow.at(flow.entry + past.max(0.01) * way)),
             false => 0,
         };
-        let lanes =
-            if past < 0.0 && cables == 0 { pipes(floor, flow.at(at), seed) } else { cables };
+        let lanes = match cables {
+            0 if past < 0.0 => pipes(floor, flow.at(at), seed),
+            _ => cables | duct_above(floor, cables, seed),
+        };
         match all.last_mut() {
             Some(last) if last.1 == lanes => last.0 = to,
             _ => all.push((to, lanes)),
@@ -472,38 +482,53 @@ fn cables(floor: &Slat, rooms: u32) -> u16 {
     let is_wide = floor.half.y > WIDE;
     match rooms {
         0 => 0,
-        FOR_MORE.. if is_wide => Lane::Tray.bit() | Lane::Wires.bit(),
-        FOR_TRAY.. if is_wide => Lane::Tray.bit(),
+        FOR_MORE.. if is_wide => Lane::Upper.bit() | Lane::Tray.bit() | Lane::Wires.bit(),
+        FOR_TRAY.. if is_wide => Lane::Tray.bit() | Lane::Wires.bit(),
         FOR_WIRES.. => Lane::Wires.bit(),
         _ => Lane::Conduit.bit(),
     }
 }
 
+/// Where there is no tray, some streets have a duct above their cables.
+fn duct_above(floor: &Slat, cables: u16, seed: u64) -> u16 {
+    let is_free = cables != 0 && cables & (Lane::Tray.bit() | Lane::Upper.bit()) == 0;
+    let has_it = rng_at(seed, floor.middle, 2).unit() < DUCT_ABOVE;
+    if is_free && has_it && floor.half.y > WIDE { Lane::Duct.bit() } else { 0 }
+}
+
+/// Several things above each other on most walls.
 fn pipes(floor: &Slat, mut rooms: u32, seed: u64) -> u16 {
     if rooms == 0 {
         rooms = u32::from(rng_at(seed, floor.middle, 0).unit() < ANYWAY);
     }
     let mut rng = rng_at(seed, floor.middle, 1);
-    let (kind, _, extra) = (rng.unit(), rng.unit(), rng.unit() < 0.3);
-    let extra = if extra { Lane::Small.bit() } else { 0 };
+    let (kind, second, third) = (rng.unit(), rng.unit(), rng.unit());
+    let small = if third < 0.7 { Lane::Small.bit() } else { 0 };
+    // Below something large that is higher up.
+    let middle = match second {
+        ..0.45 => Lane::Big.bit(),
+        ..0.65 => Lane::Large.bit(),
+        _ => 0,
+    };
+    let big = if second < 0.6 { Lane::Big.bit() } else { 0 };
     let is_wide = floor.half.y > WIDE;
-    // Mostly only one thing, and nothing at all on some walls.
     match rooms {
         0 => 0,
         FOR_DUCT.. if is_wide => match kind {
-            ..0.45 => Lane::Duct.bit() | extra,
-            ..0.75 => Lane::Huge.bit() | extra,
-            _ => Lane::Bundle.bit() | extra,
+            ..0.45 => Lane::Duct.bit() | middle | small,
+            ..0.7 => Lane::Huge.bit() | Lane::Small.bit(),
+            _ => Lane::Bundle.bit() | big | small,
         },
         FOR_BIG.. => match kind {
-            ..0.3 if is_wide => Lane::Duct.bit() | extra,
-            ..0.55 => Lane::Large.bit(),
-            ..0.75 => Lane::Bundle.bit(),
-            _ => Lane::Big.bit() | extra,
+            ..0.4 if is_wide => Lane::Duct.bit() | middle | small,
+            ..0.6 => Lane::Large.bit() | small,
+            ..0.85 => Lane::Bundle.bit() | big | small,
+            _ => Lane::Big.bit() | Lane::Small.bit(),
         },
         _ => match kind {
+            ..0.25 if is_wide => Lane::Duct.bit() | small,
             ..0.45 => Lane::Small.bit(),
-            ..0.75 => Lane::Big.bit(),
+            ..0.9 => Lane::Big.bit() | small,
             _ => 0,
         },
     }
@@ -1042,7 +1067,7 @@ impl Plumber<'_> {
                 Lane::Conduit | Lane::Wires | Lane::Bundle => {
                     unreachable!("those are laid one by one")
                 }
-                Lane::Tray => {
+                Lane::Tray | Lane::Upper => {
                     // Reaches to the corner itself, where the next one starts.
                     let color = accent.unwrap_or(GREY);
                     let size = vec3(length, thick, 0.015);
@@ -1065,7 +1090,7 @@ impl Plumber<'_> {
             {
                 self.valve(run.spot(middle + length * 0.2), lane);
             }
-            if matches!(lane, Lane::Big | Lane::Tray) {
+            if matches!(lane, Lane::Big | Lane::Tray | Lane::Upper) {
                 // What holds them.
                 let brackets = (length / 2.0) as usize;
                 for bracket in 0..brackets {
@@ -1346,7 +1371,14 @@ mod tests {
     fn things_on_the_same_wall_never_touch() {
         let pipes =
             [Lane::Big, Lane::Huge, Lane::Duct, Lane::Bundle].map(|lane| [Lane::Small, lane]);
-        for side in pipes.into_iter().chain([[Lane::Wires, Lane::Tray]]) {
+        for side in pipes.into_iter().chain([
+            [Lane::Big, Lane::Duct],
+            [Lane::Large, Lane::Duct],
+            [Lane::Big, Lane::Bundle],
+            [Lane::Wires, Lane::Duct],
+            [Lane::Wires, Lane::Tray],
+            [Lane::Tray, Lane::Upper],
+        ]) {
             let heights = side.iter().map(|lane| lane.heights()).collect::<Vec<_>>();
             assert!(heights.windows(2).all(|pair| pair[0][1] + 0.03 < pair[1][0]), "{heights:?}");
         }
