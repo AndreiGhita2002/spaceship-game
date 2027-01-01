@@ -12,9 +12,10 @@ pub(crate) const POST: Vec2 = Vec2::new(0.2, 0.14);
 /// Of light doors: half of how thick each panel is, and how far they are from the middle, to slide past each other.
 const PANEL: f32 = 0.03;
 const PANELS_APART: f32 = 0.035;
-/// How thick heavy doors are, and how much of that is between the posts. When open, that much sticks out further than
-/// the posts, and the rest is beside the wall.
+/// How thick heavy doors are, and how much of that is between the posts while they are shut. They move out a bit while they
+/// open. Then `SUNK` sticks out further than the posts, and the rest is beside the wall.
 const DISK: f32 = 0.22;
+const SUNK_SHUT: f32 = 0.16;
 const SUNK: f32 = 0.08;
 /// How much wider heavy doors are than the gap between the posts.
 const RIM: f32 = 0.04;
@@ -119,7 +120,8 @@ impl StreetDoor {
                 let width = self.disk();
                 let hinge = shape.middle - shape.along * width * 0.5 + shape.along.perp() * POST.x;
                 let along = Vec2::from_angle(apart * FRAC_PI_2).rotate(shape.along);
-                let middle = hinge + along * width * 0.5 + along.perp() * (DISK * 0.5 - SUNK);
+                let sunk = SUNK_SHUT + (SUNK - SUNK_SHUT) * apart;
+                let middle = hinge + along * width * 0.5 + along.perp() * (DISK * 0.5 - sunk);
                 [Some(Slat { middle, along, half: Vec2::new(width, DISK) * 0.5 }), None]
             }
         }

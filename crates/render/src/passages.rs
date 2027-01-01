@@ -304,7 +304,7 @@ impl Scene {
         const DISK: Vec3 = vec3(0.2, 0.25, 0.22);
         const BAR: Vec3 = vec3(0.55, 0.55, 0.52);
         const ARM: Vec3 = vec3(0.24, 0.25, 0.28);
-        /// Of the plates in the corners, out of the door. They end in front of its bars, which turn.
+        /// Of the plates in the corners, out of the door. Its bars go into them a bit.
         const PLATES: [f32; 2] = [-0.19, 0.05];
         let Some(leaf) = door.leaf() else { return };
         // Where the posts end, it starts.
@@ -323,14 +323,16 @@ impl Scene {
         for side in [-1.0, 1.0] {
             for up in [-1.0, 1.0] {
                 let (inwards, to_middle) = ((shape.along * -side).extend(0.0), Vec3::Z * -up);
-                let through = inwards.cross(to_middle);
-                let from = if through.dot(out) > 0.0 { PLATES[0] } else { PLATES[1] };
                 let corner = shape.middle + shape.along * side * width * 0.5;
-                let at = corner.extend(SILL + width * (0.5 + up * 0.5)) + out * from;
-                let size = vec3(leg, leg, PLATES[1] - PLATES[0]);
-                let turned = Quat::from_mat3(&Mat3::from_cols(inwards, to_middle, through));
+                let at = corner.extend(SILL + width * (0.5 + up * 0.5))
+                    + out * (PLATES[0] + PLATES[1]) * 0.5;
+                let size = vec3(leg, leg, (PLATES[1] - PLATES[0]) * 0.5);
                 let plate = instance(at, size, 0.0, FRAME * 0.85, Layer::StreetDoor);
-                self.wedges.push(Instance { rotation: turned.to_array(), ..plate });
+                // Wedges are open at the bottom, so there is one for each side.
+                for (x, y) in [(inwards, to_middle), (to_middle, inwards)] {
+                    let turned = Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y)));
+                    self.wedges.push(Instance { rotation: turned.to_array(), ..plate });
+                }
             }
         }
 

@@ -928,17 +928,17 @@ fn large_fan(made: &mut Vec<Made>, spot: Spot, up: f32, radius: f32, rng: &mut R
         let turn = part as f32 * TAU / RIM as f32;
         let length = radius * 2.0 * (PI / RIM as f32).tan() + 0.01;
         let at = vec3(turn.sin() * radius, up + turn.cos() * radius, 0.02);
-        add(Detail::Medium, tilted(spot, at, vec3(length, 0.022, 0.05), turn, GREY * 0.4));
+        add(Detail::Medium, tilted(spot, at, vec3(length, 0.022, 0.05), turn, GREY * 0.6));
     }
     // Each goes through the middle, so it is two.
     for blade in 0..BLADES {
         let turn = start + blade as f32 * PI / BLADES as f32;
         let size = vec3(radius * 0.3, 0.012, radius * 2.0 - 0.06);
-        let shape = tilted(spot, vec3(0.0, up, 0.022), size, turn, STEEL * 0.5);
+        let shape = tilted(spot, vec3(0.0, up, 0.022), size, turn, STEEL * 0.9);
         add(Detail::Low, spinning(shape, speed));
     }
     let hub = Vec3::new(radius * 0.36, 0.02, radius * 0.36);
-    let shape = tilted(spot, vec3(0.0, up, 0.022), hub, start, GREY * 0.75);
+    let shape = tilted(spot, vec3(0.0, up, 0.022), hub, start, GREY);
     add(Detail::Low, spinning(shape, speed));
 }
 
