@@ -109,8 +109,10 @@ impl Editor {
             ui.label("Wall:");
             for kind in WallKind::ALL {
                 let hint = "Makes one wall something else than the rooms next to it say";
-                tool(ui, Tool::Wall(kind), &format!("{kind:?}"), hint);
+                tool(ui, Tool::Wall(Some(kind)), wall_name(Some(kind)), hint);
             }
+            let hint = "Separates two rooms without anything in between: people walk, see and shoot through";
+            tool(ui, Tool::Wall(None), wall_name(None), hint);
         });
         ui.horizontal_wrapped(|ui| {
             for kind in MOUNTS {
@@ -134,21 +136,6 @@ impl Editor {
             for kind in StairsKind::ALL {
                 let hint = "To the deck below. R turns it.";
                 tool(ui, Tool::Stairs(kind), &format!("{kind:?}"), hint);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("In rooms:");
-            for fitting in Fitting::all() {
-                let hint = match fitting {
-                    Fitting::Station(_) => {
-                        "People stand here to use it. The room becomes handmade."
-                    }
-                    Fitting::Display(_) => {
-                        "Lies on the floor. R turns it. The room becomes handmade."
-                    }
-                    Fitting::Machine(_) => "R turns it. The room becomes handmade.",
-                };
-                tool(ui, Tool::Fitting(fitting), fitting_name(&fitting), hint);
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -268,6 +255,58 @@ impl Editor {
         }
     }
 
+    /// The room that is open: the selected one, or that of the selected thing that belongs into rooms.
+    fn open_room(&self) -> Option<(usize, usize)> {
+        let plan = &self.document.plan;
+        let id = match self.selection? {
+            Selection::Outline(id) => id,
+            Selection::Object(id @ ObjectId::Fitting { deck, .. }) => {
+                document::outline_at(plan, deck, document::object_place(plan, id)?)?
+            }
+            _ => return None,
+        };
+        match id {
+            OutlineId::Room { deck, room } => Some((deck, room)),
+            _ => None,
+        }
+    }
+
+    /// What belongs into the room that is open, by everything that it can be.
+    fn furniture(&mut self, ui: &mut Ui) {
+        let Some((deck, room)) = self.open_room() else { return };
+        let can_be = &self.document.plan.decks[deck].rooms[room].can_be;
+        let all = Fitting::all().into_iter();
+        let fitting: Vec<Fitting> =
+            all.filter(|f| can_be.iter().any(|choice| choice.kind == f.room())).collect();
+        if fitting.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label("Place in this room:");
+        ui.horizontal_wrapped(|ui| {
+            for fitting in fitting {
+                let hint = match fitting {
+                    Fitting::Station(_) => {
+                        "People stand here to use it. The room becomes handmade."
+                    }
+                    Fitting::Display(_) => {
+                        "Lies on the floor. R turns it. The room becomes handmade."
+                    }
+                    Fitting::Machine(_) => "R turns it. The room becomes handmade.",
+                };
+                let tool = Tool::Fitting(fitting);
+                let name = fitting_name(&fitting);
+                if ui.selectable_label(self.tool == tool, name).on_hover_text(hint).clicked() {
+                    // The room stays open, and R turns what is placed next.
+                    self.select(Selection::Outline(OutlineId::Room { deck, room }));
+                    self.tool = tool;
+                    self.drawing.clear();
+                    self.turns = 0;
+                }
+            }
+        });
+    }
+
     pub fn properties(&mut self, ui: &mut Ui) {
         if self.tool == Tool::Paint {
             return self.materials(ui);
@@ -281,6 +320,7 @@ impl Editor {
             Some(Selection::Object(ObjectId::RoofItem(item))) => self.item_properties(ui, item),
             Some(Selection::Object(id)) => self.object_properties(ui, id),
         }
+        self.furniture(ui);
         let hull = matches!(
             self.selection,
             None | Some(Selection::Outline(OutlineId::Hull) | Selection::Edge(_))
@@ -368,7 +408,7 @@ impl Editor {
     }
 
     fn edge_properties(&mut self, ui: &mut Ui, id: CornerId) {
-        ui.heading("Edge");
+        ui.heading("Wall");
         if let OutlineId::RoofPart(_) = id.outline {
             return self.part_edge_properties(ui, id);
         }
@@ -394,6 +434,35 @@ impl Editor {
             ui.label(format!("Radius of {:.2} m", edge.radius().abs()));
         }
         shared_with(ui, id, shared.into_iter().map(|(id, _)| id));
+        ui.separator();
+        self.wall_kind(ui, &edge);
+    }
+
+    /// Of all pieces of a wall at once.
+    fn wall_kind(&mut self, ui: &mut Ui, edge: &geometry::Edge) {
+        let (plan, deck) = (&mut self.document.plan, self.deck);
+        let name = |kind: Option<Option<WallKind>>| kind.map_or("As usual", wall_name);
+        let kinds = document::wall_kinds(plan, deck, edge);
+        let same = kinds.windows(2).all(|pair| pair[0] == pair[1]);
+        let now = kinds.first().copied().filter(|_| same);
+        // The hull has to be closed.
+        let open = (!document::is_on_hull(plan, deck, edge)).then_some(Some(None));
+        let options = [None].into_iter().chain(WallKind::ALL.map(|kind| Some(Some(kind))));
+        let mut chosen = None;
+        ComboBox::from_label("Kind").selected_text(now.map_or("Different", name)).show_ui(
+            ui,
+            |ui| {
+                for option in options.chain(open) {
+                    if ui.selectable_label(now == Some(option), name(option)).clicked() {
+                        chosen = Some(option);
+                    }
+                }
+            },
+        );
+        if let Some(kind) = chosen {
+            document::set_wall_kind(plan, deck, edge, kind);
+        }
+        ui.label("For its whole length, on this deck. The tools on the left only change it up to the next wall.");
     }
 
     fn object_properties(&mut self, ui: &mut Ui, id: ObjectId) {
@@ -459,7 +528,12 @@ impl Editor {
             ObjectId::Wall { deck, index } => {
                 ui.heading("Wall");
                 ui.label("From where it meets another wall to the next. On curves, only one short piece.");
-                one_of(ui, "Kind", &mut plan.decks[deck].walls[index].kind, &WallKind::ALL);
+                let kind = &mut plan.decks[deck].walls[index].kind;
+                ComboBox::from_label("Kind").selected_text(wall_name(*kind)).show_ui(ui, |ui| {
+                    for option in WallKind::ALL.map(Some).into_iter().chain([None]) {
+                        ui.selectable_value(kind, option, wall_name(option));
+                    }
+                });
             }
             ObjectId::Mount { deck, index } => {
                 ui.heading("Mount");
@@ -706,6 +780,15 @@ fn finish(ui: &mut Ui, finish: &mut Option<Finish>, can_be: &[Choice]) {
         one_of(ui, "Floor", &mut finish.floor, &FloorKind::ALL);
         one_of(ui, "Light", &mut finish.light, &LightKind::ALL);
         ui.add(Slider::new(&mut finish.wear, 0.0..=1.0).text("Wear"));
+    }
+}
+
+fn wall_name(kind: Option<WallKind>) -> &'static str {
+    match kind {
+        Some(WallKind::Partition) => "Partition",
+        Some(WallKind::Standard) => "Standard",
+        Some(WallKind::Reinforced) => "Reinforced",
+        None => "No wall",
     }
 }
 

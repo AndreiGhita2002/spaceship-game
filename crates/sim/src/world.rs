@@ -349,8 +349,8 @@ impl World {
     pub fn gates(&self, on: Entity) -> Gates {
         let mut gates = Gates::CLOSED;
         for (_, (door, place)) in (&self.entities.doors, &self.entities.places).join() {
-            if place.on == on && door.lets_through() {
-                gates.open(door.gate);
+            if let Some(gate) = door.gate().filter(|_| place.on == on && door.lets_through()) {
+                gates.open(gate);
             }
         }
         if let Some(walls) = self.entities.walls.get(on) {
@@ -410,7 +410,9 @@ impl World {
             .map(|(e, (station, place))| (e, place, Usable::Station(station.kind), INTERACT_RANGE));
         let doors = (&self.entities.doors, &self.entities.places)
             .join()
-            .filter(|(_, (door, place))| !self.is_behind_wall(here, door, **place))
+            .filter(|(_, (door, place))| {
+                !door.is_automatic() && !self.is_behind_wall(here, door, **place)
+            })
             .map(|(e, (door, place))| (e, place, Usable::Door, door.kind.range()));
         let pieces = (&self.entities.pieces, &self.entities.places)
             .join()
@@ -547,6 +549,7 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
     let ship = entities.spawn();
     // After those of the walls.
     let mut gates = layout.segments().count() as u32..;
+    let mut doors = 0..;
     for (deck, floor) in layout.decks.iter().enumerate() {
         for spot in &floor.stations {
             let station = entities.spawn();
@@ -562,6 +565,11 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
             let door = entities.spawn();
             entities.insert(door, Place { on: ship, deck, pos: hatch.rect.center() });
             entities.insert(door, Door::new(DoorKind::Hatch(*hatch), gate));
+        }
+        for (shape, number) in floor.doors.iter().zip(doors.by_ref()) {
+            let door = entities.spawn();
+            entities.insert(door, Place { on: ship, deck, pos: shape.middle });
+            entities.insert(door, Door::new(DoorKind::Automatic(*shape), number));
         }
         for spot in &floor.machines {
             let machine = entities.spawn();
@@ -597,7 +605,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 12;
+    const PROTOCOL: u32 = 13;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -647,10 +655,13 @@ impl Simulation for World {
             | Event::Gun { person, .. }
             | Event::Landed { person }
             | Event::Repair { person, .. }
-            | Event::Broke { by: Some(person), .. } => {
+            | Event::Broke { by: Some(person), .. }
+            | Event::Door { by: Some(person), .. } => {
                 self.entities.crews.get(*person).and_then(|crew| crew.player)
             }
-            Event::Impact { .. } | Event::Broke { by: None, .. } => None,
+            Event::Impact { .. } | Event::Broke { by: None, .. } | Event::Door { by: None, .. } => {
+                None
+            }
         }
     }
 

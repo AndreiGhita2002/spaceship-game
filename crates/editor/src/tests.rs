@@ -582,6 +582,102 @@ fn walls_and_floors_are_painted() {
 }
 
 #[test]
+fn rooms_can_be_next_to_each_other_without_a_wall() {
+    let mut stage = Stage::small();
+    // Painted on both sides, and with a door, which doesn't matter any more.
+    stage.editor.tool = Tool::Paint;
+    stage.click_with(vec2(4.0, 0.0), Modifiers::SHIFT);
+    let before = stage.editor.document.plan.clone();
+    let rooms = before.decks[0].rooms.len();
+    stage.editor.tool = Tool::Wall(None);
+    stage.click(vec2(1.0, -5.0));
+    assert_eq!(stage.editor.problems(), []);
+    let plan = stage.editor.document.plan.clone();
+    assert_eq!((plan.decks[0].walls.len(), plan.decks[0].walls[0].kind), (1, None));
+    assert!(plan.decks[0].materials.len() < before.decks[0].materials.len());
+    let ship = plan.build(1).unwrap();
+    assert!(ship.decks[0].segments.iter().all(|s| (s.middle() - vec2(1.0, -5.0)).length() > 1.0));
+    assert!(ship.decks[0].rooms.len() >= rooms);
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, before);
+    // Not in the hull.
+    let wall = sim::WallChoice { at: vec2(7.0, -5.0), kind: None };
+    stage.editor.document.plan.decks[0].walls.push(wall);
+    stage.frame(Vec::new());
+    let problems = stage.editor.problems();
+    assert!(problems.iter().any(|p| p.text.contains("hull needs a wall")), "{problems:?}");
+}
+
+#[test]
+fn walls_of_the_selected_room_are_selected_with_a_click() {
+    for zoom in [1.0, 20.0] {
+        let mut stage = Stage::small();
+        // Both rooms have this wall, so it is the one of the room that was selected.
+        for (room, inside) in [(1, vec2(0.0, -4.4)), (2, vec2(2.0, -4.4))] {
+            stage.editor.view.center = vec2(1.0, -4.5);
+            stage.editor.view.scale = 20.0 * zoom;
+            stage.editor.selection = None;
+            stage.click(inside);
+            let outline = OutlineId::Room { deck: 0, room };
+            assert_eq!(stage.editor.selection, Some(Selection::Outline(outline)));
+            // Not only in the middle of it.
+            for x in [0.94, 1.0, 1.06] {
+                stage.click(vec2(x, -4.6));
+                let Some(Selection::Edge(id)) = stage.editor.selection else {
+                    panic!("{zoom} {room} {x}: {:?}", stage.editor.selection);
+                };
+                assert_eq!(id.outline, outline);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_kind_of_a_selected_wall_is_in_the_panel() {
+    use sim::WallKind::*;
+    let mut stage = Stage::small();
+    let chosen = |stage: &Stage| -> Vec<_> {
+        stage.editor.document.plan.decks[0].walls.iter().map(|wall| wall.kind).collect()
+    };
+    // Behind the bridge, where the wall between the other two rooms meets it. One of them isn't at it.
+    let other = sim::WallChoice { at: vec2(1.0, 5.0), kind: Some(Partition) };
+    stage.editor.document.plan.decks[0].walls.push(other);
+    stage.click(vec2(3.0, 8.0));
+    stage.click(vec2(4.0, 6.0));
+    let before = stage.editor.document.plan.clone();
+    for (from, to, kind) in
+        [("As usual", "Reinforced", Some(Reinforced)), ("Reinforced", "No wall", None)]
+    {
+        stage.press(from);
+        stage.press(to);
+        assert_eq!(chosen(&stage), [Some(Partition), kind, kind]);
+        assert_eq!(stage.editor.problems(), []);
+    }
+    let ship = stage.editor.document.plan.build(1).unwrap();
+    let there = |s: &&sim::Segment| s.ends.iter().all(|end| (end.y - 6.0).abs() < 0.01);
+    assert_eq!(ship.decks[0].segments.iter().filter(there).count(), 0);
+    // One step to undo for each.
+    stage.key(Key::Z, Modifiers::COMMAND);
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, before);
+    // The marks don't hide the wall, and pieces can differ.
+    stage.click(vec2(4.0, 6.0));
+    stage.press("As usual");
+    stage.press("Partition");
+    stage.editor.document.plan.decks[0].walls[1].kind = Some(Standard);
+    stage.press("Different");
+    stage.press("As usual");
+    assert_eq!(chosen(&stage), [Some(Partition)]);
+    // The hull can't be left out.
+    stage.click(vec2(3.0, -2.0));
+    stage.click(vec2(7.0, 2.0));
+    let Some(Selection::Edge(id)) = stage.editor.selection else { panic!() };
+    let plan = &stage.editor.document.plan;
+    let edge = crate::document::edge(plan, id).unwrap();
+    assert!(crate::document::is_on_hull(plan, 0, &edge));
+}
+
+#[test]
 fn paint_survives_walls_that_do_not_work_for_a_while() {
     let mut stage = Stage::small();
     stage.editor.tool = Tool::Paint;
@@ -699,7 +795,8 @@ fn random_input_breaks_nothing() {
                         Tool::Room,
                         Tool::Opening(OpeningKind::Hatch),
                         Tool::Opening(OpeningKind::ALL[3]),
-                        Tool::Wall(sim::WallKind::Partition),
+                        Tool::Wall(Some(sim::WallKind::Partition)),
+                        Tool::Wall(None),
                         Tool::Mount(MachineKind::Camera(0)),
                         Tool::Stairs(sim::StairsKind::Ladder),
                         Tool::Outer(sim::OuterKind::Stairs),
@@ -708,7 +805,7 @@ fn random_input_breaks_nothing() {
                         Tool::Cut,
                         Tool::Fitting(Fitting::all()[rng.below(12) as usize]),
                         Tool::Fitting(Fitting::all()[rng.below(12) as usize]),
-                    ][rng.below(13) as usize];
+                    ][rng.below(14) as usize];
                     stage.editor.binding = rng.below(3) == 0;
                 }
             }
@@ -787,6 +884,30 @@ fn what_is_left_between_rooms_is_a_corridor_in_the_game() {
 fn fitting(name: &str) -> Tool {
     let find = |f: &Fitting| crate::panels::fitting_name(f) == name;
     Tool::Fitting(Fitting::all().into_iter().find(find).unwrap())
+}
+
+#[test]
+fn furniture_is_offered_for_the_room_that_is_open() {
+    let mut stage = Stage::small();
+    (0..3).for_each(|_| _ = stage.frame(Vec::new()));
+    assert!(!stage.shows("Helm") && !stage.shows("Battery") && stage.shows("Crate"));
+    stage.editor.select(Selection::Outline(BRIDGE));
+    assert!(stage.shows("Helm") && stage.shows("Radar map") && !stage.shows("Battery"));
+    stage.press("Helm");
+    assert_eq!(stage.editor.tool, fitting("Helm"));
+    stage.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(stage.editor.selection, Some(Selection::Outline(BRIDGE)), "it is still there");
+    // And then the next one.
+    stage.click(vec2(0.0, 9.0));
+    stage.press("Flight display");
+    stage.click(vec2(0.0, 7.0));
+    assert_eq!(stage.editor.document.plan.decks[0].fittings.len(), 2);
+    // Rooms that can be several things get everything for them.
+    let choice = sim::Choice { kind: RoomKind::Engineering, weight: 1.0 };
+    stage.editor.document.plan.decks[0].rooms[0].can_be.push(choice);
+    assert!(stage.shows("Helm") && stage.shows("Battery") && !stage.shows("Gun controls"));
+    stage.editor.select(Selection::Outline(OutlineId::Hull));
+    assert!(!stage.shows("Place in this room:"));
 }
 
 #[test]
@@ -918,8 +1039,17 @@ fn pictures() {
     };
     stage.click(vec2(3.0, 8.0));
     take(&mut stage, "room.png");
+    stage.click(vec2(3.0, 6.0));
+    stage.press("As usual");
+    take(&mut stage, "wall.png");
+    stage.press("As usual");
     stage.editor.select(Selection::Object(ObjectId::Prop { deck: 0, index: 0 }));
     take(&mut stage, "prop.png");
+    stage.editor.tool = Tool::Wall(None);
+    stage.click(vec2(1.0, -5.0));
+    take(&mut stage, "no-wall.png");
+    std::fs::write(folder.join("no-wall.json"), stage.editor.document.plan.to_file()).unwrap();
+    stage.key(Key::Z, Modifiers::COMMAND);
     for (name, x, y) in [
         ("Helm", 0.0, 7.2),
         ("Flight display", 0.0, 9.0),
@@ -1075,7 +1205,8 @@ fn in_game_pictures() {
     }
     stage.editor.ship_view.roof = false;
     // Another document must not lose the GPU.
-    stage.press("Example");
+    stage.press("Ships");
+    stage.press("freighter");
     assert!(stage.editor.ship_view.is_connected());
     stage.editor.mode = Mode::Game;
     (0..40).for_each(|_| _ = stage.frame(Vec::new()));
@@ -1095,9 +1226,39 @@ fn in_game_pictures() {
 fn another_document_keeps_the_settings_of_the_view() {
     let mut stage = Stage::small();
     stage.editor.ship_view.roof = true;
-    stage.press("Example");
+    stage.press("Ships");
+    stage.press("freighter");
     assert_eq!(stage.editor.document.plan, Floorplan::demo());
     assert!(stage.editor.ship_view.roof);
+}
+
+#[test]
+fn the_menu_bar_works_like_the_keys() {
+    use crate::app::Command;
+    let mut stage = Stage::small();
+    let start = stage.editor.document.plan.clone();
+    stage.editor.has_menu_bar = true;
+    assert!(!stage.shows("Undo") && !stage.shows("Ships") && stage.shows("In game"));
+    stage.editor.document.plan.needs.push(RoomKind::Corridor);
+    stage.frame(Vec::new());
+    let changed = stage.editor.document.plan.clone();
+    for (command, expected) in [(Command::Undo, &start), (Command::Redo, &changed)] {
+        stage.command(command);
+        assert_eq!(stage.editor.document.plan, *expected);
+    }
+    // Nothing gets lost without asking.
+    let ship = stage.editor.ships().into_iter().find(|ship| ship.name == "freighter").unwrap();
+    stage.command(Command::Ship(ship.clone()));
+    assert!(stage.editor.is_asking());
+    stage.command(Command::Undo);
+    assert_eq!(stage.editor.document.plan, changed);
+    stage.press("Throw them away");
+    assert_eq!(stage.editor.document.plan, Floorplan::demo());
+    assert!(stage.editor.has_menu_bar);
+    stage.command(Command::Show(Mode::Preview));
+    assert_eq!(stage.editor.mode, Mode::Preview);
+    stage.command(Command::New);
+    assert_eq!(stage.editor.document.plan, crate::document::new_plan());
 }
 
 #[test]
@@ -1307,10 +1468,12 @@ fn random_input_on_the_roof_in_the_game_breaks_nothing() {
             let mut at = || {
                 let on_ship = vec2(rng.range(-7.0, 7.0), rng.range(-9.0, 9.0));
                 let height = shape.at(on_ship).map_or(2.5, |(height, _)| height);
-                match handles.get(rng.below(6) as usize) {
+                let at = match handles.get(rng.below(6) as usize) {
                     Some((_, at, _)) => lens.to_screen(*at),
                     None => lens.to_screen(on_ship.extend(height)),
-                }
+                };
+                // Not on the buttons above, which open other ships.
+                rect.shrink(1.0).clamp(at)
             };
             let (from, to) = (at(), at());
             stage.button(from, PointerButton::Primary, true);

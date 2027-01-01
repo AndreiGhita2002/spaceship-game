@@ -486,7 +486,7 @@ mod tests {
             .filter(|(_, (_, place))| place.on == on)
             .find_map(|(entity, (door, _))| match door.kind {
                 DoorKind::Street(door) => Some((entity, door.shape)),
-                DoorKind::Hatch(_) => None,
+                DoorKind::Hatch(_) | DoorKind::Automatic(_) => None,
             })
             .unwrap();
         let viewer = |eye: Vec2| {
@@ -518,7 +518,7 @@ mod tests {
             .filter(|(_, (_, place))| place.on == on)
             .filter_map(|(_, (door, _))| match door.kind {
                 DoorKind::Street(door) => Some(door),
-                DoorKind::Hatch(_) => None,
+                DoorKind::Hatch(_) | DoorKind::Automatic(_) => None,
             })
             .collect();
         let mut rooms = 0;

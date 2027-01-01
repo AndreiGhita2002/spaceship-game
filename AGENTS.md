@@ -173,7 +173,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Floorplan::build(seed)` makes a `Layout` from it. The walls are always the same, but the seed decides what the rooms are, from their weighted
   `Choice`s, and where things in them go. Ships always get what they `needs`. It is meant for ships of enemies as well, and the player's ship
   should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
-- Hatches get narrower where their wall is too short, down to 1.5 m (`Opening::fitted`). The file keeps how wide they should be.
+- Ships are files in `res/ships`. The freighter (`Floorplan::demo`) is one of them.
+- Hatches and doors get narrower where their wall is too short, down to 1.5 m and 1.2 m (`Opening::fitted`). The file keeps how wide they should be.
+- Doorways on ships have doors that slide open by themselves (`Deck::doors`), for everyone alive who is close, enemies too. See Doors.
 - `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
   the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
 - `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.
@@ -185,6 +187,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `RoomPlan::handmade`: `furnish.rs` only puts lights into those. The editor makes rooms handmade when such a thing is placed in them. A seat or display for a turret needs that turret. `Prop`s that are lockers get
   their station by themselves. Displays can't be turned freely, as they are a `Rect`.
 - `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
+- A `WallChoice` without a kind is no wall: nothing is built there, but it still separates two rooms (`Floorplan::open_walls`). Only inside, never in the hull.
 - Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
 - Any side of any segment of wall, and the floor of any room, can have a `Material` (`DeckPlan::materials`, `RoomPlan::floor`). That is only how it
   looks: how strong a wall is comes from its `WallKind`. Without one it is worn metal.
@@ -199,6 +202,13 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Layout::seed`, and shows as many as the `Detail` setting says (`--detail high`). Less detail is always a part of more. They must stay thin and never
   look like cover, so that nobody gets an advantage by switching them off. Those on damaged walls disappear.
   They have a buffer of their own, which is only sent when something changes, and are not drawn through screens.
+
+### Doors
+- Everything that opens is an entity with a `Door` (`doors.rs` in the sim), and its `DoorKind` says what it is: `Hatch`es and `Automatic` doors of ships, and
+  `Street` doors (see Sectors). They share how they move (`doors` in `systems.rs`), what is in the way of sight, bullets, noises and light meanwhile
+  (`Door::solid`), and who keeps them from closing (`Door::passage`). Put new kinds there as well.
+- People open hatches and street doors with F, and can't walk through before (`Door::gate`). Automatic ones open so early that nobody notices
+  (`automatic_doors`), and are never in the way of walking, so they aren't in the navmesh. Nothing damages doors yet.
 
 ### Climbing
 - `Body::climb` (`climb.rs`) is someone who holds on to the hull of what their `Place` is on. `Climb::z` is the height of their feet and the
@@ -383,12 +393,16 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   game only finds the first. None of them know about egui. `tests.rs` uses the whole editor with a pretended mouse (`headless.rs`).
 - Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
+- What belongs into certain rooms (`Fitting::room`) is offered on the right while such a room is open (`Editor::furniture`), and everything else on the left.
 - Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
 - Before a click, `Editor::canvas` places the thing in a copy of the floorplan, and draws only that with `Brush::object`, faintly. So new tools get a
   preview once `place` and `Brush::object` know them. R turns it (`Editor::turns`).
 - "In game" (`ship_view.rs`) shows the ship with the renderer of the game, in a world where nothing happens. It sees everything, like the debug
   setting. "Full brightness" there is `Picture::full_bright`, which the game never uses. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
 - The game and the editor only share `sim` and `render`. `PICTURES=folder cargo test -p editor -- --ignored pictures` saves pictures of both.
+- "Ships" opens those in `res/ships`. Without that folder, like in browsers, they are those from when the editor was built (`build.rs`).
+- Buttons at the top are `Command`s. On a Mac those for files, undoing and the view are in the menu bar of the system instead (`menu_bar.rs`). Shortcuts there
+  become the same key in `Editor::shortcuts`, because the menu bar takes the key away from the window.
 - `files.rs` is the interface for files: `desktop.rs` has folders, and `browser.rs` picking, downloads, and a copy of unsaved work in `localStorage`.
 - `materials.rs` paints segments of walls, which come from `Floorplan::walls`. After every
   change to walls or openings, `refit` gives the new segments what was there before, in the same step to undo (`Editor::fit_materials`).

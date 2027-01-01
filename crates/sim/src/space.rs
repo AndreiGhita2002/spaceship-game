@@ -95,12 +95,16 @@ enum Item {
     /// Of the roof.
     Face(u32),
     Standing(u32),
+    /// The number of a door that opens by itself.
+    Door(u32),
 }
 
 /// Everything in the way on one structure, in a grid.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Solids {
     uprights: Vec<Upright>,
+    /// Doorways, and the deck that each is on.
+    doors: Vec<(usize, Slat)>,
     /// Around everything.
     min: Vec3,
     max: Vec3,
@@ -146,6 +150,12 @@ impl Solids {
         for (i, upright) in uprights.iter().enumerate() {
             all.push((Item::Upright(i as u32), slat(&upright.shape)));
             top = top.max(upright.bottom + upright.kind.height().max(HIDING));
+        }
+        let doors = layout.decks.iter().enumerate();
+        let doors: Vec<(usize, Slat)> =
+            doors.flat_map(|(deck, floor)| floor.doors.iter().map(move |d| (deck, *d))).collect();
+        for (i, (_, door)) in doors.iter().enumerate() {
+            all.push((Item::Door(i as u32), slat(door)));
         }
         if let Some(roof) = roof {
             for (i, face) in roof.faces().iter().enumerate() {
@@ -194,6 +204,7 @@ impl Solids {
         let bottom = Layout::deck_z(layout.decks.len().saturating_sub(1));
         Self {
             uprights,
+            doors,
             min: min.extend(bottom - SURFACE_DEPTH - 0.01),
             max: max.extend(top + 0.01),
             size,
@@ -227,6 +238,8 @@ struct Piece<'a> {
     doors: Vec<(usize, &'a Door)>,
     /// Of streets, by their numbers. There can be hundreds, so `Tunnels` knows where they are.
     street_doors: Vec<Option<&'a Door>>,
+    /// The same for those that open by themselves, which are in the grid.
+    automatic: Vec<Option<&'a Door>>,
 }
 
 impl World {
@@ -247,6 +260,7 @@ impl World {
                     walls: entities.walls.get(on),
                     doors: Vec::new(),
                     street_doors: vec![None; burrow.map_or(0, |burrow| burrow.doors.len())],
+                    automatic: vec![None; structure.solids.doors.len()],
                 }
             })
             .collect();
@@ -254,13 +268,16 @@ impl World {
             let Some(piece) = pieces.iter_mut().find(|piece| piece.on == place.on) else {
                 continue;
             };
-            match door.kind {
-                DoorKind::Hatch(_) => piece.doors.push((place.deck, door)),
-                DoorKind::Street(_) => {
-                    if let Some(there) = piece.street_doors.get_mut(door.gate as usize) {
-                        *there = Some(door);
-                    }
+            let doors = match door.kind {
+                DoorKind::Hatch(_) => {
+                    piece.doors.push((place.deck, door));
+                    continue;
                 }
+                DoorKind::Street(_) => &mut piece.street_doors,
+                DoorKind::Automatic(_) => &mut piece.automatic,
+            };
+            if let Some(there) = doors.get_mut(door.number as usize) {
+                *there = Some(door);
             }
         }
         Space { world: self, base: *base, pieces }
@@ -665,6 +682,21 @@ impl Piece<'_> {
                 }
                 if let Some(far) = item.raycast(ray.from, ray.dir) {
                     ray.meet(far, Thing::OnRoof, Layout::ROOF);
+                }
+            }
+            Item::Door(index) => {
+                // Doorways without a door are open.
+                let Some(door) = self.automatic[index as usize] else { return };
+                let (deck, _) = &self.plan.solids.doors[index as usize];
+                if open.is_some_and(|open| *deck < open) {
+                    return;
+                }
+                let floor = Layout::deck_z(*deck);
+                let top = floor + ray.height(BlockKind::Hatch, self.is_closed(open));
+                for panel in door.solid() {
+                    if let Some(far) = panel.raycast_box(ray.from, ray.dir, floor, top) {
+                        ray.meet(far, Thing::Hatch, *deck);
+                    }
                 }
             }
             Item::Upright(index) => {

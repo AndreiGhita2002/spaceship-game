@@ -67,6 +67,10 @@ impl Voice {
             }
             NoiseKind::Wrench => voice(Sound::Wrench, 0.7, KIKI, metal),
             NoiseKind::Breaking => voice(Sound::Break, 1.0, KIKI, metal),
+            NoiseKind::Door { opens } => {
+                let speed = if opens { 1.1 } else { 0.9 };
+                Self { speed, ..voice(Sound::Door, 0.35, 0.3, dull) }
+            }
             NoiseKind::Step => voice(Sound::Step, 0.3, BUBA, dull),
             NoiseKind::Landing => Self { speed: 0.75, ..voice(Sound::Step, 0.5, BUBA, dull) },
         }

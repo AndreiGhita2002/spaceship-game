@@ -485,6 +485,7 @@ fn prompt(
                 (DoorKind::Hatch(_), true) if blocked => {
                     return Some("Someone is in the way of the hatch".into());
                 }
+                (DoorKind::Automatic(_), _) => return None,
                 (DoorKind::Hatch(_), true) => "Close hatch",
                 (DoorKind::Hatch(_), false) => "Open hatch",
                 (DoorKind::Street(_), true) if waits => {

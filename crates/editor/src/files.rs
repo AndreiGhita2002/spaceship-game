@@ -17,6 +17,32 @@ pub enum Answer {
     Nothing,
 }
 
+/// The ships in `res/ships` when this was built.
+mod built_in {
+    include!(concat!(env!("OUT_DIR"), "/ships.rs"));
+}
+
+/// One of those in `res/ships`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ship {
+    pub name: String,
+    pub from: ShipFrom,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShipFrom {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "there are no folders"))]
+    File(PathBuf),
+    /// Saving it asks for a place.
+    Program(&'static str),
+}
+
+/// Those that are in the program itself.
+pub fn built_in_ships() -> Vec<Ship> {
+    let ships = built_in::SHIPS.iter();
+    ships.map(|(name, text)| Ship { name: (*name).into(), from: ShipFrom::Program(text) }).collect()
+}
+
 /// The answers to all questions come later, from `answer`.
 pub trait Files {
     /// Asks which file to open.
@@ -30,6 +56,11 @@ pub trait Files {
 
     /// Nobody waits for the answer any more.
     fn forget(&mut self);
+
+    /// The ships that come with the game.
+    fn ships(&self) -> Vec<Ship> {
+        built_in_ships()
+    }
 
     /// What is in a file now, if there is one.
     fn read(&self, path: &Path) -> Result<Option<Vec<u8>>, String>;

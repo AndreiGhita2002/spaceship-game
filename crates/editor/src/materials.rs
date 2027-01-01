@@ -70,7 +70,7 @@ fn bare(plan: &Floorplan) -> Floorplan {
         }
         // Screens need theirs.
         deck.mounts.retain(|mount| matches!(mount.kind, MachineKind::Camera(_)));
-        deck.walls.clear();
+        deck.walls.retain(|wall| wall.kind.is_none());
         deck.materials.clear();
         deck.props.clear();
     }

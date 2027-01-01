@@ -33,7 +33,8 @@ pub enum Tool {
     Select,
     Room,
     Opening(OpeningKind),
-    Wall(WallKind),
+    /// Or no wall at all.
+    Wall(Option<WallKind>),
     /// With the number 0, which is replaced by one that is free.
     Mount(MachineKind),
     Prop(PropKind),
@@ -112,7 +113,10 @@ impl Editor {
             if self.tool == Tool::Raise { self.finish_part() } else { self.finish_room() }
         }
         let delete = pressed(Key::Delete) || pressed(Key::Backspace);
-        if delete && self.drawing.pop().is_none() {
+        // While furniture is placed in a room, that room is only open.
+        let open =
+            matches!((self.tool, self.selection), (Tool::Fitting(_), Some(Selection::Outline(_))));
+        if delete && self.drawing.pop().is_none() && !open {
             self.delete_selected();
         }
         let turn = pressed(Key::R);
@@ -527,7 +531,9 @@ impl Editor {
                 .next()
         };
         let edge = || {
-            let near = edges.iter().filter(|(_, edge)| edge.closest(at).distance < reach * 0.7);
+            // Anywhere on them, also when they are large on the screen.
+            let reach = (reach * 0.7).max(WALL_THICKNESS * 0.5);
+            let near = edges.iter().filter(|(_, edge)| edge.closest(at).distance < reach);
             near.map(|(id, _)| Selection::Edge(*id)).next()
         };
         let inside = || document::outline_at(plan, self.deck, at).map(Selection::Outline);

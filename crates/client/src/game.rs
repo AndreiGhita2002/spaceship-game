@@ -516,7 +516,7 @@ impl Game {
                     let shake = 0.25 / (1.0 + away.unwrap_or(f32::MAX) / 5.0);
                     self.shake = self.shake.max(shake);
                 }
-                Event::Gun { .. } | Event::Landed { .. } => {}
+                Event::Gun { .. } | Event::Landed { .. } | Event::Door { .. } => {}
             }
         }
     }
@@ -1391,6 +1391,8 @@ mod tests {
         let mut world = World::demo(SEED);
         world.spawn = Place { pos: vec2(5.4, -5.1), ..world.spawn };
         world.entities.debris = Default::default();
+        // Or they shoot whoever climbs there.
+        world.entities.minds = Default::default();
         let mut game = Game::alone(world);
         let mut settings = Settings { wreck: Some(1000.0), ..Default::default() };
         let mut input = Input::scripted(0.0);

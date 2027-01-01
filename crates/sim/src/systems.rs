@@ -6,8 +6,10 @@ use engine::{Entity, Join, PlayerId};
 use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, Layout, Mood, Place, RadarMode, StationKind, Usable,
-    World, climb, guns,
+    DT, Debris, DoorKind, FlightMode, INVENTORY_SLOTS, Layout, Mood, Place, RadarMode, StationKind,
+    Usable, World, climb,
+    doors::AUTOMATIC_BLOCKED,
+    guns,
     input::{Event, PlayerInput},
     limbs, minds, rope,
     ship::Hull,
@@ -55,6 +57,7 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     limbs::steps(world);
     limbs::pieces(world);
     minds::listen(world, &events);
+    automatic_doors(world, &mut events);
     doors(world);
     stations::printers(world);
     stations::air(world);
@@ -448,6 +451,41 @@ fn doors(world: &mut World) {
         };
         if !world.swings_into_someone(entity, open) {
             world.entities.doors[entity].open = open;
+        }
+    }
+}
+
+/// Opens them for everyone who is close, and closes them again. `doors` moves them like all others.
+fn automatic_doors(world: &mut World, events: &mut Vec<Event>) {
+    let entities = &world.entities;
+    let bodies = (&entities.bodies, &entities.places).join();
+    // They are for everyone, but not for those on the outside of the hull.
+    let inside = bodies.filter(|(_, (body, _))| !body.is_overboard());
+    let bodies: Vec<(Entity, Place, bool)> =
+        inside.map(|(who, (_, place))| (who, *place, world.alive(who))).collect();
+    let pieces = (&entities.pieces, &entities.places).join();
+    let pieces: Vec<Place> = pieces.map(|(_, (_, place))| *place).collect();
+    let entities = &mut world.entities;
+    for (_, (door, here)) in (&mut entities.doors, &entities.places).join() {
+        let DoorKind::Automatic(shape) = door.kind else { continue };
+        let away = |place: &Place| {
+            let same = (place.on, place.deck) == (here.on, here.deck);
+            same.then(|| shape.distance(place.pos))
+        };
+        // Once open, they wait until people are further away.
+        let range = door.kind.range() + if door.opening { 0.4 } else { 0.0 };
+        let people = bodies.iter().filter(|(.., alive)| *alive);
+        let people = people.filter_map(|(who, place, _)| Some((*who, away(place)?)));
+        let people = people.filter(|(_, away)| *away < range);
+        let person = people.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(who, _)| who);
+        let mut things = bodies.iter().map(|(_, place, _)| place).chain(&pieces);
+        let blocked = door.open > 0.0
+            && things.any(|place| away(place).is_some_and(|away| away < AUTOMATIC_BLOCKED));
+        let opens = person.is_some() || blocked;
+        if opens != door.opening {
+            door.opening = opens;
+            let at = shape.middle.extend(Layout::deck_z(here.deck) + 1.0);
+            events.push(Event::Door { on: here.on, deck: here.deck, at, opens, by: person });
         }
     }
 }

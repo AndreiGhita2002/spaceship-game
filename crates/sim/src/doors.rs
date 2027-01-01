@@ -1,4 +1,4 @@
-//! Hatches of ships and doors in streets: how they open, and what is in the way meanwhile.
+//! Hatches and doors of ships, and doors in streets: how they open, and what is in the way meanwhile.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -21,6 +21,9 @@ const SUNK: f32 = 0.08;
 const RIM: f32 = 0.04;
 /// In front of doors, people closer than this are in the way. A bit less than how close they get.
 pub(crate) const IN_THE_WAY: f32 = 0.24;
+
+/// Automatic doors don't close on anything this close, in metres.
+pub(crate) const AUTOMATIC_BLOCKED: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DoorStyle {
@@ -132,6 +135,9 @@ impl StreetDoor {
 pub enum DoorKind {
     /// Folds down to become a ramp.
     Hatch(Hatch),
+    /// Inside of ships. Two panels slide into the walls for everyone who comes close. It is only in the way of sight,
+    /// bullets and noises, never of walking, so that nobody gets stuck.
+    Automatic(Slat),
     Street(StreetDoor),
 }
 
@@ -140,6 +146,7 @@ impl DoorKind {
     pub fn shape(&self) -> Slat {
         match self {
             Self::Hatch(hatch) => hatch.rect.into(),
+            Self::Automatic(shape) => *shape,
             Self::Street(door) => door.shape,
         }
     }
@@ -148,6 +155,8 @@ impl DoorKind {
     pub fn time(&self) -> f32 {
         match self {
             Self::Hatch(_) => 1.2,
+            // Even those who run must not get there before it is open.
+            Self::Automatic(_) => 0.3,
             Self::Street(door) => match door.style {
                 DoorStyle::Light => 0.6,
                 DoorStyle::Split => 1.0,
@@ -156,21 +165,22 @@ impl DoorKind {
         }
     }
 
-    /// From how far away people can use it. Hatches can also be worked from the other side of a gap.
+    /// From how far away people can use it, or make it open if it does that by itself. Hatches can also be worked from the other side of a gap.
     pub fn range(&self) -> f32 {
         match self {
             Self::Hatch(_) => 2.6,
+            Self::Automatic(_) => 1.5,
             Self::Street(_) => 1.6,
         }
     }
 }
 
-/// A hatch or a door in a street, that can be opened and closed.
+/// Everything that opens and closes: hatches, doors on ships, and doors in streets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Door {
     pub kind: DoorKind,
-    /// Its number in the navmesh.
-    pub gate: u32,
+    /// Its number in the navmesh, or for automatic ones among those of all decks. See `gate`.
+    pub number: u32,
     /// Is it opening or open, or closing or closed?
     pub opening: bool,
     /// 0 is closed, 1 is open.
@@ -178,13 +188,23 @@ pub struct Door {
 }
 
 impl Door {
-    pub fn new(kind: DoorKind, gate: u32) -> Self {
-        Self { kind, gate, opening: false, open: 0.0 }
+    pub fn new(kind: DoorKind, number: u32) -> Self {
+        Self { kind, number, opening: false, open: 0.0 }
+    }
+
+    /// Its number in the navmesh, if people can't always walk through.
+    pub fn gate(&self) -> Option<u32> {
+        (!self.is_automatic()).then_some(self.number)
+    }
+
+    /// Nobody uses these, they open by themselves.
+    pub fn is_automatic(&self) -> bool {
+        matches!(self.kind, DoorKind::Automatic(_))
     }
 
     fn unlocking(&self) -> [f32; 2] {
         match self.kind {
-            DoorKind::Hatch(_) => [0.0, 0.0],
+            DoorKind::Hatch(_) | DoorKind::Automatic(_) => [0.0, 0.0],
             DoorKind::Street(door) => door.style.unlocking(),
         }
     }
@@ -205,6 +225,7 @@ impl Door {
     pub fn lets_through(&self) -> bool {
         match self.kind {
             DoorKind::Hatch(_) => self.open >= 1.0,
+            DoorKind::Automatic(_) => true,
             DoorKind::Street(door) => self.apart() >= door.style.wide_enough(),
         }
     }
@@ -217,6 +238,14 @@ impl Door {
     pub(crate) fn parts(&self) -> [Option<Slat>; 2] {
         match self.kind {
             DoorKind::Hatch(hatch) => [(self.open < 0.35).then(|| hatch.rect.into()), None],
+            DoorKind::Automatic(shape) => {
+                let half = shape.half.x * 0.5 * (1.0 - self.open);
+                [-1.0, 1.0].map(|side| {
+                    let middle = shape.middle + shape.along * (shape.half.x - half) * side;
+                    let half = Vec2::new(half, shape.half.y);
+                    (half.x > 1e-3).then_some(Slat { middle, half, ..shape })
+                })
+            }
             DoorKind::Street(door) => door.parts(self.apart()),
         }
     }
@@ -233,6 +262,7 @@ impl Door {
     pub fn passage(&self) -> Slat {
         match self.kind {
             DoorKind::Hatch(hatch) => hatch.passage().into(),
+            DoorKind::Automatic(shape) => shape.grow(AUTOMATIC_BLOCKED),
             DoorKind::Street(StreetDoor { shape, .. }) => {
                 Slat { half: shape.half + Vec2::new(0.0, IN_THE_WAY), ..shape }
             }

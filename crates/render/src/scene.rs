@@ -537,10 +537,22 @@ impl Scene {
         }
         let entities = &world.entities;
         for (_, (door, place)) in (&entities.doors, &entities.places).join() {
-            if let DoorKind::Hatch(hatch) = door.kind
-                && (place.on, place.deck) == (ship, index)
-            {
-                self.add_hatch(hatch, door.open, z, layer);
+            if (place.on, place.deck) != (ship, index) {
+                continue;
+            }
+            match door.kind {
+                DoorKind::Hatch(hatch) => self.add_hatch(hatch, door.open, z, layer),
+                DoorKind::Automatic(_) => {
+                    let height = closed.unwrap_or(BlockKind::Hatch.shown_height());
+                    for panel in door.solid() {
+                        let size = (panel.half * 2.0).extend(height);
+                        let (at, turn) = (panel.middle.extend(z), panel.along.to_angle());
+                        let color = vec3(0.3, 0.5, 0.52);
+                        self.solid_cubes.push(worn(0.4, instance(at, size, turn, color, layer)));
+                    }
+                }
+                // Only outside of ships, see `passages.rs`.
+                DoorKind::Street(_) => {}
             }
         }
         for (entity, (station, place)) in (&entities.stations, &entities.places).join() {

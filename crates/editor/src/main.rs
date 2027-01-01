@@ -13,6 +13,8 @@ mod geometry;
 #[cfg(not(target_arch = "wasm32"))]
 mod headless;
 mod materials;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod panels;
 mod preview;
 mod problems;

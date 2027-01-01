@@ -8,7 +8,9 @@ use sim::{
 };
 
 use crate::{
-    document::{ObjectId, OutlineId, Selection, cameras, edges, opening_width, span_at, turrets},
+    document::{
+        self, ObjectId, OutlineId, Selection, cameras, edges, opening_width, span_at, turrets,
+    },
     geometry::{self, SAME},
     panels::{fitting_name, opening_name},
 };
@@ -186,6 +188,11 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
                 let at = Some(Selection::Object(ObjectId::Wall { deck, index }));
                 add(format!("Wall choice {index} on deck {deck} is not at a wall"), at);
             }
+            let to_hull = document::closest_wall(plan, deck, true, wall.at).distance(wall.at);
+            if wall.kind.is_none() && to_hull < WALL_THICKNESS * 0.5 {
+                let at = Some(Selection::Object(ObjectId::Wall { deck, index }));
+                add(format!("The hull needs a wall on deck {deck}"), at);
+            }
         }
     }
 
@@ -306,7 +313,14 @@ mod tests {
         let open = |i: usize, x, y| after(move |p| p.decks[0].openings[i].at = vec2(x, y));
         assert!(open(0, 4.0, 0.0).contains("Door 0 on deck 0 is not in a wall"));
         assert!(open(3, 1.0, 0.0).contains("not in the hull"));
-        assert!(after(|p| p.decks[0].openings[1].width = 19.0).contains("wider than its wall"));
+        let wide = |kind| {
+            after(move |p| {
+                p.decks[0].openings[1].width = 19.0;
+                p.decks[0].openings[1].kind = kind;
+            })
+        };
+        assert!(wide(OpeningKind::Window).contains("wider than its wall"));
+        assert_eq!(wide(OpeningKind::Door), "", "doors fit themselves into their walls");
         // Hatches fit themselves into short walls, but not into any.
         let hatch = |length: f32| {
             after(move |p| {

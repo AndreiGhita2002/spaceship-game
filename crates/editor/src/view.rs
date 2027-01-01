@@ -111,6 +111,9 @@ fn opening_color(kind: OpeningKind) -> Color32 {
     }
 }
 
+/// Behind the dashes where there is no wall.
+const NO_WALL: Color32 = Color32::from_gray(40);
+
 pub fn wall_color(kind: WallKind) -> Color32 {
     match kind {
         WallKind::Partition => Color32::from_rgb(190, 170, 130),
@@ -407,24 +410,25 @@ impl Brush<'_> {
             let at = geometry::label_spot(outline);
             self.text(at, "Corridor", 12.0, Color32::from_gray(150));
         }
-        match selection {
-            Some(Selection::Edge(id)) => {
-                if let Some(edge) = edge(plan, id) {
-                    self.edge(&edge, (3.0, SELECTED));
-                }
-            }
-            Some(Selection::Object(ObjectId::Stairs(index))) => {
-                if let Some(s) = plan.stairs.get(index) {
-                    let corners = s.rect.corners();
-                    self.shape(&corners, Color32::TRANSPARENT, (2.0, SELECTED));
-                }
-            }
-            _ => {}
+        if let Some(Selection::Object(ObjectId::Stairs(index))) = selection
+            && let Some(s) = plan.stairs.get(index)
+        {
+            self.shape(&s.rect.corners(), Color32::TRANSPARENT, (2.0, SELECTED));
         }
         if let Some((id, selection)) = selection.and_then(|s| Some((s.outline()?, s))) {
             let outline = outlines(plan, deck).find(|(other, _)| *other == id);
+            // With a single wall selected, the others only show which room it belongs to.
+            let wall = match selection {
+                Selection::Edge(id) => edge(plan, id),
+                _ => None,
+            };
+            let color = if wall.is_some() { Color32::from_gray(90) } else { SELECTED };
             for edge in outline.iter().flat_map(|(_, o)| geometry::edges(o)) {
-                self.edge(&edge, (1.5, SELECTED));
+                self.edge(&edge, (1.5, color));
+            }
+            if let Some(wall) = wall {
+                // What is in it has to stay visible.
+                self.edge(&wall, (thick(6.0) * 0.5, SELECTED));
             }
             self.handles(plan, id, selection);
         }
@@ -437,10 +441,21 @@ impl Brush<'_> {
         match id {
             ObjectId::Wall { deck, index } => {
                 let wall = plan.decks[deck].walls[index];
-                let color = wall_color(wall.kind);
+                let color = wall.kind.map_or(NO_WALL, wall_color);
                 let span = span_at(plan, deck, wall.at);
                 if let Some(span) = span.filter(|s| s.spot.distance < WALL_THICKNESS) {
                     self.part(&span.edge, span.ends, (thick(3.0), color));
+                    if wall.kind.is_none() {
+                        let length = span.edge.length() * (span.ends[1] - span.ends[0]);
+                        let dashes = (length / 0.5).ceil().max(1.0);
+                        for dash in 0..dashes as u32 {
+                            let at = |part: f32| {
+                                let along = (dash as f32 + part) / dashes;
+                                span.ends[0] + (span.ends[1] - span.ends[0]) * along
+                            };
+                            self.part(&span.edge, [at(0.2), at(0.8)], (1.5, WALL));
+                        }
+                    }
                 }
                 let at = self.view.to_screen(wall.at);
                 self.painter.circle(at, 5.0, color, (2.0, chosen(Color32::BLACK)));

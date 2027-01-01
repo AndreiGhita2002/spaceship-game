@@ -34,10 +34,12 @@ pub enum Sound {
     Break,
     /// A boot on metal.
     Step,
+    /// A door slides open or closed.
+    Door,
 }
 
 impl Sound {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Pistol,
         Self::Rifle,
         Self::Shotgun,
@@ -51,6 +53,7 @@ impl Sound {
         Self::Wrench,
         Self::Break,
         Self::Step,
+        Self::Door,
     ];
 
     pub fn shot(gun: Item) -> Self {
@@ -294,6 +297,14 @@ fn make(sound: Sound) -> Vec<f32> {
             tape.noise(0.05, 0.2, 0.014, [300.0, 1500.0], 10.0); // the toes
             tape.tone(0.0, 0.12, 0.05, [430.0, 415.0], 0.01);
             tape.finish(1.3)
+        }
+        Sound::Door => {
+            let mut tape = Tape::new(0.5, seed);
+            tape.noise(0.0, 0.8, 0.11, [500.0, 4200.0], 4.0); // air
+            tape.tone(0.0, 0.3, 0.12, [120.0, 190.0], 0.1);
+            tape.noise(0.27, 0.5, 0.012, [150.0, 1600.0], 10.0); // it stops
+            tape.tone(0.27, 0.5, 0.03, [140.0, 80.0], 0.015);
+            tape.finish(1.2)
         }
     }
 }
