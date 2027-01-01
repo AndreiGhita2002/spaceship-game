@@ -396,9 +396,26 @@ fn is_opened(p: vec3<f32>) -> bool {
     return false;
 }
 
-// Walls of streets that nobody sees don't cover what someone sees behind them, like a room.
+// Floors come before the walls of streets: where someone sees a floor behind a wall, it is left out. Otherwise
+// the ends of walls would stand on the floor at every corner.
 fn is_in_front(p: vec3<f32>) -> bool {
-    return unblocked(p.xy - globals.viewer.xy, 0, 0.0, 0.06) < 0.5 && is_opened(p);
+    // Further than the wall is thick, as the floor in front of it doesn't count.
+    let skipped = 0.06;
+    if !is_opened(p) {
+        return false;
+    }
+    let away = p - globals.camera.xyz;
+    let reach = away.xy * ((p.z - STREETS) / max(-away.z, 0.01));
+    let start = skipped / max(length(reach), 0.001);
+    for (var i = 0; i <= 12; i++) {
+        let offset = p.xy + reach * mix(start, 1.0, f32(i) / 12.0) - globals.viewer.xy;
+        // The shorter one, or else there would be holes in walls seen from a flat angle.
+        let reaches = sight_reaches(offset, 0, 0.0);
+        if start < 1.0 && length(offset) < min(reaches.x, reaches.y) - 0.02 {
+            return true;
+        }
+    }
+    return false;
 }
 
 // The camera can look at the far side of a wall that the player can't.

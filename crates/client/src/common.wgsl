@@ -116,14 +116,19 @@ fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
-// How far it is to the first wall in the direction of `offset`. `row` and `turn` are as in `unblocked`.
-fn sight_reach(offset: vec2<f32>, row: i32, turn: f32) -> f32 {
+// How far it is to the first wall in the two known directions next to `offset`. `row` and `turn` are as in `unblocked`.
+fn sight_reaches(offset: vec2<f32>, row: i32, turn: f32) -> vec2<f32> {
     let rays = i32(textureDimensions(visibility).x);
     let angle = fract((atan2(offset.y, offset.x) - turn + PI) / (2.0 * PI));
     let first = i32(floor(angle * f32(rays) - 0.5));
     let a = textureLoad(visibility, vec2<i32>((first + rays) % rays, row), 0).r;
     let b = textureLoad(visibility, vec2<i32>((first + 1) % rays, row), 0).r;
-    return max(a, b);
+    return vec2<f32>(a, b);
+}
+
+fn sight_reach(offset: vec2<f32>, row: i32, turn: f32) -> f32 {
+    let reaches = sight_reaches(offset, row, turn);
+    return max(reaches.x, reaches.y);
 }
 
 // 0..1: is there nothing in the way between two points on a deck? `row` is the map of the first,
