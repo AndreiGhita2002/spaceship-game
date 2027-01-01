@@ -195,7 +195,7 @@ impl Scene {
     /// Like in the bulkhead of a ship. Bars hold it behind the posts until it has turned. It hangs on an
     /// arm on each side, which don't turn with it.
     fn add_disk(&mut self, door: &Door, shape: &Slat, height: f32, lit: Vec3) {
-        const DISK: Vec3 = vec3(0.36, 0.2, 0.15);
+        const DISK: Vec3 = vec3(0.2, 0.25, 0.22);
         const BAR: Vec3 = vec3(0.55, 0.55, 0.52);
         const ARM: Vec3 = vec3(0.24, 0.25, 0.28);
         /// Above the floor.
