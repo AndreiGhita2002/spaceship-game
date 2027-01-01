@@ -436,3 +436,26 @@ fn enemies_never_start_above_players() {
         }
     }
 }
+
+#[test]
+fn floors_that_are_very_far_up_or_down_are_not_aimed_at() {
+    let mut port = Port::new();
+    let (me, platform) = (port.me, port.platform);
+    let goal = vec2(10.0, 0.0);
+    let feet = port.world.feet_z(me);
+    for (floors, counts) in [(1.0, true), (2.9, true), (3.2, false), (40.0, false)] {
+        port.world.entities.frames[platform].pos.z = feet - floors * DECK_HEIGHT;
+        let gun = port.world.aim(me, None, 0.0, 0.0).from;
+        // From far above, down to a place on the platform.
+        let floor = goal.extend(feet - floors * DECK_HEIGHT);
+        let from = floor + vec3(20.0, 0.0, 30.0 + floors * DECK_HEIGHT);
+        let sight = Sight { from, dir: (floor - from).normalize() };
+        let center = port.world.aim(me, Some(sight), 0.0, 0.0).center;
+        if counts {
+            let chest = floor.z + gun.z - feet;
+            assert!((center.z - chest).abs() < 0.01, "{floors}: {center} and not at {chest}");
+        } else {
+            assert!((center.z - gun.z).abs() < 0.01, "{floors}: {center} and not level");
+        }
+    }
+}

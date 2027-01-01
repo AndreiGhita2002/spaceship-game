@@ -2,7 +2,7 @@
 //! unlike in the rest of a `Layout`, walls aren't listed. They are wherever a floor ends, and nothing can
 //! break them.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -257,22 +257,19 @@ impl Tunnels {
         self.grid.raycast(origin, dir, max, |i| self.walls[i].raycast(origin, dir))
     }
 
-    /// Distance to the first wall along a line in any direction, or `max`, when walls are that high.
-    pub(crate) fn raycast_box(
-        &self,
-        origin: glam::Vec3,
-        dir: glam::Vec3,
-        max: f32,
-        top: f32,
-    ) -> f32 {
+    /// Distance to the first wall along a line in any direction, if one is closer than `max`, when walls are that high.
+    pub(crate) fn raycast_box(&self, origin: Vec3, dir: Vec3, max: f32, top: f32) -> Option<f32> {
         let (flat, speed) = dir.truncate().normalize_and_length();
         if speed < 1e-6 {
-            return max;
+            return None;
         }
         let hit = |i: usize| {
             self.walls[i].raycast_box(origin, dir, 0.0, top).map(|distance| distance * speed)
         };
-        (self.grid.raycast(origin.truncate(), flat, max * speed, hit) / speed).min(max)
+        let longest = max * speed;
+        let far = self.grid.raycast(origin.truncate(), flat, longest, hit);
+        // Not by comparing distances along `dir`, where rounding errors could make something out of nothing.
+        (far < longest).then_some(far / speed)
     }
 
     /// The numbers of the walls that could be in this area.

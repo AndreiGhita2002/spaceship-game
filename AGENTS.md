@@ -348,6 +348,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - With the cursor on a floor, people aim as high above it as they hold their gun above their own (`World::look_along`), so about at the chest of whoever
   stands there: level on the same floor, and down from a roof. Inside, pointing at a floor further down that the gun can't reach shoots level
   instead. Ships are closed for the cursor of those outside (`World::open_deck`).
+  Whatever is more than three floors above or below someone's feet (`FAR_FLOORS`) doesn't count: then they aim level.
 - Shooting up works only with the cursor right on someone, which is hard with this camera. So **nothing that is generated may need it**: no enemies, or
   anything else to shoot at, on floors above those where players come from. Put them level or lower. The test `enemies_never_start_above_players`
   checks the sectors; extend it with every new kind of structure.

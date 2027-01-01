@@ -440,8 +440,9 @@ impl Piece<'_> {
         self.cast_flat(&mut ray, open);
         if let Some(tunnels) = &self.plan.tunnels {
             let top = ray.height(BlockKind::Wall, false);
-            let far = tunnels.raycast_box(ray.from, ray.dir, ray.reach, top);
-            ray.meet(far, Thing::Surroundings, 0);
+            if let Some(far) = tunnels.raycast_box(ray.from, ray.dir, ray.reach, top) {
+                ray.meet(far, Thing::Surroundings, 0);
+            }
         }
         if !solids.items.is_empty() {
             self.cast_grid(&mut ray, open, near, far);

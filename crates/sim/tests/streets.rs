@@ -344,3 +344,31 @@ fn sight_and_bullets_get_along_streets_but_not_through_what_they_are_dug_into() 
         assert!(looked > 50, "{seed}: {looked}");
     }
 }
+
+/// Also where there is no floor under the cursor: over the void, and over what streets are dug into.
+#[test]
+fn people_look_towards_the_cursor_wherever_it_is() {
+    for seed in 1..=4 {
+        let (mut world, me, streets) = at_dock(seed);
+        let b = burrow(&world, streets).clone();
+        for floor in b.all_floors().step_by(5) {
+            world.entities.places[me].pos = floor.middle;
+            let gun = world.aim(me, None, 0.0, 0.0).from;
+            // As the camera looks, from every side.
+            for turn in ways(8) {
+                let dir = (turn * 0.64).extend(-0.77).normalize();
+                for way in ways(24) {
+                    for far in [3.0, 8.0, 20.0] {
+                        let at = gun + (way * far).extend(0.0);
+                        let sight = Sight { from: at - dir * 30.0, dir };
+                        let aim = world.aim(me, Some(sight), 0.0, 0.0);
+                        let off = (aim.center - gun).truncate();
+                        assert!(off.length() < far + 3.0, "{seed}: {off} for {}", way * far);
+                        let towards = off.normalize_or_zero().dot(way);
+                        assert!(far < 8.0 || towards > 0.9, "{seed}: {off} for {}", way * far);
+                    }
+                }
+            }
+        }
+    }
+}

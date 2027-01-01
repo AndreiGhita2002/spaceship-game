@@ -7,7 +7,8 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Cover, DT, INVENTORY_SLOTS, Item, Line, PlayerInput, Rng, Role, Space, TICK_RATE, Thing, World,
+    Cover, DECK_HEIGHT, DT, INVENTORY_SLOTS, Item, Line, PlayerInput, Rng, Role, Space, TICK_RATE,
+    Thing, World,
     input::{Event, GunNoise},
 };
 
@@ -31,6 +32,8 @@ const SWING: f32 = 0.4;
 const REPAIR: f32 = 12.0;
 /// Floors this far below someone's feet are other floors, in metres.
 const DOWNSTAIRS: f32 = 0.8;
+/// The cursor doesn't aim at anything that is more floors than this above or below someone's feet. Then they aim level.
+const FAR_FLOORS: f32 = 3.0;
 /// Aiming at something closer than this shoots straight ahead instead, in metres.
 const TOO_CLOSE: f32 = 0.5;
 
@@ -298,6 +301,7 @@ impl World {
     /// What is under the cursor: a body that they can see, something solid, or else as high above the floor there as
     /// they hold their gun above their own. So on the same floor they shoot level, and from a roof down at
     /// people, not at their feet. Where there is no floor, that is the height of their gun.
+    /// What is more than `FAR_FLOORS` up or down doesn't count either, unless it is a body.
     /// Inside, floors further down that their gun can't reach don't count, so that pointing past a wall isn't pointing down.
     fn look_along(
         &self,
@@ -324,6 +328,11 @@ impl World {
         if let Some((distance, who, part)) = hit {
             // Just below the skin.
             return (from + dir * (distance + 0.05), Some((who, part)));
+        }
+        // Too far up or down to mean it, or a mistake in what is there.
+        let up = from.z + dir.z * reach - self.feet_z(person);
+        if let Some(level) = level.filter(|_| up.abs() > FAR_FLOORS * DECK_HEIGHT + 0.1) {
+            return (from + dir * level, None);
         }
         if let Some(level) = level
             && solid.is_some_and(|met| matches!(met.what, Thing::Floor | Thing::Roof))
