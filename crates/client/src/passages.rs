@@ -37,6 +37,8 @@ const SPECIAL: Vec3 = vec3(0.98, 0.75, 0.16);
 const RESOURCE: Vec3 = vec3(0.59, 1.0, 0.51);
 const EXIT: Vec3 = vec3(0.92, 0.29, 0.29);
 
+/// Of the posts beside doors.
+const FRAME: Vec3 = vec3(0.3, 0.31, 0.34);
 /// Of the locks of doors.
 const LOCKED: Vec3 = vec3(0.85, 0.2, 0.1);
 const UNLOCKED: Vec3 = vec3(0.3, 0.85, 0.35);
@@ -121,6 +123,15 @@ impl Scene {
         let color = vec3(0.45, 0.3, 0.13);
         // Higher than what covers the streets, or nobody would see the top.
         let height = TOP - STREETS + 0.02;
+        let posts = world.entities.structures[on].layout.burrow.iter().flat_map(|b| b.posts());
+        for post in posts.filter(|post| post.distance(viewer.eye.truncate()) < NEAR) {
+            // The frame is a bit higher than the door.
+            for [from, to] in [[0.0, LOW], [LOW, height + 0.08]] {
+                let (at, size) = (post.middle.extend(from), (post.half * 2.0).extend(to - from));
+                let yaw = post.along.to_angle();
+                self.solid_cubes.push(instance(at, size, yaw, FRAME, Layer::StreetDoor));
+            }
+        }
         for (_, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
             let DoorKind::Split(shape) = door.kind else { continue };
             if place.on != on || shape.distance(viewer.eye.truncate()) > NEAR {
@@ -132,8 +143,8 @@ impl Scene {
                 self.solid_cubes.push(instance(middle.extend(from), size, yaw, color, layer));
             };
             // What they slide along.
-            let rail = shape.half * Vec2::new(1.0, 1.3);
-            add(shape.middle, rail, [0.0, 0.02], color * 0.4, Layer::Platform);
+            let rail = shape.half * Vec2::new(1.0, 1.8);
+            add(shape.middle, rail, [0.0, 0.02], FRAME * 0.6, Layer::Platform);
             for half in door.solid() {
                 add(half.middle, half.half, [0.0, LOW - LOCK.z], color, Layer::StreetDoor);
                 add(half.middle, half.half, [LOW, height], color, Layer::StreetDoor);

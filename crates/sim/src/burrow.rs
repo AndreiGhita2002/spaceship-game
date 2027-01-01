@@ -19,6 +19,9 @@ const SHORTEST: f32 = 0.02;
 /// wide as people are drawn.
 const CLOSEST: f32 = 0.25;
 
+/// Of the posts beside doors: half of how far they reach along the street, and how far they stick out of the walls.
+const POST: Vec2 = Vec2::new(0.2, 0.14);
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Burrow {
     /// People get from one to another where they overlap by at least the width of a person.
@@ -39,7 +42,8 @@ pub struct Burrow {
 /// The walls of a `Burrow`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tunnels {
-    /// Those of floors have the floor to the left of their `along`. The outside of what it is dug into comes last.
+    /// Those of floors have the floor to the left of their `along`. Then comes the outside of what it is dug into, and last
+    /// the posts of doors.
     pub walls: Vec<Slat>,
     /// How many belong to floors.
     pub inside: usize,
@@ -96,6 +100,17 @@ impl Burrow {
         self.platforms.iter().chain(&self.floors)
     }
 
+    /// On both sides of each door, against the walls.
+    pub fn posts(&self) -> impl Iterator<Item = Slat> {
+        self.doors.iter().flat_map(|door| {
+            [-1.0, 1.0].map(|side| Slat {
+                middle: door.middle + door.along * (door.half.x - POST.y * 0.5) * side,
+                half: Vec2::new(POST.y * 0.5, POST.x),
+                ..*door
+            })
+        })
+    }
+
     pub(crate) fn tunnels(&self) -> Tunnels {
         let floors: Vec<Slat> = self.all_floors().copied().collect();
         let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
@@ -130,6 +145,7 @@ impl Burrow {
             let left = without(*a, dir, length, near.iter().map(|i| &floors[*i]));
             walls.extend(left.into_iter().map(|ends| wall(ends, Vec2::ZERO)));
         }
+        walls.extend(self.posts());
         let grid = Grid::new(&Vec::from_iter(walls.iter().map(around)));
         Tunnels { walls, inside, grid }
     }
@@ -153,7 +169,7 @@ impl Burrow {
         let doors = self
             .doors
             .iter()
-            .map(|door| Slat { half: door.half + Vec2::new(-CLOSEST, CLOSEST), ..*door });
+            .map(|door| Slat { half: Vec2::new(door.half.x - CLOSEST, POST.x + CLOSEST), ..*door });
         let all: Vec<Slat> = doors.chain(platforms).chain(floors).collect();
         let grid = Grid::new(&Vec::from_iter(all.iter().map(around)));
         let shapes: Vec<Shape> = all.iter().map(|slat| slat.corners().to_vec()).collect();
@@ -162,11 +178,15 @@ impl Burrow {
             // They must not overlap, so each only gets what is left of it.
             let near = grid.near(around(&all[i]));
             let before = near.iter().take_while(|other| **other < i).map(|other| &shapes[*other]);
+            if i < self.doors.len() {
+                // Only between the posts, but nothing else gets what is beside them.
+                let between = all[i].half - Vec2::new(POST.y, 0.0);
+                let corners = Slat { half: between, ..all[i] }.corners();
+                polygons.push(NavPolygon { gates: vec![i as u16], ..polygon(&corners) });
+                continue;
+            }
             let left = shapes::cut_all(vec![shape.clone()], before);
-            let gates = if i < self.doors.len() { vec![i as u16] } else { Vec::new() };
-            polygons.extend(
-                left.iter().map(|shape| NavPolygon { gates: gates.clone(), ..polygon(shape) }),
-            );
+            polygons.extend(left.iter().map(|shape| polygon(shape)));
         }
         let ledges =
             self.open.iter().map(|open| Ledge { area: polygon(&open.corners()), outside: true });

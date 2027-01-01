@@ -338,6 +338,8 @@ fn doors_stop_people_sight_and_ways_until_someone_opens_them() {
     let mut slanted = 0;
     for (seed, network) in (1..=6).flat_map(|seed| (0..4).map(move |network| (seed, network))) {
         let Some((mut world, me, door, through, behind)) = at_door(seed, network) else { continue };
+        // In the middle, where no post is in the way.
+        let front = world.entities.places[me];
         slanted += usize::from(through.abs().min_element() > 0.1);
         let forwards = PlayerInput { movement: through, ..Default::default() };
         let passed = |world: &World| {
@@ -353,7 +355,7 @@ fn doors_stop_people_sight_and_ways_until_someone_opens_them() {
         assert!(!sees(&world, here, behind));
         let direct = |world: &World| {
             let nav = &world.entities.structures[here.on].nav;
-            let way = nav.path(here.point(), behind.point(), world.gates(here.on));
+            let way = nav.path(front.point(), behind.point(), world.gates(here.on));
             way.is_some_and(|way| way.len() == 1)
         };
         assert!(!direct(&world), "{seed}/{network}: a way through a door that is shut");
@@ -384,4 +386,29 @@ fn doors_do_not_close_on_people_and_stay_the_way_they_are() {
     world.entities.places[me] = before;
     run(&mut world, 120, PlayerInput::default());
     assert_eq!(world.entities.doors[door].open, 0.0);
+}
+
+#[test]
+fn doors_have_solid_posts_on_both_sides() {
+    let (mut world, me, door, through, _) = at_door(2, 0).unwrap();
+    let Door { kind, .. } = world.entities.doors[door];
+    let shape = kind.shape();
+    (world.entities.doors[door].opening, world.entities.doors[door].open) = (true, 1.0);
+    for side in [-1.0, 1.0] {
+        // Close to the wall, and straight on.
+        let beside = shape.along * (shape.half.x - 0.05) * side;
+        let from = shape.middle + beside - through * 0.7;
+        let level = world.deck_level(world.entities.places[me].on, 0);
+        assert!(level.raycast(from, through, 1.4, BlockKind::blocks_sight) < 0.6);
+        // People slide past it, but never into it.
+        world.entities.places[me].pos = shape.middle + beside * 0.5 - through * 0.9;
+        for _ in 0..90 {
+            let movement = (through + shape.along * side * 0.3).normalize();
+            run(&mut world, 1, PlayerInput { movement, ..Default::default() });
+            let pos = world.entities.places[me].pos;
+            let posts = burrow(&world, world.entities.places[me].on).posts();
+            posts.for_each(|post| assert!(post.distance(pos) > 0.24, "inside a post at {pos}"));
+        }
+        assert!((world.entities.places[me].pos - shape.middle).dot(through) > 0.3, "stuck");
+    }
 }

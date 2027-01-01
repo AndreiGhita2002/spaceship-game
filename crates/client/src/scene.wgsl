@@ -431,7 +431,7 @@ fn in_streets() -> bool {
 // Doors end what someone sees, so most of them is out of sight. This is a point in front of them instead.
 fn door_front(p: vec2<f32>) -> vec2<f32> {
     let offset = p - globals.viewer.xy;
-    return globals.viewer.xy + offset * max(1.0 - 0.35 / max(length(offset), 0.01), 0.0);
+    return globals.viewer.xy + offset * max(1.0 - 0.5 / max(length(offset), 0.01), 0.0);
 }
 
 // Doors are a bit higher than what covers the streets, so they have to go where nobody sees them.
