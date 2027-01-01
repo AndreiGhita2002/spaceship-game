@@ -253,7 +253,7 @@ fn line_distance(street: &Street, pos: Vec2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Gates, NavPoint, Structure};
+    use crate::{Gates, Structure};
 
     fn all() -> impl Iterator<Item = (u64, Passages)> {
         let node = |seed| SectorNode { seed, biome: Biome::MaintenanceAccess, depth: 0 };
