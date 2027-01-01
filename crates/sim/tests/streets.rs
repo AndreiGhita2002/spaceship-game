@@ -539,7 +539,7 @@ fn heavy_doors_rest_between_unlocking_and_swinging() {
         resting += u32::from(door.unlocked() == 1.0 && door.apart() == 0.0);
         ticks += 1;
     }
-    assert!((ticks as f32 / TICK_RATE as f32 - 4.2).abs() < 0.05, "{ticks}");
+    assert!((ticks as f32 / TICK_RATE as f32 - 4.0).abs() < 0.05, "{ticks}");
     assert!((15..30).contains(&resting), "{resting}");
 }
 

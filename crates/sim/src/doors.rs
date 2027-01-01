@@ -40,7 +40,7 @@ impl DoorStyle {
             Self::Light => [0.0, 0.0],
             Self::Split => [0.3, 0.3],
             // It takes a moment until something so heavy moves.
-            Self::Heavy => [0.262, 0.353],
+            Self::Heavy => [0.275, 0.37],
         }
     }
 
@@ -148,8 +148,8 @@ impl DoorKind {
             Self::Hatch(_) => 1.2,
             Self::Street(door) => match door.style {
                 DoorStyle::Light => 0.6,
-                DoorStyle::Split => 1.2,
-                DoorStyle::Heavy => 4.2,
+                DoorStyle::Split => 1.0,
+                DoorStyle::Heavy => 4.0,
             },
         }
     }
