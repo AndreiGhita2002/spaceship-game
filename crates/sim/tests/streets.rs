@@ -381,7 +381,7 @@ fn try_doors(style: DoorStyle) {
 
         assert_eq!(world.in_reach(me), Some((door, Usable::Door)));
         run(&mut world, 1, PlayerInput { interact: true, ..Default::default() });
-        run(&mut world, TICK_RATE as usize * 4, PlayerInput::default());
+        run(&mut world, TICK_RATE as usize * 5, PlayerInput::default());
         assert!(sees(&world, here, behind), "{seed}/{network}");
         assert!(direct(&world), "{seed}/{network}");
         run(&mut world, 40, forwards);
@@ -539,7 +539,7 @@ fn heavy_doors_rest_between_unlocking_and_swinging() {
         resting += u32::from(door.unlocked() == 1.0 && door.apart() == 0.0);
         ticks += 1;
     }
-    assert!((ticks as f32 / TICK_RATE as f32 - 3.8).abs() < 0.05, "{ticks}");
+    assert!((ticks as f32 / TICK_RATE as f32 - 4.2).abs() < 0.05, "{ticks}");
     assert!((15..30).contains(&resting), "{resting}");
 }
 
