@@ -1,19 +1,19 @@
 //! Streets and corridors in the solid parts of Maintenance Access, close to the void. It is cut into
 //! districts, each with streets at its own angle. Main streets go along the borders between them, and all
-//! others end there. What is left between streets are blocks, which nobody can enter.
+//! others end there. `sections.rs` decides which of them lead to other sections. What is left between streets are blocks, which nobody can enter.
 
 use std::collections::BTreeMap;
 
 use glam::Vec2;
 
-use super::{Dock, tools::Noise};
-use crate::{AGENT_RADIUS, Cell, Cells, Rect, Rng, Slat};
+use super::{Dock, doors, sections, tools::Noise};
+use crate::{AGENT_RADIUS, Cell, Cells, Rect, Rng, Slat, StreetDoor};
 
 /// How wide people are.
 const PERSON: f32 = AGENT_RADIUS * 2.0;
 pub(super) const MAIN: f32 = PERSON * 2.5;
 const SIDE: f32 = PERSON * 1.5;
-const NARROW: f32 = PERSON * 1.3;
+pub(super) const NARROW: f32 = PERSON * 1.3;
 
 /// About how large districts are.
 const DISTRICT: f32 = 105.0;
@@ -63,6 +63,12 @@ pub struct Streets {
     pub districts: Vec<District>,
     /// They only meet at their ends.
     pub streets: Vec<Street>,
+    /// The section that each street is in, in the same order. Those that cross start in this one.
+    pub sections: Vec<usize>,
+    /// Streets that lead from one section to another, and the heavy door in each. There is no other way.
+    pub crossings: Vec<(usize, StreetDoor)>,
+    /// The heavy doors in streets that lead to the void. Only few docks have none, where there is no space.
+    pub at_void: Vec<(usize, StreetDoor)>,
     /// Where streets end at the void.
     pub openings: Vec<Vec2>,
     /// At some of the openings. All streets can be reached from one.
@@ -104,6 +110,7 @@ impl Streets {
             to_void: cells.distances(Cell::Void),
             depths: Noise::new(bounds, DEPTH_AREA, rng),
             corners: Vec::new(),
+            owners: Vec::new(),
             streets: Vec::new(),
             on_borders: BTreeMap::new(),
             openings: Vec::new(),
@@ -118,6 +125,10 @@ impl Streets {
     /// The one that a place belongs to.
     pub fn district(&self, pos: Vec2) -> Option<&District> {
         closest(&self.districts, pos).map(|[first, _]| &self.districts[first])
+    }
+
+    pub fn is_crossing(&self, street: usize) -> bool {
+        self.crossings.iter().any(|(i, _)| *i == street)
     }
 
     /// All of them together, in metres.
@@ -177,6 +188,8 @@ struct Plan<'a> {
     to_void: Vec<f32>,
     depths: Noise,
     corners: Vec<Vec2>,
+    /// The district of each corner. Those on borders belong to the first one.
+    owners: Vec<usize>,
     /// The numbers of two corners, and the width.
     streets: Vec<([usize; 2], f32)>,
     /// Corners on the border between two districts.
@@ -244,8 +257,9 @@ impl Plan<'_> {
         steps.into_iter().find(|pos| self.cells.at(*pos) == Cell::Void)
     }
 
-    fn add_corner(&mut self, pos: Vec2) -> usize {
+    fn add_corner(&mut self, pos: Vec2, district: usize) -> usize {
         self.corners.push(pos);
+        self.owners.push(district);
         self.corners.len() - 1
     }
 
@@ -269,7 +283,7 @@ impl Plan<'_> {
             for line in &lines {
                 let off = Vec2::new(rng.range(-crooked, crooked), rng.range(-crooked, crooked));
                 let pos = middle + along.rotate(Vec2::new(*crossing, *line) + off);
-                let corner = self.is_inside(index, pos).then(|| self.add_corner(pos));
+                let corner = self.is_inside(index, pos).then(|| self.add_corner(pos, index));
                 grid.push((pos, corner));
             }
         }
@@ -310,7 +324,7 @@ impl Plan<'_> {
                 let border = [district.min(other), district.max(other)];
                 let there = self.on_borders.get(&border).into_iter().flatten().copied();
                 let same = there.into_iter().find(|i| self.corners[*i].distance(pos) < SAME);
-                let end = same.unwrap_or_else(|| self.add_corner(pos));
+                let end = same.unwrap_or_else(|| self.add_corner(pos, border[0]));
                 if same.is_none() {
                     self.on_borders.entry(border).or_default().push(end);
                 }
@@ -356,7 +370,9 @@ impl Plan<'_> {
                 let Some(pos) = stop else { continue };
                 if self.is_free(pos) {
                     let known = meetings.iter().find(|i| self.corners[**i].distance(pos) < SAME);
-                    let meeting = known.copied().unwrap_or_else(|| self.add_corner(pos));
+                    let meeting = known.copied();
+                    let meeting = meeting.unwrap_or_else(|| self.add_corner(pos, border[0]));
+                    self.owners[meeting] = self.owners[meeting].min(border[0]);
                     if known.is_none() {
                         meetings.push(meeting);
                     }
@@ -395,41 +411,82 @@ impl Plan<'_> {
             })
             .collect();
         Dock::reachable(self.cells, entrance, &mut possible);
+        let out =
+            |(corner, pos): &(usize, Vec2)| Street { ends: [corners[*corner], *pos], width: MAIN };
+        let street = |([a, b], width): &([usize; 2], f32)| Street {
+            ends: [corners[*a], corners[*b]],
+            width: *width,
+        };
+        let plan = doors::Plan::new(self.streets.iter().map(|line| street(line).floor()).collect());
         // In any order, but always the same.
-        let mut waiting: Vec<_> = waiting.into_iter().zip(possible).collect();
+        let waiting = waiting.into_iter().zip(possible);
+        let mut waiting: Vec<_> = waiting
+            .map(|(opening, dock)| {
+                let street = out(&opening);
+                let platform = dock.map(|dock| dock.platform);
+                let for_dock = platform.and_then(|at| plan.at_void(&street, Some(at), self.cells));
+                (opening, dock, for_dock, plan.at_void(&street, None, self.cells))
+            })
+            .collect();
         for i in (1..waiting.len()).rev() {
             waiting.swap(i, rng.below(i as u32 + 1) as usize);
         }
         let mut openings: Vec<(usize, Vec2)> = Vec::new();
         let mut docks: Vec<Dock> = Vec::new();
+        let mut heavy: Vec<Option<StreetDoor>> = Vec::new();
         let mut reached = vec![false; corners.len()];
-        for ((corner, pos), dock) in &waiting {
-            let Some(dock) = dock else { continue };
-            let needed = !reached[parts[*corner]];
-            let apart = if needed { DOCKS_CLOSEST } else { DOCKS_APART };
-            if docks.iter().all(|other| other.opening.distance(*pos) > apart) {
-                docks.push(*dock);
-                openings.push((*corner, *pos));
-                reached[parts[*corner]] = true;
+        // Those without space for a door only where there is no other way into some streets.
+        for with_door in [true, false] {
+            for ((corner, pos), dock, door, _) in &waiting {
+                let Some(dock) = dock else { continue };
+                let needed = !reached[parts[*corner]];
+                if if with_door { door.is_none() } else { !needed } {
+                    continue;
+                }
+                let apart = if needed { DOCKS_CLOSEST } else { DOCKS_APART };
+                if docks.iter().all(|other| other.opening.distance(*pos) > apart) {
+                    docks.push(*dock);
+                    openings.push((*corner, *pos));
+                    heavy.push(*door);
+                    reached[parts[*corner]] = true;
+                }
             }
         }
-        for ((corner, pos), _) in waiting {
+        for ((corner, pos), _, _, door) in waiting {
             let apart = openings.iter().all(|(_, other)| other.distance(pos) > OPENINGS_APART);
-            if apart && reached[parts[corner]] {
+            if apart && door.is_some() && reached[parts[corner]] {
                 openings.push((corner, pos));
+                heavy.push(door);
             }
         }
-        let street = |([a, b], width): &([usize; 2], f32)| Street {
-            ends: [corners[*a], corners[*b]],
-            width: *width,
+        self.streets.retain(|(ends, _)| reached[parts[ends[0]]]);
+        let map = sections::Map {
+            corners,
+            districts: &self.owners,
+            streets: self.streets,
+            openings: openings.iter().map(|opening| (opening.0, out(opening).floor())).collect(),
+            platforms: docks.iter().map(|dock| dock.platform).collect(),
+            doors: heavy.iter().flatten().copied().collect(),
         };
-        let mut streets: Vec<Street> =
-            self.streets.iter().filter(|(ends, _)| reached[parts[ends[0]]]).map(street).collect();
-        let out =
-            |(corner, pos): &(usize, Vec2)| Street { ends: [corners[*corner], *pos], width: MAIN };
+        let sections::Sections { streets, of, crossings } = map.divide(rng);
+        let starts = streets.iter().map(|(ends, _)| ends[0]);
+        let starts = starts.chain(openings.iter().map(|(corner, _)| *corner));
+        let sections = starts.map(|corner| of[corner]).collect();
+        let mut streets: Vec<Street> = streets.iter().map(street).collect();
+        let first = streets.len();
         streets.extend(openings.iter().map(out));
+        let at_void = heavy.into_iter().enumerate();
+        let at_void = at_void.filter_map(|(i, door)| Some((first + i, door?))).collect();
         let openings = openings.into_iter().map(|(_, pos)| pos).collect();
-        Streets { districts: self.districts, streets, openings, docks }
+        Streets {
+            districts: self.districts,
+            streets,
+            sections,
+            crossings,
+            at_void,
+            openings,
+            docks,
+        }
     }
 
     /// Corners have the same number if streets lead from one to the other.

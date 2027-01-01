@@ -191,7 +191,10 @@ impl Plan<'_> {
         let (along, length) = (street.ends[1] - street.ends[0]).normalize_and_length();
         // Doors aren't in the corners of streets.
         let from_end = DOOR * 0.5 + street.width;
-        if length < from_end * 2.0 || self.streets.openings.contains(&street.ends[1]) {
+        if length < from_end * 2.0
+            || self.streets.is_crossing(i)
+            || self.streets.openings.contains(&street.ends[1])
+        {
             return None;
         }
         let at = from_end + (length - from_end * 2.0) * door_at;

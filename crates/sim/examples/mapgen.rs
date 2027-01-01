@@ -3,7 +3,7 @@
 use std::{error::Error, fs::File, io::BufWriter, ops::RangeInclusive, path::PathBuf};
 
 use glam::{Vec2, vec2};
-use sim::{Biome, Cell, DoorStyle, Passages, Rect, SectorNode, SectorPlan, Slat};
+use sim::{Biome, Cell, DoorStyle, Passages, Rect, SectorNode, SectorPlan, Slat, Streets};
 
 const HELP: &str = "\
 Draws maps of sectors, many next to each other, and checks them.
@@ -13,7 +13,8 @@ Draws maps of sectors, many next to each other, and checks them.
   --seeds 1-16      which ones, or only one like 7
   --biome NAME      maintenance_access unless told otherwise
   --stages          one row for each seed: 1 hollows, 2 links, 3 lines, 4 dead ends, 5 void,
-                    6 districts, 7 streets and docks, 8 rooms, 9 doors
+                    6 districts, 7 streets and docks, 8 sections, 9 rooms, 10 doors
+  --stage 8         only this one of them
   --at 0,100        looks closer at a place, in metres from the entrance. Or at the first
                     opening, dock, room or special
   --span 80         and how much of it to show
@@ -26,6 +27,7 @@ Green: the entrance, with the ship. Red: exits. Yellow: hollows. Grey: links. Bl
 Orange: dead ends. White: main streets. Cyan: other streets. Pink: where they open to the void.
 Purple: docks, and from close how a ship stops there, with a green dot at its bow. Brown: rooms.
 Gold: special rooms, with a star. Light green: where resources could be.
+Sections: a colour each, with crossings in white and a red heavy door in each.
 Doors: yellow light ones, orange split ones, red heavy ones.
 Light areas are solid, and dark ones are void. North is where ships face at first.
 From close, streets are as wide as they are, and the yellow dots at openings are as large as people.
@@ -45,7 +47,7 @@ const GAP: usize = 10;
 /// Half of how wide and long the ship is, in metres.
 const SHIP_HALF: Vec2 = vec2(6.0, 10.0);
 /// How many there are. The last one is what other maps show too.
-const STAGES: usize = 9;
+const STAGES: usize = 10;
 const MAIN_STREET: Color = [235, 235, 240];
 const STREET: Color = [95, 185, 190];
 const OPENING: Color = [255, 90, 200];
@@ -64,6 +66,7 @@ struct Options {
     seeds: RangeInclusive<u64>,
     biome: Biome,
     stages: bool,
+    stage: usize,
     game: bool,
     depth: u32,
     size: usize,
@@ -87,6 +90,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
         seeds: 1..=16,
         biome: Biome::MaintenanceAccess,
         stages: false,
+        stage: STAGES,
         game: false,
         depth: 0,
         size: 360,
@@ -109,6 +113,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
                 options.biome = found.ok_or(format!("unknown biome '{name}'"))?;
             }
             "--stages" => options.stages = true,
+            "--stage" => options.stage = value()?.parse()?,
             "--game" => options.game = true,
             "--depth" => options.depth = value()?.parse()?,
             "--at" => {
@@ -190,7 +195,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let fine = check(seed, &passages);
         problems += usize::from(!fine);
         for stage in 1..=STAGES {
-            if options.stages || stage == STAGES {
+            if options.stages || stage == options.stage {
                 let at = if options.stages { place(i * STAGES + stage - 1) } else { place(i) };
                 let view = options.view(passages.bounds, Some(&passages));
                 let mut map = image.map(at, options.size, view);
@@ -222,7 +227,7 @@ fn check(seed: u64, map: &Passages) -> bool {
     let doors = |style| map.doors.iter().flatten().filter(|door| door.style == style).count();
     println!(
         "seed {seed:3}: {} exits, {} hollows, {} dead ends, {} islands, {:2.0}% void, at least {:.0} m wide, \
-         {:4.1} km of streets, {} openings, {} docks, {} rooms ({} special), {} resources, doors: {} light, {} split, {} heavy, at most {} in one network{}",
+         {:4.1} km of streets, {} openings, {} docks, {} sections with {} crossings, {} rooms ({} special), {} resources, doors: {} light, {} split, {} heavy, at most {} in one network{}",
         map.exits.len(),
         map.hollows.len(),
         map.dead_ends.len(),
@@ -232,6 +237,8 @@ fn check(seed: u64, map: &Passages) -> bool {
         map.streets.length() / 1000.0,
         map.streets.openings.len(),
         map.streets.docks.len(),
+        map.streets.sections.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        map.streets.crossings.len(),
         map.rooms.len(),
         map.rooms.iter().filter(|room| room.special).count(),
         map.rooms.iter().map(|room| room.resources.len()).sum::<usize>(),
@@ -265,6 +272,16 @@ fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
             let color = if street.width == widest { MAIN_STREET } else { STREET };
             map.street(street.ends, street.width, color);
         }
+        if stage == 8 {
+            let Streets { streets, sections, crossings, .. } = &passages.streets;
+            for (street, section) in streets.iter().zip(sections) {
+                map.street(street.ends, street.width, section_color(*section));
+            }
+            for (i, door) in crossings {
+                map.street(streets[*i].ends, streets[*i].width, MAIN_STREET);
+                map.dot(door.shape.middle, 2.2 * map.scale, HEAVY_DOOR);
+            }
+        }
         for opening in &passages.streets.openings {
             map.dot(*opening, 2.5 * map.scale, OPENING);
             if map.scale < 0.4 {
@@ -280,7 +297,7 @@ fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
             }
         }
     }
-    if stage >= 8 {
+    if stage >= 9 {
         for room in &passages.rooms {
             map.slat(&room.shape, if room.special { SPECIAL } else { ROOM });
             map.street(room.door.ends, room.door.width, STREET);
@@ -292,7 +309,7 @@ fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
             map.star(room.shape.middle);
         }
     }
-    if stage >= 9 {
+    if stage >= 10 {
         for door in passages.doors.iter().flatten() {
             let color = match door.style {
                 DoorStyle::Light => LIGHT_DOOR,
@@ -327,13 +344,19 @@ fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
     if stage == 2 {
         passages.links.iter().for_each(|link| map.line(link.ends[0], link.ends[1], LINK));
     }
-    if (3..STAGES).contains(&stage) {
+    if (3..8).contains(&stage) {
         passages.lines.iter().for_each(|line| map.path(line, LINE));
     }
-    if (4..STAGES).contains(&stage) {
+    if (4..8).contains(&stage) {
         passages.dead_ends.iter().for_each(|line| map.path(line, DEAD_END));
     }
     map.ship(passages.entrance);
+}
+
+/// Different enough for those close to each other.
+fn section_color(section: usize) -> Color {
+    let turn = section as f32 * 0.618_034 * std::f32::consts::TAU;
+    [0.0, 2.1, 4.2].map(|part| (165.0 + 85.0 * (turn + part).cos()) as u8)
 }
 
 fn draw_plan(map: &mut Map, plan: &SectorPlan) {

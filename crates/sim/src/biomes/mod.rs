@@ -13,6 +13,7 @@ mod networks;
 mod outside;
 mod passages;
 mod rooms;
+mod sections;
 mod space;
 mod streets;
 mod tools;

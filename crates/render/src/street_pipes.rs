@@ -1510,7 +1510,8 @@ mod tests {
             ways.len(),
             &ways[..12]
         );
-        assert!(ways[0].0 < 2.0, "{:?}", ways[0]);
+        // Heavy doors in the widest streets need 2 m of wall to swing against.
+        assert!(ways[0].0 < 2.1, "{:?}", ways[0]);
         assert!(fed * 20 > rooms * 19, "{fed} of {rooms}");
     }
 }
