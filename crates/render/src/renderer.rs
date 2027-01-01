@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     biomes,
+    decor::Decorations,
     feeds::{FeedView, MAX_FEEDS, MAX_PANES},
     look::{Dither, Grid, Pattern},
     mesh::{self, Vertex},
@@ -522,8 +523,9 @@ pub struct Renderer {
     wedge: Mesh,
     solid_cubes: DynamicBuffer,
     decorations: DynamicBuffer,
-    /// What is in there.
-    shown_decorations: Arc<[Instance]>,
+    round_decorations: DynamicBuffer,
+    /// What is in both.
+    shown_decorations: Arc<Decorations>,
     cubes: DynamicBuffer,
     cylinders: DynamicBuffer,
     screens: DynamicBuffer,
@@ -766,6 +768,7 @@ impl Renderer {
             wedge: Mesh::new(&device, mesh::wedge()),
             solid_cubes: DynamicBuffer::new(&device),
             decorations: DynamicBuffer::new(&device),
+            round_decorations: DynamicBuffer::new(&device),
             shown_decorations: Arc::default(),
             cubes: DynamicBuffer::new(&device),
             cylinders: DynamicBuffer::new(&device),
@@ -888,6 +891,7 @@ impl Renderer {
             // Not in the other passes: they are in front of walls and floors, and people hardly
             // see them through screens.
             draw_mesh(&mut pass, &self.cube, &self.decorations);
+            draw_mesh(&mut pass, &self.cylinder, &self.round_decorations);
             draw_mesh(&mut pass, &self.wedge, &self.wedges);
             if targets.screens.is_none() {
                 draw_mesh(&mut pass, &self.cube, &self.screens);
@@ -1031,7 +1035,9 @@ impl Renderer {
         let (device, queue) = (&self.device, &self.queue);
         self.solid_cubes.write(device, queue, &frame.scene.solid_cubes);
         if !Arc::ptr_eq(&self.shown_decorations, &frame.scene.decorations) {
-            self.decorations.write(device, queue, &frame.scene.decorations);
+            let Decorations { cubes, cylinders } = &*frame.scene.decorations;
+            self.decorations.write(device, queue, cubes);
+            self.round_decorations.write(device, queue, cylinders);
             self.shown_decorations = frame.scene.decorations.clone();
         }
         self.cubes.write(device, queue, &frame.scene.cubes);

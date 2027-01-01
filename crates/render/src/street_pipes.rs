@@ -1,0 +1,686 @@
+//! Pipes, ducts and cable trays along the walls of streets. Something flows from the docks to every room by the
+//! shortest way, and the more rooms a street leads to, the more there is in it. So people who follow thick pipes get to
+//! a dock. Seen in the direction of the flow, pipes are always on the left and cables on the right. That way
+//! most of them follow the walls around corners by themselves. The others go through the floor, below a grate.
+//! All of them are placeholders.
+
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+};
+
+use glam::{IVec2, Mat3, Quat, Vec2, Vec3, vec2, vec3};
+use sim::{Burrow, DoorKind, Grid, Rect, Rng, Slat, Structure, Tunnels, around, overlap};
+
+use crate::{
+    decor::Detail,
+    scene::{Instance, Layer, instance},
+    street_decor::{Made, Spot},
+};
+
+/// A street leads to at least this many rooms for pipes of each size.
+const FOR_BIG: u32 = 3;
+const FOR_DUCT: u32 = 7;
+/// How likely there is something in streets that lead to no room.
+const ANYWAY: f32 = 0.4;
+/// Half of how wide streets are, for something large to fit in.
+const WIDE: f32 = 0.44;
+/// Nothing is longer than this in one piece.
+const PIECE: f32 = 6.0;
+/// The widest streets that they cross.
+const ACROSS: f32 = 3.2;
+
+/// Of the boxes that they end in: along the wall, and out of it. Posts of doors stick out a bit more.
+const BOX: Vec2 = vec2(0.3, 0.132);
+const GRATE: f32 = 0.3;
+/// Walls are drawn a bit higher than this.
+const WALL_TOP: f32 = 1.25;
+
+/// Dull, as lamps make everything more orange, and only the lights of doors should look red or amber.
+const COPPER: Vec3 = vec3(0.29, 0.25, 0.22);
+const PAINTED: Vec3 = vec3(0.22, 0.27, 0.25);
+const STEEL: Vec3 = vec3(0.36, 0.38, 0.4);
+const GREY: Vec3 = vec3(0.3, 0.31, 0.31);
+const DARK: Vec3 = vec3(0.07, 0.07, 0.08);
+
+/// What goes along walls, each at a height of its own, so they never cross.
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    Small,
+    Big,
+    Duct,
+    Conduit,
+    Tray,
+}
+
+impl Lane {
+    const ALL: [Self; 5] = [Self::Small, Self::Big, Self::Duct, Self::Conduit, Self::Tray];
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    fn of(lanes: u8) -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(move |lane| lanes & lane.bit() != 0)
+    }
+
+    /// Lowest and highest place.
+    fn heights(self) -> [f32; 2] {
+        match self {
+            Self::Small => [0.62, 0.68],
+            Self::Big => [0.74, 0.85],
+            Self::Duct => [0.92, 1.14],
+            Self::Conduit => [0.86, 0.9],
+            Self::Tray => [0.99, 1.05],
+        }
+    }
+
+    /// From the wall, and how thick it is.
+    fn depth(self) -> [f32; 2] {
+        match self {
+            Self::Small => [0.02, 0.06],
+            Self::Big => [0.01, 0.11],
+            Self::Duct => [0.0, 0.12],
+            Self::Conduit => [0.01, 0.04],
+            Self::Tray => [0.0, 0.12],
+        }
+    }
+}
+
+fn all_heights(lanes: u8) -> [f32; 2] {
+    let heights = Lane::of(lanes).map(Lane::heights);
+    heights.fold([f32::INFINITY, 0.0], |[low, high], [from, to]| [low.min(from), high.max(to)])
+}
+
+/// How things flow through one floor.
+#[derive(Clone, Default)]
+struct Flow {
+    /// Where it comes in, in metres along the floor from its middle.
+    entry: f32,
+    /// The rooms that are right here.
+    own: u32,
+    /// Where it goes on to others, and how many rooms those lead to.
+    branches: Vec<(f32, u32)>,
+}
+
+impl Flow {
+    /// How many rooms a place leads to.
+    fn at(&self, pos: f32) -> u32 {
+        let side = (pos - self.entry).signum();
+        let further = |(at, _): &&(f32, u32)| (*at - pos) * side > -0.01;
+        self.own + self.branches.iter().filter(further).map(|(_, rooms)| rooms).sum::<u32>()
+    }
+}
+
+/// Where two floors meet, in metres along each of them.
+fn meet(a: &Slat, b: &Slat) -> (f32, f32) {
+    let between = b.middle - a.middle;
+    let sin = a.along.perp_dot(b.along);
+    let at = match sin.abs() > 0.05 {
+        true => a.middle + a.along * (between.perp_dot(b.along) / sin),
+        // One after the other.
+        false => a.middle + between * (a.half.x / (a.half.x + b.half.x)),
+    };
+    let along =
+        |floor: &Slat| (at - floor.middle).dot(floor.along).clamp(-floor.half.x, floor.half.x);
+    (along(a), along(b))
+}
+
+/// For each floor that isn't a platform. Those that can't be reached have nothing.
+fn flows(burrow: &Burrow, grid: &Grid) -> Vec<Flow> {
+    /// Rooms are wider than all streets.
+    const ROOM: f32 = 1.1;
+    let floors = &burrow.floors;
+    let touch = |a: &Slat, b: &Slat| overlap(&a.corners(), &b.corners()).is_some_and(|o| o.0 > 0.2);
+    let mut flows = vec![Flow::default(); floors.len()];
+    let mut from: Vec<Option<(usize, f32)>> = vec![None; floors.len()];
+    let mut known = vec![false; floors.len()];
+    // By distance in millimetres, as floats can't be sorted.
+    let mut next = BinaryHeap::new();
+    for platform in &burrow.platforms {
+        for i in grid.near(around(platform)) {
+            if touch(platform, &floors[i]) {
+                next.push(Reverse((0_u32, i, None)));
+            }
+        }
+    }
+    let mut order = Vec::new();
+    while let Some(Reverse((far, i, parent))) = next.pop() {
+        if std::mem::replace(&mut known[i], true) {
+            continue;
+        }
+        order.push(i);
+        let floor = &floors[i];
+        flows[i].own = u32::from(floor.half.y > ROOM);
+        flows[i].entry = match parent {
+            Some(parent) => {
+                let (there, here) = meet(&floors[parent], floor);
+                from[i] = Some((parent, there));
+                here
+            }
+            None => {
+                let to_dock = |p: &&Slat| (p.distance(floor.middle) * 1000.0) as u32;
+                let dock = burrow.platforms.iter().min_by_key(to_dock).expect("it came from there");
+                meet(floor, dock).0
+            }
+        };
+        for other in grid.near(around(floor)) {
+            if !known[other] && touch(floor, &floors[other]) {
+                let length = (meet(floor, &floors[other]).0 - flows[i].entry).abs();
+                next.push(Reverse((far + (length * 1000.0) as u32 + 100, other, Some(i))));
+            }
+        }
+    }
+    for i in order.into_iter().rev() {
+        let total = flows[i].own + flows[i].branches.iter().map(|(_, rooms)| rooms).sum::<u32>();
+        if let Some((parent, at)) = from[i] {
+            flows[parent].branches.push((at, total));
+        }
+    }
+    flows
+}
+
+/// What is along one straight piece of wall.
+#[derive(Clone)]
+struct Run {
+    /// At the surface, with the floor to the left of `along`.
+    start: Vec2,
+    along: Vec2,
+    length: f32,
+    lanes: u8,
+    /// Is it at the side of a floor, and not at its end?
+    beside: bool,
+    before: Option<usize>,
+    after: Option<usize>,
+}
+
+impl Run {
+    fn end(&self) -> Vec2 {
+        self.start + self.along * self.length
+    }
+
+    fn spot(&self, at: f32) -> Spot {
+        Spot { at: self.start + self.along * at, along: self.along }
+    }
+}
+
+fn runs(structure: &Structure, burrow: &Burrow, tunnels: &Tunnels, grid: &Grid) -> Vec<Run> {
+    let flows = flows(burrow, grid);
+    let mut runs: Vec<Run> = tunnels.walls[..tunnels.inside]
+        .iter()
+        .map(|wall| {
+            // They are a bit longer than what they stand beside, to close corners.
+            let half = wall.half.x - wall.half.y;
+            let middle = wall.middle + wall.along.perp() * wall.half.y;
+            let front = middle + wall.along.perp() * 0.05;
+            let here = Rect { min: front, max: front };
+            let beside = grid.near(here).into_iter().find(|i| {
+                let floor = &burrow.floors[*i];
+                floor.contains(front) && floor.along.dot(wall.along).abs() > 0.999
+            });
+            let lanes = beside.map(|i| {
+                lanes(&burrow.floors[i], &flows[i], structure.layout.seed, front, wall.along)
+            });
+            Run {
+                start: middle - wall.along * half,
+                along: wall.along,
+                length: half * 2.0,
+                lanes: lanes.unwrap_or(0),
+                beside: beside.is_some(),
+                before: None,
+                after: None,
+            }
+        })
+        .collect();
+    untangle(&mut runs, tunnels);
+    connect(&mut runs);
+    // Around the ends of streets, and past pieces that are too short for a box.
+    for _ in 0..3 {
+        for i in 0..runs.len() {
+            let lanes = |other: Option<usize>| other.map_or(0, |other| runs[other].lanes);
+            let both = lanes(runs[i].before) & lanes(runs[i].after);
+            if !runs[i].beside {
+                runs[i].lanes = both;
+            } else if runs[i].length < BOX.x * 1.5 {
+                runs[i].lanes &= both;
+            }
+        }
+    }
+    runs
+}
+
+fn lanes(floor: &Slat, flow: &Flow, seed: u64, pos: Vec2, along: Vec2) -> u8 {
+    let at = (pos - floor.middle).dot(floor.along);
+    let mut rooms = flow.at(at);
+    if rooms == 0 {
+        let place = u64::from(floor.middle.x.to_bits()) << 32 | u64::from(floor.middle.y.to_bits());
+        rooms = u32::from(Rng::of(seed, place).unit() < ANYWAY);
+    }
+    let is_wide = floor.half.y > WIDE;
+    let chosen = |lanes: &[(Lane, u32, bool)]| {
+        let fits = lanes.iter().filter(|(_, least, large)| rooms >= *least && (is_wide || !large));
+        fits.fold(0, |all, (lane, ..)| all | lane.bit())
+    };
+    let ahead = floor.along * (at - flow.entry).signum();
+    // The floor is to the left of `along`, so this wall is to the left of those who come towards it.
+    match ahead.dot(along) < 0.0 {
+        true => chosen(&[
+            (Lane::Small, 1, false),
+            (Lane::Big, FOR_BIG, true),
+            (Lane::Duct, FOR_DUCT, true),
+        ]),
+        false => chosen(&[(Lane::Conduit, 1, false), (Lane::Tray, FOR_BIG, true)]),
+    }
+}
+
+/// Streets that overlap have walls on top of each other. This cuts them, so that one follows the other. Nothing is left
+/// of those that are all within another one.
+fn untangle(runs: &mut [Run], tunnels: &Tunnels) {
+    const CLOSE: f32 = 0.02;
+    let whole = runs.to_vec();
+    for (i, run) in whole.iter().enumerate() {
+        for other in tunnels.near(around(&tunnels.walls[i])) {
+            let Some(next) = whole.get(other).filter(|_| other != i) else { continue };
+            let off = next.start - run.start;
+            let (start, aside) = (off.dot(run.along), off.dot(run.along.perp()));
+            if aside.abs() > CLOSE || next.along.dot(run.along) < 0.9999 {
+                continue;
+            }
+            let end = start + next.length;
+            // The first one counts if they are the same.
+            let same = start.abs() < CLOSE && (end - run.length).abs() < CLOSE;
+            let within = start < CLOSE && end > run.length - CLOSE;
+            if within && (!same || other < i) {
+                runs[i].length = 0.0;
+                runs[i].lanes = 0;
+                runs[i].beside = false;
+            } else if start > CLOSE && start < run.length && end > run.length + CLOSE {
+                runs[i].length = runs[i].length.min(start);
+            }
+        }
+    }
+}
+
+/// Finds which one goes on where another ends.
+fn connect(runs: &mut [Run]) {
+    const SAME: f32 = 0.06;
+    let square = |pos: Vec2| pos.floor().as_ivec2();
+    let mut starts: BTreeMap<[i32; 2], Vec<usize>> = BTreeMap::new();
+    for (i, run) in runs.iter().enumerate() {
+        if run.length > 0.0 {
+            starts.entry(square(run.start).to_array()).or_default().push(i);
+        }
+    }
+    for i in 0..runs.len() {
+        if runs[i].length == 0.0 {
+            continue;
+        }
+        let end = runs[i].end();
+        let squares = (-1..=1).flat_map(|x| (-1..=1).map(move |y| IVec2::new(x, y)));
+        let near = squares.filter_map(|off| starts.get(&(square(end) + off).to_array())).flatten();
+        let far = |other: &usize| runs[*other].start.distance(end);
+        let closest = near.copied().filter(|other| *other != i && far(other) < SAME);
+        let closest = closest.min_by(|a, b| far(a).total_cmp(&far(b)));
+        if let Some(other) = closest.filter(|other| runs[*other].before.is_none()) {
+            runs[i].after = Some(other);
+            runs[other].before = Some(i);
+        }
+    }
+}
+
+/// What others have to keep clear of.
+pub struct Pipes {
+    /// By the number of the wall.
+    runs: Vec<Run>,
+    /// Where boxes are, in metres along each of them.
+    boxes: Vec<Vec<f32>>,
+}
+
+impl Pipes {
+    /// How high the free part of a wall is, this far to both sides of a place.
+    pub fn free_below(&self, wall: usize, at: Vec2, half: f32) -> f32 {
+        let run = &self.runs[wall];
+        let at = (at - run.start).dot(run.along);
+        let is_on_it = at > half && at + half < run.length;
+        let is_clear = self.boxes[wall].iter().all(|other| (other - at).abs() > half + BOX.x * 0.5);
+        let top = all_heights(run.lanes)[0].min(WALL_TOP);
+        if is_on_it && is_clear { top } else { 0.0 }
+    }
+}
+
+struct Plumber<'a> {
+    burrow: &'a Burrow,
+    tunnels: &'a Tunnels,
+    runs: Vec<Run>,
+    boxes: Vec<Vec<f32>>,
+    made: &'a mut Vec<Made>,
+}
+
+pub fn lay(structure: &Structure, made: &mut Vec<Made>) -> Option<Pipes> {
+    let (burrow, tunnels) = (structure.layout.burrow.as_ref()?, structure.tunnels.as_ref()?);
+    let grid = Grid::new(&Vec::from_iter(burrow.floors.iter().map(around)));
+    let runs = runs(structure, burrow, tunnels, &grid);
+    let boxes = vec![Vec::new(); runs.len()];
+    let mut plumber = Plumber { burrow, tunnels, runs, boxes, made };
+    for i in 0..plumber.runs.len() {
+        plumber.along(i);
+    }
+    let Plumber { runs, boxes, .. } = plumber;
+    Some(Pipes { runs, boxes })
+}
+
+impl Plumber<'_> {
+    /// Everything on one piece of wall.
+    fn along(&mut self, i: usize) {
+        let run = self.runs[i].clone();
+        if run.lanes == 0 {
+            return;
+        }
+        let others =
+            [run.before, run.after].map(|other| other.map(|other| self.runs[other].clone()));
+        // How much further those go that are a metre away from the wall.
+        let further = |end: usize| {
+            let other = others[end].as_ref().expect("they go on there");
+            let [a, b] = if end == 0 { [other, &run] } else { [&run, other] };
+            -(a.along.angle_to(b.along) * 0.5).tan()
+        };
+        // Not where a wall turns back at once.
+        let goes_on = |end: usize| match &others[end] {
+            Some(other) if run.along.angle_to(other.along).abs() < 2.5 => run.lanes & other.lanes,
+            _ => 0,
+        };
+        let parts = self.around_doors(&run);
+        for (n, [from, to]) in parts.iter().copied().enumerate() {
+            let is_first = n == 0 && from == 0.0;
+            let is_last = n + 1 == parts.len() && to == run.length;
+            let is_end = [is_first, is_last];
+            let on = [0, 1].map(|end| if is_end[end] { goes_on(end) } else { 0 });
+            for lane in Lane::of(run.lanes) {
+                let [gap, thick] = lane.depth();
+                let off = gap + thick * 0.5;
+                let more = [0, 1].map(|end| match on[end] & lane.bit() != 0 {
+                    true => off * further(end),
+                    false => -BOX.x * 0.5,
+                });
+                self.lane(&run, lane, [from - more[0], to + more[1]], on[1] & lane.bit() != 0);
+            }
+            for end in [0, 1] {
+                let ended = run.lanes & !on[end];
+                if ended == 0 {
+                    continue;
+                }
+                let at = if end == 0 { from + BOX.x * 0.5 } else { to - BOX.x * 0.5 };
+                let below = is_end[end] && self.cross(i, end, ended);
+                self.end_box(i, at, ended, below);
+            }
+        }
+    }
+
+    /// The parts of a wall where no heavy door can swing against it.
+    fn around_doors(&self, run: &Run) -> Vec<[f32; 2]> {
+        let wall = Slat::between(run.start, run.end(), 0.2);
+        let mut parts = vec![[0.0, run.length]];
+        for door in &self.burrow.doors {
+            if door.shape.distance(run.start) > run.length + 4.0 {
+                continue;
+            }
+            let mut open = sim::Door::new(DoorKind::Street(*door), 0);
+            open.open = 1.0;
+            let Some(leaf) = open.leaf() else { continue };
+            if overlap(&leaf.corners(), &wall.corners()).is_none() {
+                continue;
+            }
+            let places = leaf.corners().map(|corner| (corner - run.start).dot(run.along));
+            let [from, to] = [
+                places.iter().copied().fold(f32::INFINITY, f32::min) - 0.1,
+                places.iter().copied().fold(f32::NEG_INFINITY, f32::max) + 0.1,
+            ];
+            let cut = |[a, b]: [f32; 2]| [[a, b.min(from)], [a.max(to), b]];
+            parts = parts.into_iter().flat_map(cut).filter(|[a, b]| b - a > BOX.x * 2.0).collect();
+        }
+        parts
+    }
+
+    /// One thing from one place to another. `joint` is if it goes on around a corner.
+    fn lane(&mut self, run: &Run, lane: Lane, [from, to]: [f32; 2], joint: bool) {
+        if to - from < 0.02 {
+            return;
+        }
+        let [gap, thick] = lane.depth();
+        let [low, high] = lane.heights();
+        let count = ((to - from) / PIECE).ceil();
+        let length = (to - from) / count;
+        for part in 0..count as usize {
+            let middle = from + length * (part as f32 + 0.5);
+            let spot = run.spot(middle);
+            let last = part + 1 == count as usize;
+            let mut pipe = |detail, color| {
+                self.made.push(spot.pipe(detail, low, thick, gap, length, color));
+                if !last || joint {
+                    // Covers the seam, whichever way it goes on.
+                    let size = vec3(thick + 0.025, thick + 0.025, thick + 0.025);
+                    let end = run.spot(middle + length * 0.5);
+                    let shape = end.place(vec2(0.0, low - 0.0125), size, color * 0.8);
+                    self.made.push(Made { detail, round: true, shape: away(shape, gap - 0.0125) });
+                }
+            };
+            match lane {
+                Lane::Small => pipe(Detail::Medium, COPPER),
+                Lane::Big => pipe(Detail::Low, PAINTED),
+                Lane::Conduit => pipe(Detail::Medium, DARK * 1.6),
+                Lane::Duct => {
+                    let size = vec3(length, thick, high - low);
+                    self.made.push(spot.made(Detail::Low, vec2(0.0, low), size, STEEL));
+                    let seams = (length / 1.5).ceil() as usize;
+                    for seam in 0..seams {
+                        let at = ((seam as f32 + 0.5) / seams as f32 - 0.5) * length;
+                        let size = vec3(0.05, thick + 0.01, high - low + 0.02);
+                        let at = vec2(at, low - 0.01);
+                        self.made.push(spot.made(Detail::Medium, at, size, STEEL * 0.75));
+                    }
+                    if joint && last {
+                        let size = vec3(thick, thick, high - low);
+                        let end = run.spot(middle + length * 0.5);
+                        let shape = end.place(vec2(0.0, low), size, STEEL * 0.9);
+                        self.made.push(Made { detail: Detail::Low, round: true, shape });
+                    }
+                }
+                Lane::Tray => {
+                    // Reaches to the corner itself, where the next one starts.
+                    let size = vec3(length, thick, 0.015);
+                    self.made.push(spot.made(Detail::Low, vec2(0.0, low), size, GREY));
+                    let lip = spot.place(vec2(0.0, low), vec3(length, 0.012, high - low), GREY);
+                    let shape = away(lip, thick - 0.012);
+                    self.made.push(Made { detail: Detail::Low, round: false, shape });
+                    let cables =
+                        [(0.012, 0.03, DARK), (0.048, 0.022, PAINTED), (0.076, 0.026, DARK)];
+                    for (off, thick, color) in cables {
+                        let size = vec3(length, thick, thick);
+                        let shape = away(spot.place(vec2(0.0, low + 0.015), size, color), off);
+                        self.made.push(Made { detail: Detail::Medium, round: false, shape });
+                    }
+                }
+            }
+            if matches!(lane, Lane::Big | Lane::Tray) {
+                // What holds them.
+                let brackets = (length / 2.0) as usize;
+                for bracket in 0..brackets {
+                    let at = ((bracket as f32 + 0.5) / brackets as f32 - 0.5) * length;
+                    let size = vec3(0.04, gap + thick * 0.8, 0.03);
+                    let at = vec2(at, low - 0.03);
+                    self.made.push(spot.made(Detail::High, at, size, DARK));
+                }
+            }
+        }
+    }
+
+    /// Something that ends goes into the wall, or through the floor.
+    fn end_box(&mut self, i: usize, at: f32, lanes: u8, below: bool) {
+        let run = &self.runs[i];
+        let near = |other: &f32| (other - at).abs() < BOX.x;
+        let [low, high] = all_heights(lanes);
+        let low = if below { 0.0 } else { low - 0.04 };
+        if self.boxes[i].iter().any(near) && !below {
+            return;
+        }
+        let spot = run.spot(at);
+        let size = vec3(BOX.x, BOX.y, high + 0.03 - low);
+        self.made.push(spot.made(Detail::Low, vec2(0.0, low), size, GREY));
+        let size = vec3(BOX.x - 0.08, BOX.y + 0.006, size.z - 0.08);
+        self.made.push(spot.made(Detail::Medium, vec2(0.0, low + 0.04), size, GREY * 0.8));
+        self.boxes[i].push(at);
+    }
+
+    /// Goes on straight ahead, to the other side of a street, if the same things are there.
+    fn cross(&mut self, i: usize, end: usize, lanes: u8) -> bool {
+        let run = self.runs[i].clone();
+        let (corner, dir) = match end {
+            0 => (run.start, -run.along),
+            _ => (run.end(), run.along),
+        };
+        let origin = corner + run.along.perp() * BOX.y * 0.5 + dir * 0.05;
+        let ahead = origin + dir * ACROSS;
+        let area = Rect { min: origin.min(ahead), max: origin.max(ahead) };
+        let near = self.tunnels.near(area.grow(0.1));
+        let hits = near.iter().filter_map(|other| {
+            let far = self.tunnels.walls[*other].raycast(origin, dir)?;
+            (far < ACROSS).then_some((*other, far))
+        });
+        let hit = hits.min_by(|a, b| a.1.total_cmp(&b.1));
+        // The same wall goes on behind a side street.
+        let goes_on = near.iter().copied().filter(|other| *other < self.runs.len()).find(|other| {
+            let next = &self.runs[*other];
+            let start = if end == 0 { next.end() } else { next.start };
+            let to = start - corner;
+            *other != i
+                && next.along.dot(run.along) > 0.999
+                && to.dot(run.along.perp()).abs() < 0.05
+                && (0.4..hit.map_or(ACROSS, |hit| hit.1 + 0.1)).contains(&to.dot(dir))
+                && next.lanes & lanes != 0
+                && next.length > BOX.x * 1.5
+        });
+        let to = if let Some(other) = goes_on {
+            let next = &self.runs[other];
+            if end == 0 { next.end() } else { next.start }
+        } else {
+            let Some((other, far)) = hit else { return false };
+            let Some(next) = self.runs.get(other) else { return false };
+            let at = (origin + dir * far - next.start).dot(next.along);
+            let fits = (BOX.x * 0.6..next.length - BOX.x * 0.6).contains(&at);
+            let both = next.lanes & lanes;
+            if !fits || both == 0 || far < 0.4 || next.along.dot(dir).abs() > 0.5 {
+                return false;
+            }
+            self.end_box(other, at, both, true);
+            origin + dir * far
+        };
+        // Once is enough, for those that go on.
+        if goes_on.is_none() || end == 1 {
+            let off = run.along.perp() * (GRATE * 0.5 + 0.02);
+            let along = (to - corner).dot(dir);
+            self.grate(corner + off, corner + off + dir * along, dir);
+        }
+        true
+    }
+
+    /// In the floor, so nobody trips over it.
+    fn grate(&mut self, from: Vec2, to: Vec2, dir: Vec2) {
+        let length = from.distance(to);
+        let mut add = |detail, at: Vec2, size: Vec3, color| {
+            let shape = instance(at.extend(0.0), size, dir.to_angle(), color, Layer::Platform);
+            self.made.push(Made { detail, round: false, shape });
+        };
+        let middle = from.lerp(to, 0.5);
+        add(Detail::Low, middle, vec3(length, GRATE, 0.006), DARK * 0.6);
+        for side in [-1.0, 1.0] {
+            let at = middle + dir.perp() * side * (GRATE * 0.5 - 0.015);
+            add(Detail::Low, at, vec3(length, 0.03, 0.014), GREY);
+        }
+        let bars = (length / 0.11) as usize;
+        for bar in 0..bars {
+            let at = from.lerp(to, (bar as f32 + 0.5) / bars as f32);
+            add(Detail::Medium, at, vec3(0.035, GRATE - 0.03, 0.012), GREY * 0.9);
+        }
+    }
+}
+
+/// Moved away from the wall that it is on.
+fn away(shape: Instance, far: f32) -> Instance {
+    let out = Quat::from_array(shape.rotation) * Vec3::Y;
+    let torn = [shape.torn[0] + far, 0.0, 0.0, 0.0];
+    Instance { pos: shape.pos + out * far, torn, ..shape }
+}
+
+impl Spot {
+    fn made(self, detail: Detail, at: Vec2, size: Vec3, color: Vec3) -> Made {
+        Made { detail, round: false, shape: self.place(at, size, color) }
+    }
+
+    /// Lies along the wall with its middle here.
+    fn pipe(
+        self,
+        detail: Detail,
+        low: f32,
+        thick: f32,
+        gap: f32,
+        length: f32,
+        color: Vec3,
+    ) -> Made {
+        let size = vec3(thick, thick, length);
+        let upright = self.place(vec2(0.0, low + thick * 0.5), size, color);
+        let (along, out) = (self.along.extend(0.0), self.out().extend(0.0));
+        // Cylinders go up from their start, which is now along the wall.
+        let turned = Quat::from_mat3(&Mat3::from_cols(out.cross(along), out, along));
+        let pos = upright.pos - along * length * 0.5;
+        let shape = Instance { pos, rotation: turned.to_array(), ..upright };
+        Made { detail, round: true, shape: away(shape, gap) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sim::{Biome, World};
+
+    use super::*;
+
+    #[test]
+    fn things_on_the_same_wall_never_touch() {
+        for side in [&[Lane::Small, Lane::Big, Lane::Duct][..], &[Lane::Conduit, Lane::Tray]] {
+            let heights = side.iter().map(|lane| lane.heights()).collect::<Vec<_>>();
+            assert!(heights.windows(2).all(|pair| pair[0][1] + 0.03 < pair[1][0]), "{heights:?}");
+            assert!(side.iter().all(|lane| lane.depth().iter().sum::<f32>() <= BOX.y));
+        }
+    }
+
+    #[test]
+    fn every_room_is_supplied_and_streets_lead_to_more_closer_to_docks() {
+        let mut world = World::demo(2);
+        world.change_biome(Biome::MaintenanceAccess);
+        let mut supplied = 0;
+        for on in world.surfaces() {
+            let burrow = world.entities.structures[on].layout.burrow.as_ref().unwrap();
+            if burrow.platforms.is_empty() {
+                continue;
+            }
+            let grid = Grid::new(&Vec::from_iter(burrow.floors.iter().map(around)));
+            let flows = flows(burrow, &grid);
+            let rooms = burrow.floors.iter().filter(|floor| floor.half.y > 1.1).count() as u32;
+            let total = |flow: &Flow| flow.own + flow.branches.iter().map(|b| b.1).sum::<u32>();
+            // What goes on to others leaves the rest at the docks.
+            let all: u32 = flows.iter().map(total).sum();
+            let passed: u32 = flows.iter().flat_map(|flow| &flow.branches).map(|b| b.1).sum();
+            assert_eq!(all - passed, rooms);
+            supplied += rooms;
+            for (floor, flow) in burrow.floors.iter().zip(&flows) {
+                for side in [-1.0, 1.0] {
+                    // Right at the entry, it goes both ways.
+                    let places = (0..50).map(|i| flow.entry + side * (i as f32 * 0.5 + 0.05));
+                    let on_it = places.filter(|at| at.abs() < floor.half.x);
+                    let rooms = Vec::from_iter(on_it.map(|at| flow.at(at)));
+                    assert!(rooms.windows(2).all(|pair| pair[0] >= pair[1]), "{rooms:?}");
+                }
+            }
+        }
+        assert!(supplied > 20, "{supplied}");
+    }
+}

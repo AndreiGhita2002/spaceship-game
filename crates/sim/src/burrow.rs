@@ -51,7 +51,7 @@ pub struct Tunnels {
 }
 
 /// Around a slat that is turned.
-pub(crate) fn around(slat: &Slat) -> Rect {
+pub fn around(slat: &Slat) -> Rect {
     let reach = slat.along.abs() * slat.half.x + slat.along.perp().abs() * slat.half.y;
     Rect { min: slat.middle - reach, max: slat.middle + reach }
 }

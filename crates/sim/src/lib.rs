@@ -57,7 +57,7 @@ pub use body::{
     Anatomy, Body, BodyPlan, Bone, Climbing, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece,
     Posture, Role, Stance, Tumble,
 };
-pub use burrow::{Burrow, Tunnels};
+pub use burrow::{Burrow, Tunnels, around};
 pub use cells::{CELL, Cell, Cells};
 pub use climb::{Climb, HANGING};
 pub use damage::{Condition, Machine, Target, Toughness, Walls, after_armour};
@@ -71,6 +71,7 @@ pub use floorplan::{
 };
 pub use frame::Frame;
 pub use geom::{Rect, Slat};
+pub use grid::Grid;
 pub use guns::{Aim, Bullet, Gun, Shooting, Sight};
 pub use input::{Event, GunNoise, PlayerInput};
 pub use layout::{

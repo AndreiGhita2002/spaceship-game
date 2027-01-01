@@ -9,7 +9,7 @@ const SQUARE: f32 = 8.0;
 
 /// For each square, the numbers of the things that are at least partly in it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Grid {
+pub struct Grid {
     bounds: Rect,
     size: [usize; 2],
     squares: Vec<Vec<u32>>,

@@ -16,7 +16,7 @@ use sim::{
 
 use crate::{
     scene::{Instance, Layer, Viewer, instance, worn},
-    street_decor,
+    street_decor::{self, Made},
 };
 
 /// How many decorations to show. Each has all of those before it, so nothing moves when it changes.
@@ -56,6 +56,8 @@ const FLOOR_TRIES: f32 = 0.35;
 struct Decoration {
     /// The least detail that shows it.
     detail: Detail,
+    /// Is it a cylinder, and not a box?
+    round: bool,
     /// The one it hangs on, among those of the deck. It is gone when that is damaged.
     segment: Option<usize>,
     /// Only makes sense on walls that are cut off.
@@ -124,14 +126,16 @@ fn make_all(structure: &Structure) -> Vec<Vec<Decoration>> {
     if structure.tunnels.is_none() {
         return make(&structure.layout);
     }
-    let made = street_decor::make(structure).into_iter().map(|(detail, shape)| Decoration {
-        detail,
-        segment: None,
-        on_top: false,
-        outside: false,
-        closed: false,
-        shape,
-    });
+    let made =
+        street_decor::make(structure).into_iter().map(|Made { detail, round, shape }| Decoration {
+            detail,
+            round,
+            segment: None,
+            on_top: false,
+            outside: false,
+            closed: false,
+            shape,
+        });
     vec![made.collect()]
 }
 
@@ -144,6 +148,7 @@ fn make(layout: &Layout) -> Vec<Vec<Decoration>> {
     let plates = crate::roof::plates(layout).into_iter().zip(details);
     let plates = plates.map(|(shape, detail)| Decoration {
         detail,
+        round: false,
         segment: None,
         on_top: false,
         outside: true,
@@ -194,6 +199,7 @@ impl<'a> Maker<'a> {
         let segment = Some(side.number);
         self.made.push(Decoration {
             detail,
+            round: false,
             segment,
             on_top: false,
             outside: false,
@@ -279,6 +285,7 @@ impl<'a> Maker<'a> {
             shape.size.x += side.turning() * back;
             self.made.push(Decoration {
                 detail,
+                round: false,
                 segment,
                 on_top: true,
                 outside: false,
@@ -322,6 +329,7 @@ impl<'a> Maker<'a> {
                 let shape = worn(room.finish.wear, plate);
                 self.made.push(Decoration {
                     detail,
+                    round: false,
                     segment: None,
                     on_top: false,
                     outside: false,
@@ -400,17 +408,24 @@ struct Key {
     part: Option<IVec2>,
 }
 
+/// Those to draw right now, by which mesh they use.
+#[derive(Default)]
+pub struct Decorations {
+    pub cubes: Vec<Instance>,
+    pub cylinders: Vec<Instance>,
+}
+
 /// Remembers the decorations, as they are the same in almost every frame.
 #[derive(Default)]
 pub struct Decorator {
     made: Vec<(Structure, Vec<Vec<Decoration>>)>,
     keys: Vec<Key>,
-    instances: Arc<[Instance]>,
+    shown: Arc<Decorations>,
 }
 
 impl Decorator {
     /// Always the same `Arc` while nothing has changed.
-    pub fn get(&mut self, world: &World, shown: &[Shown], detail: Detail) -> Arc<[Instance]> {
+    pub fn get(&mut self, world: &World, shown: &[Shown], detail: Detail) -> Arc<Decorations> {
         let decorated = |shown: &&Shown| {
             detail != Detail::Off
                 && (shown.structure.layout.decks.iter().any(|d| !d.rooms.is_empty())
@@ -441,20 +456,20 @@ impl Decorator {
             }
         }
         if changed {
-            let mut instances = Vec::new();
+            let mut decorations = Decorations::default();
             for (key, shown) in keys.iter().zip(&shown) {
                 let made = self.made.iter().find(|(structure, _)| structure == shown.structure);
                 let decks = made.map(|(_, decks)| &decks[..]).unwrap_or_default();
-                add(&mut instances, decks, &shown.structure.layout, key);
+                add(&mut decorations, decks, &shown.structure.layout, key);
             }
-            self.instances = instances.into();
+            self.shown = decorations.into();
             self.keys = keys;
         }
-        self.instances.clone()
+        self.shown.clone()
     }
 }
 
-fn add(out: &mut Vec<Instance>, decks: &[Vec<Decoration>], layout: &Layout, key: &Key) {
+fn add(out: &mut Decorations, decks: &[Vec<Decoration>], layout: &Layout, key: &Key) {
     for (deck, decorations) in decks.iter().enumerate() {
         let here = deck == key.deck || key.hull.is_some() || key.part.is_some();
         let is_near = |decoration: &Decoration| {
@@ -478,7 +493,7 @@ fn add(out: &mut Vec<Instance>, decks: &[Vec<Decoration>], layout: &Layout, key:
                 && decoration.segment.is_none_or(whole)
                 && is_near(decoration)
         });
-        out.extend(shown.map(|Decoration { shape, .. }| {
+        for Decoration { shape, round, .. } in shown {
             let mut shape = Instance { frame: key.frame as f32, opacity, ..*shape };
             shape.pos.z += Layout::deck_z(deck);
             if let Some(hull) = key.hull {
@@ -486,8 +501,9 @@ fn add(out: &mut Vec<Instance>, decks: &[Vec<Decoration>], layout: &Layout, key:
             } else if !here && shape.layer == Layer::Ship as u8 as f32 {
                 shape.layer = Layer::OtherDeck as u8 as f32;
             }
-            shape
-        }));
+            let meshes = if *round { &mut out.cylinders } else { &mut out.cubes };
+            meshes.push(shape);
+        }
     }
 }
 
@@ -552,10 +568,13 @@ mod tests {
             decorator.get(world, &[shown], Detail::High)
         };
         let first = get(&world);
-        assert!(!first.is_empty());
+        assert!(!first.cubes.is_empty());
         assert!(Arc::ptr_eq(&first, &get(&world.clone())));
         world.entities.walls[ship].0.iter_mut().for_each(|health| *health = 0);
         let after = get(&world);
-        assert!(after.len() < first.len() && !after.is_empty(), "those on the floor stay");
+        assert!(
+            after.cubes.len() < first.cubes.len() && !after.cubes.is_empty(),
+            "those on the floor stay"
+        );
     }
 }

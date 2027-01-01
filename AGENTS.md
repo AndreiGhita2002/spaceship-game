@@ -582,9 +582,13 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Doors aren't: they are drawn whole, also in front of floors, so that both lights show, or not at all (`is_in_sight` in `passages.rs`).
   They fade quickly in between (`DoorsInSight`). The shader knows the closest of them as boxes (`Uncovered`), and leaves out what covers the
   streets in front of those (`is_before_door`).
-- `street_decor.rs` in `render` makes the decorations of streets, by the same rules as on ships, and `Decorator` shows both. So far only vents. They are made
+- `street_decor.rs` in `render` makes the decorations of streets, by the same rules as on ships, and `Decorator` shows both. They are made
   once for each network, and only those close to the player are sent, whenever they get to another square of `PART` metres. What hangs on walls is
-  `Layer::StreetDetail`, which is seen wherever the wall behind it is. They stay away from doors, corners and other walls (`is_free`).
+  `Layer::StreetDetail`, which is seen wherever the wall behind it is. Vents stay away from doors, corners and other walls (`is_free`).
+- `street_pipes.rs` lays pipes, ducts and cables. They come from the docks and go to every room by the shortest way (`flows`), so streets have more and
+  thicker ones the more rooms they lead to, and following thick ones leads to a dock. Pipes are on the left of who walks away from a dock, and cables on
+  the right. Each kind (`Lane`) has its own height, so they never cross. Across side streets they go below a grate (`Plumber::cross`). Nothing is where
+  heavy doors swing to. Keep their colours dull: only the lights of doors are red, amber or green.
 - `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
   the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.

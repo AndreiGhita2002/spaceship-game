@@ -1,5 +1,5 @@
 //! Decorations in streets, like those of ships in `decor.rs`: every client makes the same ones, and they never
-//! matter to players. So far only vents. All of them are placeholders.
+//! matter to players. Vents are here, and pipes and cables in `street_pipes.rs`. All of them are placeholders.
 
 use glam::{Vec2, Vec3, vec2, vec3};
 use sim::{Rect, Rng, Slat, Structure};
@@ -7,10 +7,11 @@ use sim::{Rect, Rng, Slat, Structure};
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
+    street_pipes,
 };
 
 /// Nothing sticks out of walls further than this, in metres.
-pub const THICKEST: f32 = 0.1;
+pub const THICKEST: f32 = 0.14;
 /// Each piece of wall this long can have one thing on it.
 const APART: f32 = 3.0;
 const VENTS: f32 = 0.45;
@@ -30,30 +31,39 @@ pub fn range(detail: Detail) -> f32 {
     }
 }
 
+/// One box or cylinder.
+pub struct Made {
+    pub detail: Detail,
+    /// Is it a cylinder?
+    pub round: bool,
+    pub shape: Instance,
+}
+
 /// A place on a wall, on the side where the floor is.
 #[derive(Clone, Copy)]
-struct Spot {
+pub struct Spot {
     /// At the surface.
-    at: Vec2,
-    along: Vec2,
+    pub at: Vec2,
+    pub along: Vec2,
 }
 
 impl Spot {
-    fn out(self) -> Vec2 {
+    pub fn out(self) -> Vec2 {
         self.along.perp()
     }
 
     /// Something that touches the wall. `at` is from here along the wall, and up. Its size is along the wall, out of it and up.
-    fn place(self, at: Vec2, size: Vec3, color: Vec3) -> Instance {
+    pub fn place(self, at: Vec2, size: Vec3, color: Vec3) -> Instance {
         let middle = self.at + self.along * at.x + self.out() * size.y * 0.5;
         instance(middle.extend(at.y), size, self.along.to_angle(), color, Layer::StreetDetail)
     }
 }
 
 /// All those of a network of streets, in its own space.
-pub fn make(structure: &Structure) -> Vec<(Detail, Instance)> {
+pub fn make(structure: &Structure) -> Vec<Made> {
     let Some(tunnels) = &structure.tunnels else { return Vec::new() };
     let mut made = Vec::new();
+    let Some(pipes) = street_pipes::lay(structure, &mut made) else { return made };
     for (i, wall) in tunnels.walls[..tunnels.inside].iter().enumerate() {
         let count = (wall.half.x * 2.0 / APART) as usize;
         for part in 0..count {
@@ -69,8 +79,10 @@ pub fn make(structure: &Structure) -> Vec<(Detail, Instance)> {
             let along = wall.along;
             let at = start + along * off * length + along.perp() * wall.half.y;
             let spot = Spot { at, along };
-            if chance < VENTS && is_free(structure, i, spot, size.x * 0.5) {
-                vent(&mut made, spot, size, 0.12 + up * (1.1 - size.y));
+            // Below the pipes.
+            let space = pipes.free_below(i, at, size.x * 0.5 + 0.1) - 0.15 - size.y;
+            if chance < VENTS && space >= 0.0 && is_free(structure, i, spot, size.x * 0.5) {
+                vent(&mut made, spot, size, 0.1 + up * space);
             }
         }
     }
@@ -98,9 +110,9 @@ fn is_free(structure: &Structure, wall: usize, spot: Spot, half: f32) -> bool {
         && !burrow.doors.iter().any(|door| touches(&door.reach()))
 }
 
-fn vent(made: &mut Vec<(Detail, Instance)>, spot: Spot, size: Vec2, up: f32) {
+fn vent(made: &mut Vec<Made>, spot: Spot, size: Vec2, up: f32) {
     let mut add = |detail, at: Vec2, size: Vec3, color| {
-        made.push((detail, spot.place(at, size, color)));
+        made.push(Made { detail, round: false, shape: spot.place(at, size, color) });
     };
     add(Detail::Low, vec2(0.0, up), vec3(size.x, 0.035, size.y), PLATE);
     add(Detail::Low, vec2(0.0, up + 0.05), vec3(size.x - 0.1, 0.04, size.y - 0.1), DARK);
@@ -125,7 +137,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        decor::{Decorator, Shown},
+        decor::{Decorations, Decorator, Shown},
         scene::Viewer,
     };
 
@@ -137,18 +149,38 @@ mod tests {
         for on in world.surfaces() {
             let structure = &world.entities.structures[on];
             let made = make(structure);
-            assert!(make(structure).iter().map(|(_, a)| a.pos).eq(made.iter().map(|(_, b)| b.pos)));
+            assert!(
+                make(structure).iter().map(|a| a.shape.pos).eq(made.iter().map(|b| b.shape.pos))
+            );
             total += made.len();
             let doors = &structure.layout.burrow.as_ref().unwrap().doors;
-            for (_, shape) in &made {
-                assert!(shape.size.y <= THICKEST);
-                assert!(shape.pos.z > 0.0 && shape.pos.z + shape.size.z < 1.28, "{}", shape.pos);
+            for Made { shape, .. } in &made {
+                if shape.layer == Layer::Platform as u8 as f32 {
+                    assert!(shape.pos.z + shape.size.z < 0.02, "nobody trips over grates");
+                    continue;
+                }
+                assert!(
+                    shape.torn[0] + shape.size.y <= THICKEST,
+                    "{} {}",
+                    shape.torn[0],
+                    shape.size
+                );
+                assert!(shape.pos.z >= 0.0 && shape.pos.z < 1.28, "{}", shape.pos);
                 let at = shape.pos.truncate();
-                assert!(!doors.iter().any(|door| door.reach().contains(at)), "{at}");
+                // Pipes go through the frames, but nothing is where heavy doors swing to.
+                for door in doors {
+                    let mut open = sim::Door::new(sim::DoorKind::Street(*door), 0);
+                    open.open = 1.0;
+                    assert!(!open.leaf().is_some_and(|leaf| leaf.contains(at)), "{at}");
+                }
             }
         }
         println!("{total}");
         assert!((3_000..60_000).contains(&total), "{total}");
+    }
+
+    fn len(shown: &Decorations) -> usize {
+        shown.cubes.len() + shown.cylinders.len()
     }
 
     /// Shows all networks around the first one to someone in there.
@@ -157,7 +189,7 @@ mod tests {
         world: &World,
         detail: Detail,
         eye: Vec2,
-    ) -> Arc<[Instance]> {
+    ) -> Arc<Decorations> {
         let eye = eye.extend(0.7);
         let viewer = Viewer { deck: 0, floor_z: 0.0, eye, camera: eye + Vec3::Z * 9.0, yaw: 0.0 };
         let shown = world.surfaces().take(1).map(|on| {
@@ -174,12 +206,12 @@ mod tests {
         let mut decorator = Decorator::default();
         let mut at = |x, detail| look(&mut decorator, &world, detail, vec2(x, 12.0));
         let first = at(1.0, Detail::High);
-        assert!((50..4000).contains(&first.len()), "{}", first.len());
+        assert!((50..4000).contains(&len(&first)), "{}", len(&first));
         assert!(Arc::ptr_eq(&first, &at(2.0, Detail::High)), "nothing is sent after each step");
         assert!(!Arc::ptr_eq(&first, &at(9.0, Detail::High)));
-        assert!(at(1.0, Detail::Low).len() < first.len());
-        assert!(at(1.0, Detail::Off).is_empty());
-        assert!(at(9000.0, Detail::High).is_empty());
+        assert!(len(&at(1.0, Detail::Low)) < len(&first));
+        assert!(len(&at(1.0, Detail::Off)) == 0);
+        assert!(len(&at(9000.0, Detail::High)) == 0);
     }
 
     #[test]
@@ -190,7 +222,7 @@ mod tests {
         let mut decorator = Decorator::default();
         let mut time = |what: &str, x: f32| {
             let start = std::time::Instant::now();
-            let count = look(&mut decorator, &world, Detail::High, vec2(x, 12.0)).len();
+            let count = len(&look(&mut decorator, &world, Detail::High, vec2(x, 12.0)));
             println!("{what}: {:?}, {count} shown", start.elapsed());
         };
         time("first time", 1.0);

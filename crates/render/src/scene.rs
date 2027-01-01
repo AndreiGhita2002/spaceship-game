@@ -17,9 +17,12 @@ use sim::{
     megastructure,
 };
 
-use crate::displays::{self, PanelId};
 use crate::feeds::Feed;
 use crate::passages::{self, DoorsInSight, Uncovered};
+use crate::{
+    decor::Decorations,
+    displays::{self, PanelId},
+};
 
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
 #[derive(Clone, Copy, PartialEq)]
@@ -148,7 +151,7 @@ pub struct Instance {
 #[derive(Default)]
 pub struct Scene {
     /// See `decor.rs`. Only sent to the graphics card when this is another `Arc`.
-    pub decorations: Arc<[Instance]>,
+    pub decorations: Arc<Decorations>,
     /// Drawn first.
     pub solid_cubes: Vec<Instance>,
     /// Drawn after everything solid, because creatures fade at the edge of vision.
