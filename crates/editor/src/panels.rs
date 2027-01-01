@@ -396,6 +396,35 @@ impl Editor {
             ui.label(format!("Radius of {:.2} m", edge.radius().abs()));
         }
         shared_with(ui, id, shared.into_iter().map(|(id, _)| id));
+        ui.separator();
+        self.wall_kind(ui, &edge);
+    }
+
+    /// Of all pieces of a wall at once.
+    fn wall_kind(&mut self, ui: &mut Ui, edge: &geometry::Edge) {
+        let (plan, deck) = (&mut self.document.plan, self.deck);
+        let name = |kind: Option<Option<WallKind>>| kind.map_or("As usual", wall_name);
+        let kinds = document::wall_kinds(plan, deck, edge);
+        let same = kinds.windows(2).all(|pair| pair[0] == pair[1]);
+        let now = kinds.first().copied().filter(|_| same);
+        // The hull has to be closed.
+        let open = (!document::is_on_hull(plan, deck, edge)).then_some(Some(None));
+        let options = [None].into_iter().chain(WallKind::ALL.map(|kind| Some(Some(kind))));
+        let mut chosen = None;
+        ComboBox::from_label("Kind").selected_text(now.map_or("Different", name)).show_ui(
+            ui,
+            |ui| {
+                for option in options.chain(open) {
+                    if ui.selectable_label(now == Some(option), name(option)).clicked() {
+                        chosen = Some(option);
+                    }
+                }
+            },
+        );
+        if let Some(kind) = chosen {
+            document::set_wall_kind(plan, deck, edge, kind);
+        }
+        ui.label("For its whole length, on this deck. The tools on the left only change it up to the next wall.");
     }
 
     fn object_properties(&mut self, ui: &mut Ui, id: ObjectId) {

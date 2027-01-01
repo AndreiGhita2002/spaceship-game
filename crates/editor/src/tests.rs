@@ -633,6 +633,51 @@ fn walls_of_the_selected_room_are_selected_with_a_click() {
 }
 
 #[test]
+fn the_kind_of_a_selected_wall_is_in_the_panel() {
+    use sim::WallKind::*;
+    let mut stage = Stage::small();
+    let chosen = |stage: &Stage| -> Vec<_> {
+        stage.editor.document.plan.decks[0].walls.iter().map(|wall| wall.kind).collect()
+    };
+    // Behind the bridge, where the wall between the other two rooms meets it. One of them isn't at it.
+    let other = sim::WallChoice { at: vec2(1.0, 5.0), kind: Some(Partition) };
+    stage.editor.document.plan.decks[0].walls.push(other);
+    stage.click(vec2(3.0, 8.0));
+    stage.click(vec2(4.0, 6.0));
+    let before = stage.editor.document.plan.clone();
+    for (from, to, kind) in
+        [("As usual", "Reinforced", Some(Reinforced)), ("Reinforced", "No wall", None)]
+    {
+        stage.press(from);
+        stage.press(to);
+        assert_eq!(chosen(&stage), [Some(Partition), kind, kind]);
+        assert_eq!(stage.editor.problems(), []);
+    }
+    let ship = stage.editor.document.plan.build(1).unwrap();
+    let there = |s: &&sim::Segment| s.ends.iter().all(|end| (end.y - 6.0).abs() < 0.01);
+    assert_eq!(ship.decks[0].segments.iter().filter(there).count(), 0);
+    // One step to undo for each.
+    stage.key(Key::Z, Modifiers::COMMAND);
+    stage.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(stage.editor.document.plan, before);
+    // The marks don't hide the wall, and pieces can differ.
+    stage.click(vec2(4.0, 6.0));
+    stage.press("As usual");
+    stage.press("Partition");
+    stage.editor.document.plan.decks[0].walls[1].kind = Some(Standard);
+    stage.press("Different");
+    stage.press("As usual");
+    assert_eq!(chosen(&stage), [Some(Partition)]);
+    // The hull can't be left out.
+    stage.click(vec2(3.0, -2.0));
+    stage.click(vec2(7.0, 2.0));
+    let Some(Selection::Edge(id)) = stage.editor.selection else { panic!() };
+    let plan = &stage.editor.document.plan;
+    let edge = crate::document::edge(plan, id).unwrap();
+    assert!(crate::document::is_on_hull(plan, 0, &edge));
+}
+
+#[test]
 fn paint_survives_walls_that_do_not_work_for_a_while() {
     let mut stage = Stage::small();
     stage.editor.tool = Tool::Paint;
@@ -971,7 +1016,9 @@ fn pictures() {
     stage.click(vec2(3.0, 8.0));
     take(&mut stage, "room.png");
     stage.click(vec2(3.0, 6.0));
+    stage.press("As usual");
     take(&mut stage, "wall.png");
+    stage.press("As usual");
     stage.editor.select(Selection::Object(ObjectId::Prop { deck: 0, index: 0 }));
     take(&mut stage, "prop.png");
     stage.editor.tool = Tool::Wall(None);

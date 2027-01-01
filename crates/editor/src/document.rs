@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use glam::{Vec2, vec2};
 use sim::{
     Corner, DeckPlan, Fitting, Floorplan, MachineKind, Opening, OpeningKind, OuterWay, RoomKind,
-    RoomPlan, Slat, Stairs, StairsKind, WallKind,
+    RoomPlan, Slat, Stairs, StairsKind, WALL_THICKNESS, WallChoice, WallKind,
 };
 
 use crate::{
@@ -712,6 +712,71 @@ pub fn span_at(plan: &Floorplan, deck: usize, at: Vec2) -> Option<Span> {
         }
     }
     Some(Span { edge, ends, spot })
+}
+
+/// The pieces of an edge between the places where it meets other walls, as parts of it.
+fn pieces(plan: &Floorplan, deck: usize, edge: &Edge) -> Vec<[f32; 2]> {
+    let mut stops: Vec<f32> =
+        edges(plan, deck).filter_map(|(_, other)| inside(edge, other.a)).collect();
+    stops.extend([0.0, 1.0]);
+    stops.sort_by(f32::total_cmp);
+    stops.dedup_by(|a, b| (*a - *b) * edge.length() < SAME);
+    stops.windows(2).map(|ends| [ends[0], ends[1]]).collect()
+}
+
+/// Which piece of an edge a wall choice is for, if any.
+fn piece_of(
+    plan: &Floorplan,
+    deck: usize,
+    edge: &Edge,
+    pieces: &[[f32; 2]],
+    at: Vec2,
+) -> Option<usize> {
+    let spot = edge.closest(at);
+    let closest = span_at(plan, deck, at)?.spot.distance;
+    // Not those of a wall across its end.
+    let own = spot.distance < closest + SAME && spot.distance < WALL_THICKNESS * 0.5;
+    pieces.iter().position(|[from, to]| own && (*from..=*to).contains(&spot.along))
+}
+
+/// What was chosen for each piece of an edge, on one deck. The first None is for those without a
+/// choice, which are what the rooms say.
+pub fn wall_kinds(plan: &Floorplan, deck: usize, edge: &Edge) -> Vec<Option<Option<WallKind>>> {
+    let pieces = pieces(plan, deck, edge);
+    let mut kinds = vec![None; pieces.len()];
+    for wall in &plan.decks[deck].walls {
+        if let Some(piece) = piece_of(plan, deck, edge, &pieces, wall.at) {
+            kinds[piece] = Some(wall.kind);
+        }
+    }
+    kinds
+}
+
+/// For the whole length of an edge.
+pub fn set_wall_kind(
+    plan: &mut Floorplan,
+    deck: usize,
+    edge: &Edge,
+    kind: Option<Option<WallKind>>,
+) {
+    let pieces = pieces(plan, deck, edge);
+    let walls = std::mem::take(&mut plan.decks[deck].walls);
+    let others = walls.into_iter().filter(|w| piece_of(plan, deck, edge, &pieces, w.at).is_none());
+    let mut walls: Vec<WallChoice> = others.collect();
+    if let Some(kind) = kind {
+        // Beside the middle, as the handle that bends it is there.
+        let place = |[from, to]: &[f32; 2]| tidy(edge.point(from + (to - from) * 0.3));
+        walls.extend(pieces.iter().map(|piece| WallChoice { at: place(piece), kind }));
+    }
+    plan.decks[deck].walls = walls;
+}
+
+/// Is any part of this edge in the hull?
+pub fn is_on_hull(plan: &Floorplan, deck: usize, edge: &Edge) -> bool {
+    pieces(plan, deck, edge).iter().any(|[from, to]| {
+        let middle = edge.point((from + to) * 0.5);
+        geometry::edges(&plan.outline).any(|hull| hull.closest(middle).distance < SAME)
+    })
 }
 
 /// How wide an opening is in the game: hatches and doors get narrower in short walls.
