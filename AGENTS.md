@@ -569,6 +569,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Ships bump into its platforms and the `Obstacle`s around it, but not into the area around all of it.
 - `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of `render`), to look into streets from above. They cover all
   streets, and are only left out where someone at that height has one in sight (`is_opened` in `scene.wgsl`), so nobody sees around corners. Walls that hide what someone sees are left out too (`Layer::StreetWall`).
+  Doors aren't: they are drawn whole, also in front of floors, so that both lights show, or not at all (`is_in_sight` in `passages.rs`).
 - `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
   the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.

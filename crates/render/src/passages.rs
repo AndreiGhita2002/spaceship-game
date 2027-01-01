@@ -5,11 +5,15 @@ use std::f32::consts::FRAC_PI_2;
 
 use glam::{Quat, Vec2, Vec3, vec3};
 use sim::{
-    Biome, BlockKind, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Passages, SOLID_TOP,
-    SectorNode, Slat, Street, StreetDoor, Structure, World, megastructure::LANDING_Z,
+    Biome, BlockKind, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
+    Passages, SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
+    megastructure::LANDING_Z,
 };
 
-use crate::scene::{LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling};
+use crate::{
+    scene::{LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
+    vision::LIGHT_HEIGHT,
+};
 
 /// Between lamps, in metres.
 const LAMPS_APART: f32 = 42.0;
@@ -37,7 +41,7 @@ const SPECIAL: Vec3 = vec3(0.98, 0.75, 0.16);
 const RESOURCE: Vec3 = vec3(0.59, 1.0, 0.51);
 const EXIT: Vec3 = vec3(0.92, 0.29, 0.29);
 
-/// How high the part of doors is that always stays. Matches scene.wgsl.
+/// Where the lower one of the locks of split doors ends.
 const LOW: f32 = 0.36;
 /// Of the posts beside doors.
 const FRAME: Vec3 = vec3(0.3, 0.31, 0.34);
@@ -86,6 +90,21 @@ impl PassageLook {
     }
 }
 
+/// Could someone in the streets see a door from here, if they looked there? They see all of it or nothing, so that both of
+/// its lights always show. It ends what they see, so this is about places in front of it.
+fn is_in_sight(space: &Space, door: &StreetDoor, eye: Vec2) -> bool {
+    /// Further than any door sticks out while it is shut.
+    const IN_FRONT: f32 = 0.6;
+    let Slat { middle, along, half } = door.shape;
+    let out = along.perp();
+    let side = if (eye - middle).dot(out) < 0.0 { -out } else { out };
+    [0.0, -0.3, 0.3, -0.6, 0.6].iter().any(|off| {
+        let at = middle + along * half.x * off + side * IN_FRONT;
+        let line = Line::Sight(Cover::Low);
+        space.is_clear(eye.extend(LIGHT_HEIGHT), at.extend(LIGHT_HEIGHT), line)
+    })
+}
+
 impl Scene {
     /// Floors dug into something solid, with their walls.
     pub fn add_streets(&mut self, structure: &Structure, viewer: Viewer) {
@@ -120,25 +139,26 @@ impl Scene {
 
     /// Doors with their posts. What they look like is up to their style.
     pub fn add_street_doors(&mut self, world: &World, on: Entity, viewer: Viewer) {
+        let space = world.space(&world.entities.frames[on]);
         for (_, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
             if let DoorKind::Street(street_door) = door.kind
                 && place.on == on
                 && street_door.shape.distance(viewer.eye.truncate()) < NEAR
             {
+                let firsts = [self.solid_cubes.len(), self.cylinders.len()];
                 self.add_street_door(door, &street_door);
+                let wear = f32::from(is_in_sight(&space, &street_door, viewer.eye.truncate()));
+                let cubes = self.solid_cubes[firsts[0]..].iter_mut();
+                let parts = cubes.chain(&mut self.cylinders[firsts[1]..]);
+                parts.for_each(|part| part.wear = wear);
             }
         }
     }
 
-    /// A box between two heights. Its lowest part stays where the rest would cover what someone sees.
     fn add_door_box(&mut self, shape: Slat, [from, to]: [f32; 2], color: Vec3) {
-        for [from, to] in [[from, to.min(LOW)], [from.max(LOW), to]] {
-            if from < to {
-                let (at, size) = (shape.middle.extend(from), (shape.half * 2.0).extend(to - from));
-                let yaw = shape.along.to_angle();
-                self.solid_cubes.push(instance(at, size, yaw, color, Layer::StreetDoor));
-            }
-        }
+        let (at, size) = (shape.middle.extend(from), (shape.half * 2.0).extend(to - from));
+        let yaw = shape.along.to_angle();
+        self.solid_cubes.push(instance(at, size, yaw, color, Layer::StreetDoor));
     }
 
     fn add_street_door(&mut self, door: &Door, street_door: &StreetDoor) {
@@ -352,5 +372,35 @@ mod tests {
         world.change_biome(Biome::Towers);
         PassageLook::update(&mut look, &world);
         assert!(look.is_none());
+    }
+
+    #[test]
+    fn doors_are_seen_from_both_sides_but_not_from_behind_walls_and_other_doors() {
+        let mut world = World::demo(2);
+        world.change_biome(Biome::MaintenanceAccess);
+        let on = world.surfaces().nth(1).unwrap();
+        let space = world.space(&world.entities.frames[on]);
+        let doors = (&world.entities.doors, &world.entities.places).join();
+        let doors: Vec<StreetDoor> = doors
+            .filter(|(_, (_, place))| place.on == on)
+            .filter_map(|(_, (door, _))| match door.kind {
+                DoorKind::Street(door) => Some(door),
+                DoorKind::Hatch(_) => None,
+            })
+            .collect();
+        let mut rooms = 0;
+        for door in &doors {
+            let seen = [-1.0, 1.0].map(|side| {
+                let eye = door.shape.middle + door.shape.along.perp() * side;
+                assert!(is_in_sight(&space, door, eye), "{door:?} from {side}");
+                doors.iter().filter(|other| is_in_sight(&space, other, eye)).count()
+            });
+            if door.style == DoorStyle::Light {
+                // They are shut, so from inside of the room there is no other.
+                rooms += 1;
+                assert_eq!(seen[0].min(seen[1]), 1, "{door:?}: {seen:?}");
+            }
+        }
+        assert!(rooms > 5 && doors.len() > 20, "{rooms} of {}", doors.len());
     }
 }

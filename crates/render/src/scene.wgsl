@@ -468,24 +468,13 @@ fn in_streets() -> bool {
     return abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5;
 }
 
-// Doors end what someone sees, so most of them is out of sight. This is a point in front of them instead.
-fn door_front(p: vec2<f32>) -> vec2<f32> {
-    let offset = p - globals.viewer.xy;
-    return globals.viewer.xy + offset * max(1.0 - 0.5 / max(length(offset), 0.01), 0.0);
-}
-
-// Doors are a bit higher than what covers the streets, so they have to go where nobody sees them.
-fn is_door_left_out(p: vec3<f32>) -> bool {
-    // Matches `LOW` in passages.rs.
-    let low = 0.36;
+// Doors are a bit higher than what covers the streets, so they have to go where nobody sees them. Those in sight
+// (`wear`, see `is_in_sight` in passages.rs) are always whole, even in front of floors, so that their lights show.
+fn is_door_left_out(p: vec3<f32>, wear: f32) -> bool {
     if !in_streets() {
         return p.z > STREETS + 1.3;
     }
-    if globals.output.w > 0.5 {
-        return false;
-    }
-    let offset = door_front(p.xy) - globals.viewer.xy;
-    return length(offset) > sight_reach(offset, 0, 0.0) + 0.02 || (p.z > STREETS + low && is_in_front(p, 0.35));
+    return globals.output.w < 0.5 && wear < 0.5;
 }
 
 // Is something else drawn here? Behind screens that is the outside instead of the ship. When drawing that,
@@ -727,7 +716,7 @@ fn cut_out(in: VsOut) -> f32 {
     }
     if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && is_opened(in.world))
         || (in.layer == STREET_WALL && is_in_front(in.world, 0.06))
-        || (in.layer == STREET_DOOR && is_door_left_out(in.world)) {
+        || (in.layer == STREET_DOOR && is_door_left_out(in.world, in.material.y)) {
         discard;
     }
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
@@ -781,8 +770,8 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
         color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;
     }
     if (in.layer == STREET_WALL || in.layer == STREET_DOOR) && is_hidden_side(in.world, outer) {
-        // Without any light they would look like holes.
-        color = max(color, surface.color * 1.5);
+        // Without any light they would look like holes. Doors are paler, and as large as they look from the front.
+        color = max(color, surface.color * select(1.5, 0.3, in.layer == STREET_DOOR));
     }
     var alpha = 1.0;
     var visible = 1.0;
@@ -791,7 +780,8 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
         if is_platform(in.layer) {
             visible = platform_visibility(in.world, outer);
             if in.layer == STREET_DOOR && in_streets() {
-                visible = seen(door_front(in.world.xy));
+                // Only if someone could see all of it is it drawn at all.
+                visible = select(faced(in.world.xy - globals.viewer.xy), 1.0, globals.output.w > 0.5);
             }
         } else {
             visible = outside_visibility(in.world);
