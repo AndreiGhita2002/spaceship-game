@@ -11,7 +11,7 @@ use eframe::egui::{Context, DroppedFileHandle};
 use crate::{
     app::Editor,
     document::{self, Document},
-    files::{Answer, Files},
+    files::{Answer, Files, Ship, ShipFrom, built_in_ships},
     headless,
     ship_view::Gpu,
 };
@@ -74,6 +74,14 @@ fn run() -> Result<(), String> {
         if let Some(state) = &window.wgpu_render_state {
             editor.ship_view.connect(Gpu::of(state));
         }
+        #[cfg(target_os = "macos")]
+        match crate::menu_bar::MenuBar::new(&window.egui_ctx) {
+            Ok(bar) => {
+                editor.has_menu_bar = true;
+                return Ok(Box::new(crate::menu_bar::WithMenuBar { editor, bar }));
+            }
+            Err(message) => editor.message = message,
+        }
         Ok(Box::new(editor))
     });
     eframe::run_native("Floorplan editor", options, app).map_err(|e| e.to_string())
@@ -85,6 +93,27 @@ pub fn open(path: &Path) -> Result<Document, String> {
         .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "it isn't a text file".into()));
     let text = text.map_err(|e| format!("Could not open {}: {e}", path.display()))?;
     Document::opened(path, text)
+}
+
+/// `res/ships`, above the folder that the editor was started in, or else where cargo says that it is.
+fn folder_of_ships() -> Option<PathBuf> {
+    let here = std::env::current_dir().ok();
+    let cargo = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let mut above = here.iter().chain(&cargo).flat_map(|folder| folder.ancestors());
+    above.find_map(|folder| Some(folder.join("res/ships")).filter(|ships| ships.is_dir()))
+}
+
+fn ships_in(folder: &Path) -> Vec<Ship> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path());
+    let files = files.filter(|path| path.extension().is_some_and(|extension| extension == "json"));
+    let mut ships: Vec<Ship> = files
+        .filter_map(|path| {
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            Some(Ship { name, from: ShipFrom::File(path) })
+        })
+        .collect();
+    ships.sort_by(|a, b| a.name.cmp(&b.name));
+    ships
 }
 
 #[derive(Default)]
@@ -166,6 +195,10 @@ impl Files for Folders {
         self.waiting = None;
     }
 
+    fn ships(&self) -> Vec<Ship> {
+        folder_of_ships().map_or_else(built_in_ships, |folder| ships_in(&folder))
+    }
+
     fn read(&self, path: &Path) -> Result<Option<Vec<u8>>, String> {
         match std::fs::read(path) {
             Ok(found) => Ok(Some(found)),
@@ -186,6 +219,15 @@ mod tests {
         document::tests::small_ship,
         files::{SaveError, save},
     };
+
+    #[test]
+    fn ships_come_from_the_folder() {
+        let ships = Folders::default().ships();
+        let names = |ships: &[Ship]| ships.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert!(names(&ships).contains(&"freighter".into()), "{ships:?}");
+        assert_eq!(names(&ships), names(&built_in_ships()));
+        assert!(ships.iter().all(|ship| matches!(ship.from, ShipFrom::File(_))));
+    }
 
     #[test]
     fn files_stay_the_same_and_are_not_replaced_silently() {

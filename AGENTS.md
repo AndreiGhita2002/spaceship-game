@@ -173,6 +173,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Floorplan::build(seed)` makes a `Layout` from it. The walls are always the same, but the seed decides what the rooms are, from their weighted
   `Choice`s, and where things in them go. Ships always get what they `needs`. It is meant for ships of enemies as well, and the player's ship
   should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
+- Ships are files in `res/ships`. The freighter (`Floorplan::demo`) is one of them.
 - Hatches and doors get narrower where their wall is too short, down to 1.5 m and 1.2 m (`Opening::fitted`). The file keeps how wide they should be.
 - Doorways on ships have sliding doors (`SlidingDoor`, from `Deck::doors`), which open by themselves for everyone alive who is close, enemies
   too (`sliding_doors` in `systems.rs`). Closed ones stop sight, bullets, noises and light, but never anyone who walks: they aren't in the
@@ -392,6 +393,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - "In game" (`ship_view.rs`) shows the ship with the renderer of the game, in a world where nothing happens. It sees everything, like the debug
   setting. "Full brightness" there is `Picture::full_bright`, which the game never uses. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
 - The game and the editor only share `sim` and `render`. `PICTURES=folder cargo test -p editor -- --ignored pictures` saves pictures of both.
+- "Ships" opens those in `res/ships`. Without that folder, like in browsers, they are those from when the editor was built (`build.rs`).
+- Buttons at the top are `Command`s. On a Mac those for files, undoing and the view are in the menu bar of the system instead (`menu_bar.rs`). Shortcuts there
+  become the same key in `Editor::shortcuts`, because the menu bar takes the key away from the window.
 - `files.rs` is the interface for files: `desktop.rs` has folders, and `browser.rs` picking, downloads, and a copy of unsaved work in `localStorage`.
 - `materials.rs` paints segments of walls, which come from `Floorplan::walls`. After every
   change to walls or openings, `refit` gives the new segments what was there before, in the same step to undo (`Editor::fit_materials`).

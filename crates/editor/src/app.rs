@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    Align2, CentralPanel, Color32, Context, DroppedFileHandle, FontId, Id, Key, KeyboardShortcut,
-    LayerId, Modal, Modifiers, Order, Panel, ScrollArea, Ui, ViewportCommand,
+    Align2, CentralPanel, Color32, Context, DroppedFileHandle, Event, FontId, Id, Key,
+    KeyboardShortcut, LayerId, Modal, Modifiers, Order, Panel, ScrollArea, Ui, ViewportCommand,
 };
 use sim::{Floorplan, Material};
 
@@ -13,7 +13,7 @@ use crate::{
     canvas::{Drag, Tool},
     document::{self, Document, ObjectId, OutlineId, Selection},
     evaluation::{Evaluation, State},
-    files::{self, Answer, Copy, Files, NoFiles, SaveError},
+    files::{self, Answer, Copy, Files, NoFiles, SaveError, Ship, ShipFrom},
     materials::{self, Walls},
     problems::{Problem, problems},
     ship_view::ShipView,
@@ -52,6 +52,8 @@ pub struct Editor {
     /// Of the floorplan next to them.
     problems: (Floorplan, Vec<Problem>),
     question: Option<Question>,
+    /// The buttons for files and the like are outside of the window.
+    pub has_menu_bar: bool,
     /// What happened last, at the bottom of the window.
     pub message: String,
     fitted: bool,
@@ -90,10 +92,27 @@ pub struct Options {
 #[derive(Clone, Debug)]
 enum Next {
     New,
-    /// The ship that comes with the game.
-    Example,
+    Ship(Ship),
     Open,
     Dropped(DroppedFileHandle),
+    Close,
+}
+
+/// What the buttons at the top do, or the menu bar.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "there is no menu bar"))]
+pub enum Command {
+    New,
+    Ship(Ship),
+    Open,
+    Save,
+    SaveAs,
+    Undo,
+    Redo,
+    Fit,
+    /// Or the floorplan, if it is shown already.
+    Show(Mode),
+    /// Only the menu bar has it.
     Close,
 }
 
@@ -169,6 +188,7 @@ impl Editor {
             walls: Walls::default(),
             last_whole: None,
             question: None,
+            has_menu_bar: false,
             message: String::new(),
             fitted: false,
             closing: false,
@@ -405,38 +425,81 @@ impl Editor {
         self.canvas_keys(ctx);
     }
 
+    /// Those with a shortcut work like the keys, which fields for text want first.
+    pub fn command(&mut self, ctx: &Context, command: Command) {
+        let shortcut = match command {
+            Command::New => NEW,
+            Command::Open => OPEN,
+            Command::Save => SAVE,
+            Command::SaveAs => SAVE_AS,
+            Command::Undo => UNDO,
+            Command::Redo => REDO,
+            Command::Close => QUIT,
+            // While there is a question, only its answers count.
+            _ if self.question.is_some() || self.drag.is_some() => return,
+            Command::Ship(ship) => return self.start(ctx, Next::Ship(ship)),
+            Command::Fit => return self.fit(),
+            Command::Show(mode) => {
+                self.drawing.clear();
+                self.mode = if self.mode == mode { Mode::Plan } else { mode };
+                return;
+            }
+        };
+        let KeyboardShortcut { logical_key: key, modifiers } = shortcut;
+        let press = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        ctx.input_mut(|i| i.events.push(press));
+        ctx.request_repaint();
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn ships(&self) -> Vec<Ship> {
+        self.files.ships()
+    }
+
+    fn file_buttons(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let button = |ui: &mut Ui, text: &str, shortcut: KeyboardShortcut| {
+            ui.button(text).on_hover_text(ui.ctx().format_shortcut(&shortcut)).clicked()
+        };
+        if button(ui, "New", NEW) {
+            self.start(&ctx, Next::New);
+        }
+        let ships = ui.menu_button("Ships", |ui| {
+            for ship in self.files.ships() {
+                if ui.button(&ship.name).clicked() {
+                    self.start(&ctx, Next::Ship(ship));
+                }
+            }
+        });
+        ships.response.on_hover_text("Those in res/ships");
+        if button(ui, "Open", OPEN) {
+            self.start(&ctx, Next::Open);
+        }
+        let downloads = self.files.downloads();
+        if button(ui, if downloads { "Download" } else { "Save" }, SAVE) {
+            self.save(&ctx, None);
+        }
+        if !downloads && button(ui, "Save as", SAVE_AS) {
+            self.save_as(&ctx, None);
+        }
+        ui.separator();
+        if ui.add_enabled_ui(self.document.can_undo(), |ui| button(ui, "Undo", UNDO)).inner {
+            self.undo();
+        }
+        if ui.add_enabled_ui(self.document.can_redo(), |ui| button(ui, "Redo", REDO)).inner {
+            self.redo();
+        }
+        ui.separator();
+        if ui.button("Fit").on_hover_text("Shows the whole ship").clicked() {
+            self.fit();
+        }
+    }
+
     fn menu(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            let button = |ui: &mut Ui, text: &str, shortcut: KeyboardShortcut| {
-                ui.button(text).on_hover_text(ui.ctx().format_shortcut(&shortcut)).clicked()
-            };
-            if button(ui, "New", NEW) {
-                self.start(&ctx, Next::New);
-            }
-            if ui.button("Example").on_hover_text("The freighter from the game").clicked() {
-                self.start(&ctx, Next::Example);
-            }
-            if button(ui, "Open", OPEN) {
-                self.start(&ctx, Next::Open);
-            }
-            let downloads = self.files.downloads();
-            if button(ui, if downloads { "Download" } else { "Save" }, SAVE) {
-                self.save(&ctx, None);
-            }
-            if !downloads && button(ui, "Save as", SAVE_AS) {
-                self.save_as(&ctx, None);
-            }
-            ui.separator();
-            if ui.add_enabled_ui(self.document.can_undo(), |ui| button(ui, "Undo", UNDO)).inner {
-                self.undo();
-            }
-            if ui.add_enabled_ui(self.document.can_redo(), |ui| button(ui, "Redo", REDO)).inner {
-                self.redo();
-            }
-            ui.separator();
-            if ui.button("Fit").on_hover_text("Shows the whole ship").clicked() {
-                self.fit();
+            if !self.has_menu_bar {
+                self.file_buttons(ui);
             }
             for (mode, name, hint) in [
                 (Mode::Preview, "Preview", "What the game makes of it"),
@@ -444,8 +507,7 @@ impl Editor {
             ] {
                 let on = self.mode == mode;
                 if ui.selectable_label(on, name).on_hover_text(hint).clicked() {
-                    self.drawing.clear();
-                    self.mode = if on { Mode::Plan } else { mode };
+                    self.command(&ctx, Command::Show(mode));
                 }
             }
             if self.mode == Mode::Game {
@@ -487,7 +549,24 @@ impl Editor {
     fn go_on(&mut self, ctx: &Context, next: Next) {
         match next {
             Next::New => self.replace_document(Document::new(document::new_plan())),
-            Next::Example => self.replace_document(Document::new(Floorplan::demo())),
+            Next::Ship(Ship { name, from }) => {
+                let document = match from {
+                    ShipFrom::File(path) => match self.files.read(&path) {
+                        Ok(Some(bytes)) => {
+                            Document::opened(&path, String::from_utf8_lossy(&bytes).into_owned())
+                        }
+                        Ok(None) => Err(format!("{} isn't there any more", path.display())),
+                        Err(e) => Err(format!("Could not open {}: {e}", path.display())),
+                    },
+                    ShipFrom::Program(text) => Floorplan::from_file(text)
+                        .map(Document::new)
+                        .map_err(|e| format!("Could not open {name}: {e}")),
+                };
+                match document {
+                    Ok(document) => self.replace_document(document),
+                    Err(message) => self.message = message,
+                }
+            }
             Next::Open => {
                 let folder = self.document.path.as_ref().and_then(|path| path.parent());
                 self.files.choose(ctx, folder.filter(|folder| !folder.as_os_str().is_empty()));
@@ -510,6 +589,7 @@ impl Editor {
         // It is connected to the GPU.
         std::mem::swap(&mut new.ship_view, &mut self.ship_view);
         new.ship_view.fit();
+        new.has_menu_bar = self.has_menu_bar;
         new.kept = self.kept.take();
         *self = new;
     }

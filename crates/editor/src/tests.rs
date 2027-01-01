@@ -1205,7 +1205,8 @@ fn in_game_pictures() {
     }
     stage.editor.ship_view.roof = false;
     // Another document must not lose the GPU.
-    stage.press("Example");
+    stage.press("Ships");
+    stage.press("freighter");
     assert!(stage.editor.ship_view.is_connected());
     stage.editor.mode = Mode::Game;
     (0..40).for_each(|_| _ = stage.frame(Vec::new()));
@@ -1225,9 +1226,39 @@ fn in_game_pictures() {
 fn another_document_keeps_the_settings_of_the_view() {
     let mut stage = Stage::small();
     stage.editor.ship_view.roof = true;
-    stage.press("Example");
+    stage.press("Ships");
+    stage.press("freighter");
     assert_eq!(stage.editor.document.plan, Floorplan::demo());
     assert!(stage.editor.ship_view.roof);
+}
+
+#[test]
+fn the_menu_bar_works_like_the_keys() {
+    use crate::app::Command;
+    let mut stage = Stage::small();
+    let start = stage.editor.document.plan.clone();
+    stage.editor.has_menu_bar = true;
+    assert!(!stage.shows("Undo") && !stage.shows("Ships") && stage.shows("In game"));
+    stage.editor.document.plan.needs.push(RoomKind::Corridor);
+    stage.frame(Vec::new());
+    let changed = stage.editor.document.plan.clone();
+    for (command, expected) in [(Command::Undo, &start), (Command::Redo, &changed)] {
+        stage.command(command);
+        assert_eq!(stage.editor.document.plan, *expected);
+    }
+    // Nothing gets lost without asking.
+    let ship = stage.editor.ships().into_iter().find(|ship| ship.name == "freighter").unwrap();
+    stage.command(Command::Ship(ship.clone()));
+    assert!(stage.editor.is_asking());
+    stage.command(Command::Undo);
+    assert_eq!(stage.editor.document.plan, changed);
+    stage.press("Throw them away");
+    assert_eq!(stage.editor.document.plan, Floorplan::demo());
+    assert!(stage.editor.has_menu_bar);
+    stage.command(Command::Show(Mode::Preview));
+    assert_eq!(stage.editor.mode, Mode::Preview);
+    stage.command(Command::New);
+    assert_eq!(stage.editor.document.plan, crate::document::new_plan());
 }
 
 #[test]
@@ -1437,10 +1468,12 @@ fn random_input_on_the_roof_in_the_game_breaks_nothing() {
             let mut at = || {
                 let on_ship = vec2(rng.range(-7.0, 7.0), rng.range(-9.0, 9.0));
                 let height = shape.at(on_ship).map_or(2.5, |(height, _)| height);
-                match handles.get(rng.below(6) as usize) {
+                let at = match handles.get(rng.below(6) as usize) {
                     Some((_, at, _)) => lens.to_screen(*at),
                     None => lens.to_screen(on_ship.extend(height)),
-                }
+                };
+                // Not on the buttons above, which open other ships.
+                rect.shrink(1.0).clamp(at)
             };
             let (from, to) = (at(), at());
             stage.button(from, PointerButton::Primary, true);

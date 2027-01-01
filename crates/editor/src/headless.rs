@@ -78,6 +78,28 @@ impl Stage {
         output
     }
 
+    /// As if it was chosen in the menu bar.
+    #[cfg(test)]
+    pub fn command(&mut self, command: crate::app::Command) {
+        let size = vec2(self.size[0] as f32, self.size[1] as f32);
+        self.time += 0.05;
+        let input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), size)),
+            time: Some(self.time),
+            focused: true,
+            ..Default::default()
+        };
+        let mut command = Some(command);
+        let mut output = self.ctx.run_ui(input, |ui| {
+            if let Some(command) = command.take() {
+                self.editor.command(ui.ctx(), command);
+            }
+            self.editor.ui(ui);
+        });
+        self.textures.append(std::mem::take(&mut output.textures_delta));
+        self.frame(Vec::new());
+    }
+
     /// It has to be there before the frame that shows something with it.
     pub fn connect(&mut self) -> Result<(), String> {
         if self.gpu.is_none() {
