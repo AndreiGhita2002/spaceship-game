@@ -14,7 +14,7 @@ use crate::{
 pub const THICKEST: f32 = 0.14;
 /// Each piece of wall this long can have one thing on it.
 const APART: f32 = 3.0;
-const VENTS: f32 = 0.45;
+const VENTS: f32 = 0.3;
 /// To the next corner, door or other wall.
 const CLEAR: f32 = 0.3;
 
@@ -179,7 +179,7 @@ mod tests {
                     shape.torn[0],
                     shape.size
                 );
-                assert!(shape.pos.z >= 0.0 && shape.pos.z < 1.28, "{}", shape.pos);
+                assert!((0.0..2.2).contains(&shape.pos.z), "{}", shape.pos);
                 let at = shape.pos.truncate();
                 // Pipes go through the frames, but nothing is where heavy doors swing to.
                 for door in doors {

@@ -15,17 +15,14 @@ use sim::{Burrow, DoorKind, Grid, Rect, Slat, Structure, Tunnels, around, overla
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
-    street_decor::{Made, Spot, rng_at},
+    street_decor::{Made, Spot, is_free, rng_at},
 };
 
 /// A street leads to at least this many rooms for pipes of each size.
 const FOR_BIG: u32 = 3;
 const FOR_DUCT: u32 = 7;
-const FOR_BUNDLE: u32 = 2;
-/// How many streets have bundles of pipes instead of ducts and trays.
-const BUNDLES: f32 = 0.45;
 /// How likely there is something in streets that lead to no room.
-const ANYWAY: f32 = 0.4;
+const ANYWAY: f32 = 0.2;
 /// Half of how wide streets are, for something large to fit in.
 const WIDE: f32 = 0.44;
 /// Nothing is longer than this in one piece.
@@ -48,21 +45,25 @@ pub const STEEL: Vec3 = vec3(0.36, 0.38, 0.4);
 pub const GREY: Vec3 = vec3(0.3, 0.31, 0.31);
 pub const DARK: Vec3 = vec3(0.07, 0.07, 0.08);
 
+/// A try for a large grille every so many metres of wall, and how likely it is.
+const GRILLES_APART: f32 = 12.0;
+const GRILLES: f32 = 0.3;
+
 /// How many pieces of pipe have a valve.
 const VALVES: f32 = 0.3;
-const WHEEL: Vec3 = vec3(0.5, 0.5, 0.47);
+const WHEEL: Vec3 = vec3(0.38, 0.38, 0.36);
 
 /// How many pieces have another colour, which is the same for all of them in an area this large, in metres. So people
 /// remember where they are by it. Nothing red, amber or green, like the lights of doors.
 const ACCENTED: f32 = 0.22;
 const AREA: f32 = 42.0;
 const ACCENTS: [Vec3; 5] = [
-    vec3(0.1, 0.2, 0.42),
-    vec3(0.08, 0.32, 0.36),
+    vec3(0.14, 0.19, 0.26),
+    vec3(0.13, 0.22, 0.23),
     // Lamps turn anything closer to purple into red.
-    vec3(0.15, 0.12, 0.42),
-    vec3(0.56, 0.56, 0.54),
-    vec3(0.3, 0.44, 0.58),
+    vec3(0.17, 0.165, 0.25),
+    vec3(0.38, 0.38, 0.37),
+    vec3(0.24, 0.28, 0.32),
 ];
 
 /// The colour of a piece, if it isn't just like the others. `kind` is a number for what it is.
@@ -77,6 +78,9 @@ pub fn accent(seed: u64, at: Vec2, kind: u64) -> Option<Vec3> {
 enum Lane {
     Small,
     Big,
+    /// The largest are partly inside of the wall, so that they aren't in the way.
+    Large,
+    Huge,
     Duct,
     Conduit,
     Tray,
@@ -85,12 +89,19 @@ enum Lane {
 }
 
 /// Those of a bundle: how high they are, how far from the wall, and how thick.
-const BUNDLE: [[f32; 3]; 4] =
-    [[0.95, 0.015, 0.07], [1.045, 0.015, 0.08], [1.15, 0.015, 0.065], [1.005, 0.088, 0.035]];
+const BUNDLE: [[f32; 3]; 3] = [[0.94, 0.015, 0.05], [1.01, 0.008, 0.115], [1.145, 0.012, 0.075]];
 
 impl Lane {
-    const ALL: [Self; 6] =
-        [Self::Small, Self::Big, Self::Duct, Self::Conduit, Self::Tray, Self::Bundle];
+    const ALL: [Self; 8] = [
+        Self::Small,
+        Self::Big,
+        Self::Large,
+        Self::Huge,
+        Self::Duct,
+        Self::Conduit,
+        Self::Tray,
+        Self::Bundle,
+    ];
 
     fn bit(self) -> u8 {
         1 << self as u8
@@ -105,10 +116,12 @@ impl Lane {
         match self {
             Self::Small => [0.62, 0.68],
             Self::Big => [0.74, 0.85],
+            Self::Large => [0.74, 0.91],
+            Self::Huge => [0.86, 1.13],
             Self::Duct => [0.92, 1.14],
             Self::Conduit => [0.86, 0.9],
             Self::Tray => [0.99, 1.05],
-            Self::Bundle => [0.95, 1.215],
+            Self::Bundle => [0.94, 1.22],
         }
     }
 
@@ -117,10 +130,12 @@ impl Lane {
         match self {
             Self::Small => [0.02, 0.06],
             Self::Big => [0.01, 0.11],
+            Self::Large => [-0.05, 0.17],
+            Self::Huge => [-0.145, 0.27],
             Self::Duct => [0.0, 0.12],
             Self::Conduit => [0.01, 0.04],
             Self::Tray => [0.0, 0.12],
-            Self::Bundle => [0.015, 0.108],
+            Self::Bundle => [0.008, 0.115],
         }
     }
 }
@@ -294,21 +309,39 @@ fn lanes(floor: &Slat, flow: &Flow, seed: u64, pos: Vec2, along: Vec2) -> u8 {
         rooms = u32::from(rng_at(seed, floor.middle, 0).unit() < ANYWAY);
     }
     let is_wide = floor.half.y > WIDE;
-    // In some streets, pipes in a bundle replace whatever is at the top, and there are more of them.
-    let bundles = rng_at(seed, floor.middle, 1).unit() < BUNDLES;
-    let (duct, tray) = match bundles {
-        true => ((Lane::Bundle, FOR_BUNDLE, false), (Lane::Bundle, FOR_DUCT, false)),
-        false => ((Lane::Duct, FOR_DUCT, true), (Lane::Tray, FOR_BIG, true)),
+    let mut rng = rng_at(seed, floor.middle, 1);
+    let (left, right, extra) = (rng.unit(), rng.unit(), rng.unit() < 0.3);
+    let extra = if extra { Lane::Small.bit() } else { 0 };
+    // Mostly only one thing on each side, and nothing at all on many walls.
+    let pipes = match rooms {
+        0 => 0,
+        FOR_DUCT.. if is_wide => match left {
+            ..0.3 => Lane::Duct.bit() | extra,
+            ..0.7 => Lane::Huge.bit() | extra,
+            _ => Lane::Bundle.bit() | extra,
+        },
+        FOR_BIG.. => match left {
+            ..0.4 => Lane::Large.bit(),
+            ..0.65 => Lane::Bundle.bit(),
+            _ => Lane::Big.bit() | extra,
+        },
+        _ => match left {
+            ..0.35 => Lane::Small.bit(),
+            ..0.6 => Lane::Big.bit(),
+            _ => 0,
+        },
     };
-    let chosen = |lanes: &[(Lane, u32, bool)]| {
-        let fits = lanes.iter().filter(|(_, least, large)| rooms >= *least && (is_wide || !large));
-        fits.fold(0, |all, (lane, ..)| all | lane.bit())
+    let cables = match rooms {
+        0 => 0,
+        FOR_BIG.. if is_wide && right < 0.4 => Lane::Tray.bit(),
+        _ if right < 0.6 => 0,
+        _ => Lane::Conduit.bit(),
     };
     let ahead = floor.along * (at - flow.entry).signum();
     // The floor is to the left of `along`, so this wall is to the left of those who come towards it.
     match ahead.dot(along) < 0.0 {
-        true => chosen(&[(Lane::Small, 1, false), (Lane::Big, FOR_BIG, true), duct]),
-        false => chosen(&[(Lane::Conduit, 1, false), tray]),
+        true => pipes,
+        false => cables,
     }
 }
 
@@ -402,6 +435,8 @@ struct Plumber<'a> {
     runs: Vec<Run>,
     boxes: Vec<Vec<(f32, f32)>>,
     grates: Vec<Slat>,
+    /// From where to where on each wall.
+    grilles: Vec<Vec<[f32; 2]>>,
     seed: u64,
     made: &'a mut Vec<Made>,
 }
@@ -411,15 +446,20 @@ pub fn lay(structure: &Structure, made: &mut Vec<Made>) -> Option<Pipes> {
     let grid = Grid::new(&Vec::from_iter(burrow.floors.iter().map(around)));
     let runs = runs(structure, burrow, tunnels, &grid);
     let boxes = vec![Vec::new(); runs.len()];
+    let grilles = vec![Vec::new(); runs.len()];
     let mut plumber = Plumber {
         burrow,
         tunnels,
         runs,
         boxes,
         grates: Vec::new(),
+        grilles,
         seed: structure.layout.seed,
         made,
     };
+    for i in 0..plumber.runs.len() {
+        plumber.grilles(structure, i);
+    }
     for i in 0..plumber.runs.len() {
         plumber.along(i);
     }
@@ -447,7 +487,7 @@ impl Plumber<'_> {
             Some(other) if run.along.angle_to(other.along).abs() < 2.5 => run.lanes & other.lanes,
             _ => 0,
         };
-        let parts = self.around_doors(&run);
+        let parts = self.free_parts(i);
         for (n, [from, to]) in parts.iter().copied().enumerate() {
             let is_first = n == 0 && from == 0.0;
             let is_last = n + 1 == parts.len() && to == run.length;
@@ -485,10 +525,77 @@ impl Plumber<'_> {
         }
     }
 
-    /// The parts of a wall where no heavy door can swing against it.
-    fn around_doors(&self, run: &Run) -> Vec<[f32; 2]> {
+    /// Large ones here and there, which pipes don't cover. They are higher than people, and than walls are drawn.
+    fn grilles(&mut self, structure: &Structure, i: usize) {
+        const HIGH: f32 = 2.1;
+        const LOW: f32 = 0.06;
+        let run = self.runs[i].clone();
+        if !run.beside {
+            return;
+        }
+        for part in 0..(run.length / GRILLES_APART).ceil() as usize {
+            let from = part as f32 * GRILLES_APART;
+            let space = (run.length - from).min(GRILLES_APART);
+            let mut rng = rng_at(self.seed, run.start + run.along * from, 60);
+            let (chance, at, upright) = (rng.unit(), rng.unit(), rng.unit() < 0.5);
+            let wide = [0.9, 1.3, 1.8][rng.below(3) as usize];
+            // Room for the boxes that pipes end in.
+            let free = space - wide - BOX.x * 4.0;
+            if chance > GRILLES || free < 0.0 {
+                continue;
+            }
+            let at = from + space * 0.5 + (at - 0.5) * free;
+            let spot = run.spot(at);
+            if !is_free(structure, i, spot, wide * 0.5) {
+                continue;
+            }
+            self.grilles[i].push([at - wide * 0.5, at + wide * 0.5]);
+            self.boxes[i].push((at, wide * 0.5));
+            let color = accent(self.seed, spot.at, 61).unwrap_or(GREY);
+            let hole = vec3(wide - 0.06, 0.02, HIGH - 0.06);
+            self.made.push(spot.made(Detail::Low, vec2(0.0, LOW + 0.03), hole, DARK * 0.5));
+            let mut bar = |detail, at: Vec2, size: Vec3, color: Vec3| {
+                self.made.push(spot.made(detail, at, size, color));
+            };
+            for side in [-1.0, 1.0] {
+                let at = vec2(side * (wide * 0.5 - 0.035), LOW);
+                bar(Detail::Low, at, vec3(0.07, 0.085, HIGH), color);
+            }
+            for up in [LOW, LOW + HIGH - 0.07] {
+                bar(Detail::Low, vec2(0.0, up), vec3(wide, 0.09, 0.07), color);
+            }
+            let (across, along_it) = (HIGH - 0.14, wide - 0.14);
+            if upright {
+                let count = (along_it / 0.11) as usize;
+                for n in 0..count {
+                    let at = ((n as f32 + 0.5) / count as f32 - 0.5) * along_it;
+                    let size = vec3(0.035, 0.055, across);
+                    bar(Detail::Low, vec2(at, LOW + 0.07), size, color * 0.8);
+                }
+                bar(Detail::Medium, vec2(0.0, LOW + HIGH * 0.5), vec3(along_it, 0.07, 0.05), color);
+            } else {
+                let count = (across / 0.13) as usize;
+                for n in 0..count {
+                    let up = LOW + 0.07 + across * (n as f32 + 0.5) / count as f32 - 0.02;
+                    bar(Detail::Low, vec2(0.0, up), vec3(along_it, 0.055, 0.045), color * 0.8);
+                }
+                bar(Detail::Medium, vec2(0.0, LOW), vec3(0.05, 0.07, HIGH), color);
+            }
+        }
+    }
+
+    /// The parts of a wall without grilles, where no heavy door can swing against it.
+    fn free_parts(&self, i: usize) -> Vec<[f32; 2]> {
+        let run = &self.runs[i];
         let wall = Slat::between(run.start, run.end(), 0.2);
         let mut parts = vec![[0.0, run.length]];
+        let without = |parts: Vec<[f32; 2]>, [from, to]: [f32; 2]| -> Vec<[f32; 2]> {
+            let cut = |[a, b]: [f32; 2]| [[a, b.min(from)], [a.max(to), b]];
+            parts.into_iter().flat_map(cut).filter(|[a, b]| b - a > BOX.x * 2.0).collect()
+        };
+        for [from, to] in &self.grilles[i] {
+            parts = without(parts, [from - 0.05, to + 0.05]);
+        }
         for door in &self.burrow.doors {
             if door.shape.distance(run.start) > run.length + 4.0 {
                 continue;
@@ -504,8 +611,7 @@ impl Plumber<'_> {
                 places.iter().copied().fold(f32::INFINITY, f32::min) - 0.1,
                 places.iter().copied().fold(f32::NEG_INFINITY, f32::max) + 0.1,
             ];
-            let cut = |[a, b]: [f32; 2]| [[a, b.min(from)], [a.max(to), b]];
-            parts = parts.into_iter().flat_map(cut).filter(|[a, b]| b - a > BOX.x * 2.0).collect();
+            parts = without(parts, [from, to]);
         }
         parts
     }
@@ -537,6 +643,30 @@ impl Plumber<'_> {
             match lane {
                 Lane::Small => pipe(Detail::Medium, accent.unwrap_or(COPPER)),
                 Lane::Big => pipe(Detail::Low, accent.unwrap_or(PAINTED)),
+                Lane::Large | Lane::Huge => {
+                    let color =
+                        accent.unwrap_or(if lane == Lane::Huge { STEEL * 0.75 } else { PAINTED });
+                    self.made.push(spot.pipe(Detail::Low, low, thick, gap, length, color));
+                    let flanges = (length / 2.4).ceil() as usize;
+                    for flange in 0..flanges {
+                        let at = ((flange as f32 + 0.5) / flanges as f32 - 0.5) * length;
+                        for (wider, long, shade) in [(0.008, 0.26, 0.85), (0.018, 0.07, 1.15)] {
+                            let (low, gap) = (low - wider * 0.5, gap - wider * 0.5);
+                            let spot = run.spot(middle + at);
+                            let color = color * shade;
+                            let pipe =
+                                spot.pipe(Detail::Medium, low, thick + wider, gap, long, color);
+                            self.made.push(pipe);
+                        }
+                    }
+                    if !last || joint {
+                        let size = Vec3::splat(thick + 0.01);
+                        let end = run.spot(middle + length * 0.5);
+                        let shape = end.place(vec2(0.0, low - 0.005), size, color * 0.9);
+                        let shape = away(shape, gap - 0.005);
+                        self.made.push(Made { detail: Detail::Low, round: true, shape });
+                    }
+                }
                 Lane::Conduit => pipe(Detail::Medium, DARK * 1.6),
                 Lane::Duct => {
                     let color = accent.unwrap_or(STEEL);
@@ -617,7 +747,7 @@ impl Plumber<'_> {
         /// About how far connectors are apart.
         const APART: f32 = 2.6;
         let [low, gap, thick] = BUNDLE[n];
-        let detail = if n == 3 { Detail::Medium } else { Detail::Low };
+        let detail = Detail::Low;
         let count = ((to - from) / PIECE).ceil();
         let length = (to - from) / count;
         if length < 0.02 {
@@ -626,7 +756,7 @@ impl Plumber<'_> {
         for part in 0..count as usize {
             let middle = from + length * (part as f32 + 0.5);
             let spot = run.spot(middle);
-            let plain = [COPPER, PAINTED, STEEL * 0.8, DARK * 2.0][n];
+            let plain = [COPPER, PAINTED, STEEL * 0.8][n];
             // Only one of them at a time, mostly.
             let color = accent(self.seed, spot.at, 10 + n as u64).unwrap_or(plain);
             self.made.push(spot.pipe(detail, low, thick, gap, length, color));
@@ -657,7 +787,7 @@ impl Plumber<'_> {
             let spot = run.spot(from + (to - from) * (i as f32 + 0.5) / count as f32);
             let plate = vec3(0.2, 0.014, high - low + 0.05);
             self.made.push(spot.made(Detail::Medium, vec2(0.0, low - 0.025), plate, GREY * 0.8));
-            for (up, deep) in [(-0.02, 0.13), (high - low, 0.105)] {
+            for (up, deep) in [(-0.02, 0.136), (high - low, 0.136)] {
                 let size = vec3(0.06, deep, 0.02);
                 self.made.push(spot.made(Detail::Medium, vec2(0.0, low + up), size, GREY));
             }
@@ -665,7 +795,7 @@ impl Plumber<'_> {
             self.made.push(Made {
                 detail: Detail::Medium,
                 round: false,
-                shape: away(strap, 0.095),
+                shape: away(strap, 0.126),
             });
         }
     }
@@ -802,15 +932,13 @@ mod tests {
 
     #[test]
     fn things_on_the_same_wall_never_touch() {
-        for side in [
-            &[Lane::Small, Lane::Big, Lane::Duct][..],
-            &[Lane::Conduit, Lane::Tray],
-            &[Lane::Small, Lane::Big, Lane::Bundle],
-            &[Lane::Conduit, Lane::Bundle],
-        ] {
+        let all = [Lane::Big, Lane::Huge, Lane::Duct, Lane::Bundle].map(|lane| [Lane::Small, lane]);
+        for side in all {
             let heights = side.iter().map(|lane| lane.heights()).collect::<Vec<_>>();
             assert!(heights.windows(2).all(|pair| pair[0][1] + 0.03 < pair[1][0]), "{heights:?}");
-            assert!(side.iter().all(|lane| lane.depth().iter().sum::<f32>() <= BOX.y));
+        }
+        for lane in Lane::ALL {
+            assert!(lane.depth().iter().sum::<f32>() <= BOX.y);
         }
     }
 

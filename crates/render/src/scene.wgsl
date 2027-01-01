@@ -519,7 +519,14 @@ fn is_hanging_left_out(p: vec3<f32>, pixel: vec2<f32>) -> bool {
     if !in_streets() || is_before_door(p, pixel) {
         return true;
     }
+    // They fade where they are above the player, and where they look as if they were.
     let offset = p.xy - globals.viewer.xy;
+    let to_player = vec3<f32>(globals.viewer.xy, globals.params.z) - globals.camera.xyz;
+    let ahead = normalize(p - globals.camera.xyz);
+    let beside = length(to_player - ahead * dot(to_player, ahead));
+    if smoothstep(1.2, 3.4, min(length(offset), beside)) <= dither(pixel) {
+        return true;
+    }
     return globals.output.w < 0.5 && length(offset) > sight_reach(offset, 0, 0.0) + 0.02;
 }
 

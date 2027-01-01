@@ -15,10 +15,10 @@ use crate::{
 
 /// About how many metres of street there are for each thing that hangs along it.
 const APART: f32 = 16.0;
-const LIKELY: f32 = 0.55;
+const LIKELY: f32 = 0.35;
 /// The same for those that go across.
 const ACROSS_APART: f32 = 9.0;
-const ACROSS: f32 = 0.35;
+const ACROSS: f32 = 0.2;
 /// How long they are, unless there is a wall before that.
 const LENGTH: [f32; 2] = [5.0, 15.0];
 /// Nobody bumps their head.
@@ -162,12 +162,17 @@ impl Hanging<'_> {
     }
 
     fn pipes(&mut self, ends: [bool; 2]) {
-        let pipes = [(-0.12, 0.1, PAINTED), (0.0, 0.075, COPPER), (0.105, 0.085, STEEL * 0.8)];
+        // From their side, how thick they are, and their colour.
+        let all = [
+            [(-0.05, 0.24, STEEL * 0.75), (0.13, 0.05, COPPER)],
+            [(-0.09, 0.13, PAINTED), (0.08, 0.13, STEEL * 0.8)],
+            [(-0.11, 0.06, COPPER), (0.05, 0.19, PAINTED)],
+        ];
+        let pipes = all[rng_at(self.seed, self.from, 48).below(3) as usize];
         self.holders(0.17, PIPES);
-        let plain = pipes.map(|pipe| pipe.2);
         let (middle, length) = (self.length * 0.5, self.length);
-        for (n, (at, thick, _)) in pipes.into_iter().enumerate() {
-            let color = accent(self.seed, self.from, 42 + n as u64).unwrap_or(plain[n]);
+        for (n, (at, thick, plain)) in pipes.into_iter().enumerate() {
+            let color = accent(self.seed, self.from, 42 + n as u64).unwrap_or(plain);
             let z = PIPES + thick * 0.5;
             self.pipe(Detail::Low, vec3(middle, at, z), thick, length, color);
             let connectors = (length / 2.8) as usize;

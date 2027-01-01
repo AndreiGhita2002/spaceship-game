@@ -14,15 +14,17 @@ use crate::{
 };
 
 /// A try for each of these, in metres along streets and in square metres of rooms.
-const APART: f32 = 1.5;
-const AREA: f32 = 3.5;
+const APART: f32 = 3.0;
+const AREA: f32 = 7.0;
 /// How likely there is something in each.
 const LIKELY: f32 = 0.5;
 /// How many walls of streets have a gutter, and how long those are at most.
-const GUTTERS: f32 = 0.45;
+const GUTTERS: f32 = 0.3;
 const LONGEST: f32 = 9.0;
 /// To walls.
 const MARGIN: f32 = 0.08;
+/// How much of the way from a wall to the middle of the floor they can be away from it. Most are much closer.
+const FROM_WALLS: f32 = 0.5;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -116,6 +118,10 @@ pub fn lay(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) {
         for _ in 0..tries as usize {
             let (chance, kind) = (rng.unit(), Kind::pick(&mut rng));
             let (x, y, turned) = (rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.unit() < 0.4);
+            // Close to the sides, and in rooms to any of the walls.
+            let beside = |at: f32| at.signum() * (1.0 - at * at * FROM_WALLS);
+            let at_end = is_room && rng.unit() < 0.5;
+            let (x, y) = if at_end { (beside(x), y) } else { (x, beside(y)) };
             let half = kind.size() * 0.5;
             let (along, across) = match turned {
                 true => (floor.along.perp(), Vec2::new(half.y, half.x)),

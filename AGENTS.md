@@ -589,10 +589,12 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   thicker ones the more rooms they lead to, and following thick ones leads to a dock. Pipes are on the left of who walks away from a dock, and cables on
   the right. Each kind (`Lane`) has its own height, so they never cross. Across side streets they go below a grate (`Plumber::cross`). Nothing is where
   heavy doors swing to. Keep their colours dull: only the lights of doors are red, amber or green.
-  Some pieces have the colour of their area instead (`accent`), as landmarks.
+  Some pieces have the colour of their area instead (`accent`), as landmarks. Large grilles, which are higher than walls are drawn, come first, and
+  pipes end beside them (`Plumber::grilles`).
 - `street_props.rs` puts hatches, fans, cabinets and so on onto walls, below the pipes, and tells `Pipes` what it takes (`take`), before the vents.
 - `street_floors.rs` puts flat things into floors. `street_hanging.rs` has what hangs from the ceiling, which is higher than the walls are drawn. That is
-  `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody.
+  `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody. It
+  fades around the player (`is_hanging_left_out` in `scene.wgsl`).
 - `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
   the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.
