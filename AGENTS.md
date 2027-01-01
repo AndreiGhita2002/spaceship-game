@@ -567,7 +567,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Their lights are amber while they are shut and green when people fit through. Red is for locked or broken ones, which don't exist yet.
   They stay the way people leave them. `World::in_reach` ignores those behind walls.
   `biomes/doors.rs` decides where they are: heavy ones at most docks and rarely between blocks, light ones at most rooms, split ones at special
-  rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. Try them with
+  rooms and at about two thirds of the side streets where they leave a main street. How likely each is, is at its start. Try them with
   `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.02,1.03` for a heavy one, `--network 0 --pos -12.64,48.81`
   for a split one, and `--network 1 --pos -38.9,-29.45` for a light one.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).

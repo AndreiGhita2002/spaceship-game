@@ -15,8 +15,8 @@ use crate::{DoorStyle, Rng, Slat, StreetDoor, burrow::around, doors::POST, grid:
 /// How likely there is a door: where a street reaches a dock, at a room, and where a side street leaves a main one.
 /// Special rooms always have one.
 const AT_DOCKS: f32 = 0.95;
-const AT_ROOMS: f32 = 0.8;
-const AT_MAIN: f32 = 0.5;
+const AT_ROOMS: f32 = 0.95;
+const AT_MAIN: f32 = 0.7;
 /// How likely there is a heavy one at any other side street.
 const BETWEEN_BLOCKS: f32 = 0.012;
 
