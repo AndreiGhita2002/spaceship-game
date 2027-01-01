@@ -114,7 +114,7 @@ pub struct Uncovered {
 
 impl DoorsInSight {
     /// Seconds to appear or disappear.
-    const TIME: f32 = 0.25;
+    const TIME: f32 = 0.5;
 
     /// For one network of streets. `dt` is how long the last frame took.
     pub fn update(&mut self, world: &World, on: Entity, viewer: Viewer, dt: f32) {
