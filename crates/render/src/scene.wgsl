@@ -65,6 +65,15 @@ fn vs_scene(
         own = vec3<f32>(turn.y * (radius - own.y), radius - turn.x * (radius - own.y), own.z);
         own_normal = vec3<f32>(turn.x * normal.x - turn.y * normal.y, turn.y * normal.x + turn.x * normal.y, normal.z);
     }
+    if i32(pos_layer.w) == STREET_DETAIL && torn.z != 0.0 {
+        // Fans turn around their middle, `torn.z` radians in a second. See `spinning` in street_pipes.rs.
+        let angle = torn.z * globals.params.y;
+        let turn = vec2<f32>(cos(angle), sin(angle));
+        let middle = size_opacity.z * 0.5;
+        let up = own.z - middle;
+        own = vec3<f32>(turn.x * own.x + turn.y * up, own.y, turn.x * up - turn.y * own.x + middle);
+        own_normal = vec3<f32>(turn.x * normal.x + turn.y * normal.z, normal.y, turn.x * normal.z - turn.y * normal.x);
+    }
     let local = rotate(rotation, own) + pos_layer.xyz;
     let local_normal = rotate(rotation, own_normal);
     out.world = rotate(frame.turn, local) + frame.pos.xyz;
@@ -542,7 +551,35 @@ fn is_door_left_out(p: vec3<f32>, wear: f32, pixel: vec2<f32>) -> bool {
     if !in_streets() {
         return p.z > STREETS + 1.3;
     }
-    return globals.output.w < 0.5 && wear <= dither(pixel);
+    return (globals.output.w < 0.5 && wear <= dither(pixel)) || is_over_player(p, pixel);
+}
+
+// The top of a door fades where it would cover the head of the player who walks through.
+fn is_over_player(p: vec3<f32>, pixel: vec2<f32>) -> bool {
+    if p.z < STREETS + 1.15 {
+        return false;
+    }
+    let to_player = vec3<f32>(globals.viewer.xy, globals.params.z + 0.4) - globals.camera.xyz;
+    let to_pixel = p - globals.camera.xyz;
+    let ahead = normalize(to_player);
+    let along = dot(to_pixel, ahead);
+    if along > length(to_player) + 0.1 {
+        return false;
+    }
+    return 1.0 - smoothstep(0.5, 1.1, length(to_pixel - ahead * along)) > dither(pixel);
+}
+
+// Grilles are higher than what covers the streets. That part is only there where someone sees the wall behind it.
+fn sticks_out(p: vec3<f32>, on_wall: vec4<f32>) -> bool {
+    if p.z < STREETS + 1.3 {
+        return false;
+    }
+    if !in_streets() {
+        return true;
+    }
+    // Just in front of the wall.
+    let offset = p.xy - on_wall.xy * (on_wall.w - 0.1) - globals.viewer.xy;
+    return globals.output.w < 0.5 && length(offset) > sight_reach(offset, 0, 0.0) + 0.1;
 }
 
 // Is something else drawn here? Behind screens that is the outside instead of the ship. When drawing that,
@@ -785,7 +822,7 @@ fn cut_out(in: VsOut) -> f32 {
     }
     if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && (is_opened(in.world) || is_before_door(in.world, floor(in.clip.xy))))
         || (in.layer == STREET_WALL && is_in_front(in.world, 0.06))
-        || (in.layer == STREET_DETAIL && is_in_front(on_street_wall(in.world, in.on_wall), 0.06))
+        || (in.layer == STREET_DETAIL && (is_in_front(on_street_wall(in.world, in.on_wall), 0.06) || sticks_out(in.world, in.on_wall)))
         || (in.layer == STREET_HANGING && is_hanging_left_out(in.world, floor(in.clip.xy)))
         || (in.layer == STREET_DOOR && is_door_left_out(in.world, in.material.y, floor(in.clip.xy))) {
         discard;

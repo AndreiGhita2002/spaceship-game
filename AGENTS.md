@@ -580,7 +580,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of `render`), to look into streets from above. They cover all
   streets, and are only left out where someone at that height has one in sight (`is_opened` in `scene.wgsl`), so nobody sees around corners. Walls that hide what someone sees are left out too (`Layer::StreetWall`).
   Doors aren't: they are drawn whole, also in front of floors, so that both lights show, or not at all (`is_in_sight` in `passages.rs`).
-  They fade quickly in between (`DoorsInSight`). The shader knows the closest of them as boxes (`Uncovered`), and leaves out what covers the
+  They fade quickly in between (`DoorsInSight`), and their top fades where it would cover the player's head (`is_over_player`). The shader knows the closest of them as boxes (`Uncovered`), and leaves out what covers the
   streets in front of those (`is_before_door`).
 - `street_decor.rs` in `render` makes the decorations of streets, by the same rules as on ships, and `Decorator` shows both. They are made
   once for each network, and only those close to the player are sent, whenever they get to another square of `PART` metres. What hangs on walls is
@@ -590,7 +590,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   the right. Each kind (`Lane`) has its own height, so they never cross. Across side streets they go below a grate (`Plumber::cross`). Nothing is where
   heavy doors swing to. Keep their colours dull: only the lights of doors are red, amber or green.
   Some pieces have the colour of their area instead (`accent`), as landmarks. Large grilles, which are higher than walls are drawn, come first, and
-  pipes end beside them (`Plumber::grilles`).
+  pipes end beside them (`Plumber::grilles`). What is higher than the cover is only drawn where the wall is in sight (`sticks_out` in `scene.wgsl`).
+  Fans are turned by the shader (`spinning`), so nothing is sent for them.
 - `street_props.rs` puts hatches, fans, cabinets and so on onto walls, below the pipes, and tells `Pipes` what it takes (`take`), before the vents.
 - `street_floors.rs` puts flat things into floors. `street_hanging.rs` has what hangs from the ceiling, which is higher than the walls are drawn. That is
   `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody. It

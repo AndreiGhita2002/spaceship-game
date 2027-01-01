@@ -1,14 +1,16 @@
 //! Things on the walls of streets and rooms: hatches and fans where streets end, cabinets and risers in rooms, and boxes
 //! with wires everywhere. None of them do anything, and all are placeholders. Valves are in `street_pipes.rs`.
 
-use glam::{Quat, Vec2, Vec3, vec2, vec3};
+use glam::{Vec2, Vec3, vec2, vec3};
 use sim::{Rng, Structure};
 
 use crate::{
     decor::Detail,
     scene::Instance,
     street_decor::{Made, Spot, is_free, rng_at},
-    street_pipes::{COPPER, DARK, GREY, PAINTED, Pipes, STEEL, WALL_TOP, accent, away},
+    street_pipes::{
+        COPPER, DARK, GREY, PAINTED, Pipes, STEEL, WALL_TOP, accent, away, spinning, tilted,
+    },
 };
 
 /// One try for each of these, in metres.
@@ -119,11 +121,13 @@ impl Prop<'_> {
 
     /// Turned on the wall, around its middle, which is `at`.
     fn tilted(&mut self, detail: Detail, at: Vec3, size: Vec3, turn: f32, color: Vec3) {
-        let flat = self.spot.place(vec2(at.x, at.y), size, color);
-        let rotation = Quat::from_array(flat.rotation) * Quat::from_rotation_y(turn);
-        let pos = flat.pos - rotation * Vec3::Z * size.z * 0.5;
-        let shape = away(Instance { pos, rotation: rotation.to_array(), ..flat }, at.z);
+        let shape = tilted(self.spot, at, size, turn, color);
         self.made.push(Made { detail, round: false, shape });
+    }
+
+    fn spinning(&mut self, shape: Instance, speed: f32) {
+        let shape = spinning(shape, speed);
+        self.made.push(Made { detail: Detail::Medium, round: false, shape });
     }
 
     fn bolts(&mut self, low: f32, deep: f32) {
@@ -162,14 +166,15 @@ impl Prop<'_> {
                 let hole = vec3(wide - 0.1, 0.055, high - 0.1);
                 self.cuboid(Detail::Low, vec3(0.0, low + 0.05, 0.0), hole, DARK * 0.6);
                 let middle = vec3(0.0, low + high * 0.5, 0.055);
-                let turned = rng.range(0.0, 1.0);
+                let (turned, speed) = (rng.range(0.0, 1.0), rng.range(3.0, 6.0));
                 for blade in 0..3 {
                     let turn = turned + blade as f32 * std::f32::consts::FRAC_PI_3;
                     let size = vec3(0.09, 0.012, wide - 0.14);
-                    self.tilted(Detail::Medium, middle, size, turn, GREY * 0.7);
+                    let blade = tilted(self.spot, middle, size, turn, GREY * 0.7);
+                    self.spinning(blade, speed);
                 }
                 let hub = vec3(0.13, 0.03, 0.13);
-                self.tilted(Detail::Medium, middle, hub, turned, GREY);
+                self.spinning(tilted(self.spot, middle, hub, turned, GREY), speed);
                 for bar in [-0.3, -0.1, 0.1, 0.3] {
                     let at = vec3(bar * wide, low + 0.05, 0.095);
                     self.cuboid(Detail::Medium, at, vec3(0.015, 0.012, high - 0.1), GREY * 1.2);

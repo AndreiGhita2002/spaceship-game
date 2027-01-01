@@ -7,10 +7,11 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
+    f32::consts::{PI, TAU},
 };
 
 use glam::{IVec2, Mat3, Quat, Vec2, Vec3, vec2, vec3};
-use sim::{Burrow, DoorKind, Grid, Rect, Slat, Structure, Tunnels, around, overlap};
+use sim::{Burrow, DoorKind, Grid, Rect, Rng, Slat, Structure, Tunnels, around, overlap};
 
 use crate::{
     decor::Detail,
@@ -48,6 +49,8 @@ pub const DARK: Vec3 = vec3(0.07, 0.07, 0.08);
 /// A try for a large grille every so many metres of wall, and how likely it is.
 const GRILLES_APART: f32 = 12.0;
 const GRILLES: f32 = 0.3;
+/// How many of them have fans behind them.
+const WITH_FANS: f32 = 0.5;
 
 /// How many pieces of pipe have a valve.
 const VALVES: f32 = 0.3;
@@ -58,12 +61,12 @@ const WHEEL: Vec3 = vec3(0.38, 0.38, 0.36);
 const ACCENTED: f32 = 0.22;
 const AREA: f32 = 42.0;
 const ACCENTS: [Vec3; 5] = [
-    vec3(0.14, 0.19, 0.26),
-    vec3(0.13, 0.22, 0.23),
+    vec3(0.17, 0.19, 0.215),
+    vec3(0.165, 0.205, 0.21),
     // Lamps turn anything closer to purple into red.
-    vec3(0.17, 0.165, 0.25),
+    vec3(0.185, 0.183, 0.215),
     vec3(0.38, 0.38, 0.37),
-    vec3(0.24, 0.28, 0.32),
+    vec3(0.265, 0.28, 0.295),
 ];
 
 /// The colour of a piece, if it isn't just like the others. `kind` is a number for what it is.
@@ -554,6 +557,15 @@ impl Plumber<'_> {
             let color = accent(self.seed, spot.at, 61).unwrap_or(GREY);
             let hole = vec3(wide - 0.06, 0.02, HIGH - 0.06);
             self.made.push(spot.made(Detail::Low, vec2(0.0, LOW + 0.03), hole, DARK * 0.5));
+            if rng.unit() < WITH_FANS {
+                // As many as fit above each other.
+                let size = wide - 0.18;
+                let count = ((HIGH - 0.14) / size) as usize;
+                for n in 0..count {
+                    let up = LOW + 0.07 + (HIGH - 0.14) * (n as f32 + 0.5) / count as f32;
+                    large_fan(self.made, spot, up, size * 0.5, &mut rng);
+                }
+            }
             let mut bar = |detail, at: Vec2, size: Vec3, color: Vec3| {
                 self.made.push(spot.made(detail, at, size, color));
             };
@@ -889,6 +901,45 @@ impl Plumber<'_> {
             add(Detail::Medium, at, vec3(0.035, GRATE - 0.03, 0.012), GREY * 0.9);
         }
     }
+}
+
+/// Turned on the wall, around its middle, which is `at`: along the wall, up, and away from it.
+pub fn tilted(spot: Spot, at: Vec3, size: Vec3, turn: f32, color: Vec3) -> Instance {
+    let flat = spot.place(vec2(at.x, at.y), size, color);
+    let rotation = Quat::from_array(flat.rotation) * Quat::from_rotation_y(turn);
+    let pos = flat.pos - rotation * Vec3::Z * size.z * 0.5;
+    away(Instance { pos, rotation: rotation.to_array(), ..flat }, at.z)
+}
+
+/// Keeps turning around its middle, by so many radians in a second. The shader does that, so nothing is sent for it.
+pub fn spinning(shape: Instance, speed: f32) -> Instance {
+    let [far, ..] = shape.torn;
+    Instance { torn: [far, 0.0, speed, 0.0], ..shape }
+}
+
+/// Behind a grille, which covers its front. `up` is its middle.
+fn large_fan(made: &mut Vec<Made>, spot: Spot, up: f32, radius: f32, rng: &mut Rng) {
+    const RIM: usize = 12;
+    const BLADES: usize = 3;
+    let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+    let (speed, start) = (side * rng.range(1.2, 2.6), rng.range(0.0, 1.0));
+    let mut add = |detail, shape| made.push(Made { detail, round: false, shape });
+    for part in 0..RIM {
+        let turn = part as f32 * TAU / RIM as f32;
+        let length = radius * 2.0 * (PI / RIM as f32).tan() + 0.01;
+        let at = vec3(turn.sin() * radius, up + turn.cos() * radius, 0.02);
+        add(Detail::Medium, tilted(spot, at, vec3(length, 0.022, 0.05), turn, GREY * 0.4));
+    }
+    // Each goes through the middle, so it is two.
+    for blade in 0..BLADES {
+        let turn = start + blade as f32 * PI / BLADES as f32;
+        let size = vec3(radius * 0.3, 0.012, radius * 2.0 - 0.06);
+        let shape = tilted(spot, vec3(0.0, up, 0.022), size, turn, STEEL * 0.5);
+        add(Detail::Low, spinning(shape, speed));
+    }
+    let hub = Vec3::new(radius * 0.36, 0.02, radius * 0.36);
+    let shape = tilted(spot, vec3(0.0, up, 0.022), hub, start, GREY * 0.75);
+    add(Detail::Low, spinning(shape, speed));
 }
 
 /// Moved away from the wall that it is on.
