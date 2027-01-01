@@ -111,8 +111,9 @@ impl StreetDoor {
                 part(apart * 2.0 - 1.0, (apart * 2.0 + 0.1).min(1.0), PANELS_APART, PANEL),
                 part(apart, 1.0, -PANELS_APART, PANEL),
             ],
+            // Also a bit over each other.
             DoorStyle::Split => {
-                [part(-1.0, -apart, 0.0, shape.half.y), part(apart, 1.0, 0.0, shape.half.y)]
+                [part(-1.0, 0.01 - apart, 0.0, shape.half.y), part(apart, 1.0, 0.0, shape.half.y)]
             }
             DoorStyle::Heavy => {
                 let width = self.disk();

@@ -1,5 +1,5 @@
 //! Decides where the void is in Maintenance Access, step by step: large hollows, what they are linked with,
-//! crooked lines along those links, dead ends, the void around all of it, and then `streets.rs`, `docks.rs` and `rooms.rs`. Look at it with `examples/mapgen.rs`.
+//! crooked lines along those links, dead ends, the void around all of it, and then `streets.rs`, `docks.rs`, `rooms.rs` and `doors.rs`. Look at it with `examples/mapgen.rs`.
 
 use std::{
     cmp::Reverse,
@@ -8,8 +8,8 @@ use std::{
 
 use glam::{IVec2, Vec2, ivec2, vec2};
 
-use super::{Room, Streets, rooms, tools::Noise};
-use crate::{Cell, Cells, Rect, Rng, SectorNode};
+use super::{Room, Streets, doors, rooms, tools::Noise};
+use crate::{Cell, Cells, Rect, Rng, SectorNode, StreetDoor};
 
 /// How many hollows there can be, and half of how wide they are.
 const HOLLOWS: [u32; 2] = [1, 3];
@@ -72,6 +72,7 @@ const FOR_WIDTHS: u64 = 8;
 const FOR_STREETS: u64 = 9;
 const FOR_ROOMS: u64 = 10;
 const FOR_RESOURCES: u64 = 11;
+const FOR_DOORS: u64 = 12;
 
 /// All steps, so that they can be looked at.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +88,8 @@ pub struct Passages {
     pub cells: Cells,
     pub streets: Streets,
     pub rooms: Vec<Room>,
+    /// For each of the `networks`, in the same order.
+    pub doors: Vec<Vec<StreetDoor>>,
 }
 
 /// A large open space, with its corners cut off.
@@ -118,6 +121,10 @@ impl Passages {
         new.streets = Streets::new(bounds, &new.cells, entrance, &new.exits, &mut rng(FOR_STREETS));
         let (mut places, mut luck) = (rng(FOR_ROOMS), rng(FOR_RESOURCES));
         new.rooms = rooms::place(bounds, &new.cells, &new.streets, &mut places, &mut luck);
+        let mut places = rng(FOR_DOORS);
+        let networks = new.networks();
+        new.doors =
+            networks.iter().map(|network| doors::place(&new, network, &mut places)).collect();
         new
     }
 
@@ -133,7 +140,7 @@ impl Passages {
         let lines: Vec<_> = links.iter().map(|link| lattice.add_line(*link)).collect();
         let dead_ends = lattice.dead_ends(entrance, &hollows, &exits, &mut rng(FOR_DEAD_ENDS));
         let cells = Cells::new(bounds);
-        let (streets, rooms) = Default::default();
+        let (streets, rooms, doors) = Default::default();
         let mut new = Self {
             bounds,
             entrance,
@@ -145,6 +152,7 @@ impl Passages {
             cells,
             streets,
             rooms,
+            doors,
         };
         new.carve(&mut rng(FOR_WIDTHS));
         new

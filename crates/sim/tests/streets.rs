@@ -368,7 +368,9 @@ fn try_doors(style: DoorStyle) {
             run(&mut world, 60, PlayerInput { movement, ..Default::default() });
             assert!(passed(&world) < -0.3, "{seed}/{network}: through a door that is shut");
         }
-        let here = world.entities.places[me];
+        // Beside doors of rooms, the street goes on.
+        world.entities.places[me] = front;
+        let here = front;
         assert!(!sees(&world, here, behind));
         let direct = |world: &World| {
             let nav = &world.entities.structures[here.on].nav;
@@ -386,6 +388,60 @@ fn try_doors(style: DoorStyle) {
         assert!(passed(&world) > 0.3, "{seed}/{network}: only {}", passed(&world));
     }
     assert!(slanted > 3, "{slanted}");
+}
+
+/// Not only one of each style, like the other tests.
+#[test]
+fn every_door_can_be_walked_through_once_it_is_open() {
+    std::thread::scope(|scope| {
+        (1..=4).for_each(|seed| drop(scope.spawn(move || walk_through_all(seed))));
+    });
+}
+
+fn walk_through_all(seed: u64) {
+    let (mut world, me, _) = at_dock(seed);
+    let doors: Vec<Entity> = world.entities.doors.entities().collect();
+    let (mut count, mut behind_walls) = (0, 0);
+    for door in doors {
+        let Door { kind: DoorKind::Street(StreetDoor { shape, style }), .. } =
+            world.entities.doors[door]
+        else {
+            continue;
+        };
+        count += 1;
+        let middle = world.entities.places[door];
+        let through = shape.along.perp();
+        for through in [through, -through] {
+            let place = Place { pos: middle.pos - through * 0.7, ..middle };
+            let walk = |world: &World| {
+                let end = (0..40).fold(place, |at, _| world.walk(at, through * 0.04));
+                (end.pos - middle.pos).dot(through)
+            };
+            world.entities.places[me] = place;
+            assert_eq!(world.in_reach(me), Some((door, Usable::Door)), "{seed}: {style:?}");
+            (world.entities.doors[door].opening, world.entities.doors[door].open) = (false, 0.0);
+            assert!(walk(&world) < -0.3, "{seed}: through {style:?} at {}", middle.pos);
+            (world.entities.doors[door].opening, world.entities.doors[door].open) = (true, 1.0);
+            let end = walk(&world);
+            assert!(end > 0.6, "{seed}: {style:?} at {} stops people at {end}", middle.pos);
+        }
+        // Nobody should be able to use it from the other side of a wall.
+        let nav = world.entities.structures[middle.on].nav.clone();
+        for i in 0..24 {
+            let pos = middle.pos + Vec2::from_angle(i as f32 / 24.0 * TAU) * 1.5;
+            let Some(from) = nav.floor_at(pos.extend(0.0), 0.1, Gates::OPEN) else { continue };
+            let way = nav.path(from, nav.nearest(middle.point()), Gates::OPEN).unwrap();
+            world.entities.places[me] = Place { pos, ..middle };
+            if world.in_reach(me) != Some((door, Usable::Door)) {
+                continue;
+            }
+            let length: f32 = way.windows(2).map(|w| w[0].pos.distance(w[1].pos)).sum();
+            behind_walls += usize::from(length + way[0].pos.distance(pos) > 4.0);
+        }
+    }
+    println!("{seed}: {count} doors, {behind_walls} places behind walls");
+    assert!(count > 100, "{count}");
+    assert_eq!(behind_walls, 0, "{seed}");
 }
 
 #[test]

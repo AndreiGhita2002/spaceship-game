@@ -8,7 +8,7 @@ use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, DoorKind, Entities,
     EntitiesPatch, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind,
     NavPoint, Npc, Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Slat, Station,
-    StationKind, Structure, TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
+    StationKind, StreetDoor, Structure, TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
     doors::IN_THE_WAY,
     input::{Event, PlayerInput},
     layout::raycast,
@@ -372,6 +372,7 @@ impl World {
             .map(|(e, (station, place))| (e, place, Usable::Station(station.kind), INTERACT_RANGE));
         let doors = (&self.entities.doors, &self.entities.places)
             .join()
+            .filter(|(_, (door, place))| !self.is_behind_wall(here, door, **place))
             .map(|(e, (door, place))| (e, place, Usable::Door, door.kind.range()));
         let pieces = (&self.entities.pieces, &self.entities.places)
             .join()
@@ -385,6 +386,22 @@ impl World {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, e, usable)| (e, usable))
+    }
+
+    /// Is there a wall between someone and a door in a street? Blocks can be thinner than people can reach.
+    fn is_behind_wall(&self, from: Place, door: &Door, at: Place) -> bool {
+        let DoorKind::Street(StreetDoor { shape, .. }) = door.kind else { return false };
+        let close = from.on == at.on && from.pos.distance(at.pos) <= door.kind.range();
+        let Some(tunnels) = self.entities.structures[at.on].tunnels.as_ref().filter(|_| close)
+        else {
+            return false;
+        };
+        // In front of it, as people also come from the side.
+        let out = shape.along.perp() * 0.4;
+        [at.pos, at.pos + out, at.pos - out].iter().all(|goal| {
+            let (dir, far) = (goal - from.pos).normalize_and_length();
+            tunnels.raycast(from.pos, dir, far) < far
+        })
     }
 
     /// Who would get the part that this person is carrying: rather someone else than themselves.

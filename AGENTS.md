@@ -388,9 +388,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   There are three styles (`DoorStyle` in `sim/src/doors.rs`, looks in `passages.rs` of the client): light ones slide to one side, split ones to both, and
   heavy ones turn and then swing. What swings is solid all the time (`Door::leaf`), and waits for people who are in its way (`World::swings_into_someone`).
   Their lights are amber while they are shut and green when people fit through. Red is for locked or broken ones, which don't exist yet.
-  They stay the way people leave them. So far there is only one of each in a network, to try them (`biomes/doors.rs`). With
-  `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -14.15,14.31` it is a light one, with `--network 0 --pos -5.34,5.4`
-  a split one, and with `--network 1 --pos 185.65,119.78` a heavy one.
+  They stay the way people leave them. `World::in_reach` ignores those behind walls.
+  `biomes/doors.rs` decides where they are: heavy ones at most docks and rarely between blocks, light ones at most rooms, split ones at special
+  rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. There must be fewer than `Gates::MAX` in a network. Try them with
+  `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.37,1.39` for a heavy one, `--network 0 --pos -5.27,5.33`
+  for a split one, and `--network 1 --pos -21.64,-5.45` for a light one.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask the `Level`.

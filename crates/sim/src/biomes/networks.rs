@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec2;
 
-use super::{Passages, doors::first_doors, rooms::overlap};
+use super::{Passages, rooms::overlap};
 use crate::{
     AGENT_RADIUS, Biome, Burrow, Cell, Deck, Frame, Layout, Rect, SectorNode, Slat, Street,
     burrow::{around, without},
@@ -91,6 +91,9 @@ impl Passages {
         let networks = self.networks();
         let mut burrows: Vec<Burrow> =
             networks.iter().map(|network| self.burrow(network)).collect();
+        for (burrow, doors) in burrows.iter_mut().zip(&self.doors) {
+            burrow.doors.clone_from(doors);
+        }
         self.share_cliffs(&mut burrows);
         networks.iter().zip(burrows).map(|(network, burrow)| self.place(network, burrow)).collect()
     }
@@ -125,8 +128,8 @@ impl Passages {
         }
     }
 
-    /// Its floors in the space of the world, without the cliffs around them.
-    fn burrow(&self, network: &Network) -> Burrow {
+    /// Its floors in the space of the world, without doors, and the cliffs around them.
+    pub(super) fn burrow(&self, network: &Network) -> Burrow {
         let docks: Vec<_> = network.docks.iter().map(|i| self.streets.docks[*i]).collect();
         let streets: Vec<Street> =
             network.streets.iter().map(|i| self.streets.streets[*i]).collect();
@@ -171,7 +174,6 @@ impl Passages {
             }
         }
         burrow.shut = self.solid_edges(&burrow);
-        burrow.doors.extend(first_doors(&streets, &docks, &burrow.floors));
         burrow
     }
 
