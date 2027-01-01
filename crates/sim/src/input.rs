@@ -12,6 +12,8 @@ use crate::{Biome, Item, Layout, Sight};
 pub struct PlayerInput {
     /// Walking direction. While piloting, X strafes to starboard and Y is thrust, relative to the ship.
     pub movement: Vec2,
+    /// The same while holding on to a hull: to the right for someone who faces the wall, and up.
+    pub climb: Vec2,
     /// Turns the ship while piloting, counter-clockwise, in -1..=1.
     pub turn: f32,
     pub aim: f32,
@@ -54,6 +56,9 @@ impl PlayerInput {
     pub(crate) fn sanitised(mut self) -> Self {
         if !self.movement.is_finite() {
             self.movement = Vec2::ZERO;
+        }
+        if !self.climb.is_finite() {
+            self.climb = Vec2::ZERO;
         }
         self.turn = if self.turn.is_finite() { self.turn.clamp(-1.0, 1.0) } else { 0.0 };
         if !self.aim.is_finite() {

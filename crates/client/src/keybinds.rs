@@ -86,6 +86,7 @@ impl Trigger {
 pub enum Group {
     /// Also at stations.
     General,
+    /// Climbing uses the same ones, so that nobody has to change them twice.
     OnFoot,
     Piloting,
 }
@@ -157,6 +158,7 @@ actions! {
     Jump, "jump", OnFoot, "Jump", &[Key(KeyCode::Space)];
     Crouch, "crouch", OnFoot, "Crouch, or lunge in a jump", CROUCH;
     Reload, "reload", OnFoot, "Reload", &[Key(KeyCode::KeyR)];
+    TieIn, "tie-in", OnFoot, "Tie in, or untie", &[Key(KeyCode::Digit6)];
     Ahead, "ahead", Piloting, "Thrust ahead", &[Key(KeyCode::KeyW), Key(KeyCode::ArrowUp)];
     Astern, "astern", Piloting, "Thrust astern", &[Key(KeyCode::KeyS), Key(KeyCode::ArrowDown)];
     StrafeLeft, "strafe-left", Piloting, "Strafe left",

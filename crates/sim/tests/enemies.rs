@@ -46,6 +46,7 @@ impl Arena {
             stairs: Vec::new(),
             outer_ways: Vec::new(),
             roof: None,
+            burrow: None,
         };
         let floor = world.entities.spawn();
         world.entities.insert(floor, Frame::at(Vec3::new(200.0, 0.0, -2.6)));

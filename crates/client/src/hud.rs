@@ -149,7 +149,6 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
                 .show(ui, |ui| ui.label(RichText::new(message).size(20.0).strong()));
         });
     }
-    let outside_help = outside::help();
     label(&ctx, "help", Align2::LEFT_TOP, vec2(8.0, 8.0), |ui| {
         // Readable in front of both dark and bright places.
         egui::Frame::new()
@@ -157,7 +156,10 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             .inner_margin(6)
             .corner_radius(4)
             .show(ui, |ui| {
-                ui.label(help(&settings.keybinds, world, using));
+                ui.label(match world.wall_beside(me) {
+                    Some(_) => outside::help(&settings.keybinds, world.is_dangling(me)),
+                    None => help(&settings.keybinds, world, using),
+                });
             });
     });
 
@@ -168,6 +170,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
 
     let prompt = being_printed(world, me)
         .or_else(|| prompt(&settings.keybinds, world, me, using))
+        .or_else(|| outside::prompt(&settings.keybinds, world, me))
         .or_else(|| repair_prompt(&settings.keybinds, game));
     let prompt = prompt.or_else(|| {
         let pointed = game.pointed().filter(|panel| settings.panel != Some(*panel))?;
@@ -197,7 +200,7 @@ fn show(ui: &mut Ui, game: &Game, settings: &mut Settings) {
             {
                 locker(ui, &settings.keybinds, open);
             }
-            inventory(ui, &settings.keybinds, crew);
+            inventory(ui, &settings.keybinds, crew, world.rope_left(me));
         });
     }
 }
@@ -452,6 +455,7 @@ fn prompt(
         || format!("Hands full: [{}] to put it away and crawl", keybinds.name(Action::Slot1));
     let what = match (using, world.in_reach(me)) {
         _ if !world.in_control(me) => return None,
+        _ if world.is_climbing(me) && (stuck || world.way_in(me).is_some()) => return None,
         (None, _) if carrying => match world.patient(me) {
             Some(patient) if patient == me => "Attach to yourself",
             Some(_) => "Attach to them",
@@ -503,14 +507,16 @@ fn help(keybinds: &Keybinds, world: &World, using: Option<(Entity, StationKind)>
             format!("{}: crouch, or lunge in a jump", keybinds.all_names(Crouch)),
             format!("{}: use", key(Interact)),
             format!(
-                "{}: empty hands, {}: guns, {}: wrench",
+                "{}: empty hands, {}: guns, {}: wrench, {}: safety rope",
                 key(slots[0]),
                 keys(&slots[1..4]),
-                key(slots[4])
+                key(slots[4]),
+                key(TieIn)
             ),
             format!("{}: shoot or repair", key(Shoot)),
             format!("{}: reload", key(Reload)),
             format!("{}: zoom", keys(&[ZoomIn, ZoomOut])),
+            outside::camera_help(keybinds),
         ]
         .join("\n");
     };
@@ -711,7 +717,8 @@ fn body(ui: &mut Ui, world: &World, me: Entity) {
     }
 }
 
-fn inventory(ui: &mut Ui, keybinds: &Keybinds, crew: &Crew) {
+/// `rope` is how much is left of it, for those who are tied in.
+fn inventory(ui: &mut Ui, keybinds: &Keybinds, crew: &Crew, rope: Option<f32>) {
     ui.vertical_centered(|ui| {
         let name = crew.held().map_or("Hands", item_name);
         ui.label(match crew.held().and_then(Item::gun) {
@@ -757,7 +764,7 @@ fn inventory(ui: &mut Ui, keybinds: &Keybinds, crew: &Crew) {
                     if selected { Color32::GOLD } else { Color32::GRAY },
                 );
             }
-            outside::gear(ui, rope);
+            outside::gear(ui, keybinds, rope);
         });
     });
 }

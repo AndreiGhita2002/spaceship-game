@@ -2,6 +2,8 @@
 
 mod biomes;
 mod body;
+mod burrow;
+mod cells;
 mod climb;
 pub mod creatures;
 mod damage;
@@ -46,13 +48,15 @@ mod ways;
 mod world;
 
 pub use biomes::{
-    BiomeRules, District, Dock, Edge, Hollow, Lead, Link, Network, Passages, Room, SOLID_TOP,
-    Street, Streets,
+    BiomeRules, District, Dock, Edge, Hollow, Lead, Link, Network, Passages, Room as StreetRoom,
+    SOLID_TOP, Street, Streets,
 };
 pub use body::{
     Anatomy, Body, BodyPlan, Bone, Climbing, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece,
     Posture, Role, Stance, Tumble,
 };
+pub use burrow::{Burrow, Tunnels};
+pub use cells::{CELL, Cell, Cells};
 pub use climb::{Climb, HANGING};
 pub use damage::{Condition, Machine, Target, Toughness, Walls, after_armour};
 pub use debris::{Debris, DebrisPart};

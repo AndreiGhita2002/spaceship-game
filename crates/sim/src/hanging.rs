@@ -6,7 +6,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use engine::Entity;
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{BodyPlan, Climb, Foot, HANGING, Pose, Role, World, shapes};
+use crate::{BodyPlan, Foot, HANGING, Pose, Role, World, shapes};
 
 /// Between holds, in metres.
 const STRIDE: f32 = 0.55;
@@ -65,7 +65,9 @@ impl World {
     pub(crate) fn climbing(&self, person: Entity) -> Option<Pose> {
         let entities = &self.entities;
         let (body, place) = (&entities.bodies[person], entities.places[person]);
-        let Climb { out, .. } = body.climb?;
+        body.climb?;
+        // Not `Climb::out`, which changes at once at sharp corners.
+        let out = -Vec2::from_angle(body.facing);
         let plan = &entities.anatomies[person];
         let structure = &entities.structures[place.on];
         let floor = structure.nav.height(place.point());

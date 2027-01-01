@@ -2,8 +2,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AGENT_RADIUS, Condition, Finish, Gates, Ledge, Material, NavMesh, NavPolygon, OuterWay, Prop,
-    PropKind, Rect, Rng, Roof, RoomKind, Slat, Toughness, WallKind,
+    AGENT_RADIUS, Burrow, Condition, Finish, Gates, Ledge, Material, NavMesh, NavPolygon, OuterWay,
+    Prop, PropKind, Rect, Rng, Roof, RoomKind, Slat, Toughness, WallKind, burrow,
     maze::{Maze, Run},
     shapes::{self, Shape},
 };
@@ -418,6 +418,8 @@ pub struct Layout {
     pub outer_ways: Vec<OuterWay>,
     /// Of ships. Surfaces outside have none.
     pub roof: Option<Roof>,
+    /// If it is dug into something. Then the floors are only there, and there is one deck, with nothing but lights.
+    pub burrow: Option<Burrow>,
 }
 
 /// Vertical distance between two decks.
@@ -469,6 +471,7 @@ impl Layout {
             stairs: Vec::new(),
             outer_ways: Vec::new(),
             roof: None,
+            burrow: None,
         };
         let outline = &layout.outline;
         for segment in layout.decks.iter_mut().flat_map(|deck| &mut deck.segments) {
@@ -567,16 +570,23 @@ impl Layout {
 
     /// What other things bump into: the hull, and what sticks out of it. All convex.
     pub(crate) fn shell(&self) -> Vec<Shape> {
-        let machines = self.decks.iter().flat_map(|deck| &deck.machines);
-        // The others are too small to matter.
-        let small = |kind| {
-            use MachineKind::*;
-            matches!(kind, Camera(_) | Turret(_) | Thruster)
-        };
-        let large = machines.filter(|spot| !small(spot.kind));
-        let outside = large.filter(|spot| !self.covers(spot.shape.middle));
+        let outside = (0..self.decks.len()).flat_map(|deck| self.bulky(deck));
         let shapes = outside.map(|spot| spot.shape.corners().to_vec());
         [self.outline.clone()].into_iter().chain(shapes).chain(self.outer_shell()).collect()
+    }
+
+    /// Machines on the hull beside a deck.
+    pub(crate) fn outside(&self, deck: usize) -> impl Iterator<Item = &MachineSpot> {
+        self.decks[deck].machines.iter().filter(|spot| !self.covers(spot.shape.middle))
+    }
+
+    /// Those that are large enough for others to bump into.
+    pub(crate) fn bulky(&self, deck: usize) -> impl Iterator<Item = &MachineSpot> {
+        // The others are too small to matter.
+        self.outside(deck).filter(|spot| {
+            use MachineKind::*;
+            !matches!(spot.kind, Camera(_) | Turret(_) | Thruster)
+        })
     }
 
     /// The floor of a deck, without the holes for stairs, in convex pieces, and which room each is in.

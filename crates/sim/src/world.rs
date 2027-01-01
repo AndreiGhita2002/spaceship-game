@@ -5,10 +5,10 @@ use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Edge, Entities,
-    EntitiesPatch, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind,
-    NavPoint, Npc, Parts, Place, Printer, Radar, Route, SectorNode, Ship, Shooting, Station,
-    StationKind, Structure, TICK_RATE, Turret, Walls, creatures, debris,
+    Anatomy, Body, BodyPlan, Crew, Door, Edge, Entities, EntitiesPatch, Feet, Frame, Gates, HANDS,
+    Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc, Parts, Place, Printer, Radar,
+    Route, SectorNode, Ship, Shooting, Station, StationKind, Structure, TICK_RATE, Turret, Walls,
+    creatures, debris,
     input::{Event, PlayerInput},
     maze::Maze,
     megastructure::Biome,
@@ -30,8 +30,6 @@ const HATCH_RANGE: f32 = 2.6;
 const SAME_LEVEL: f32 = 1.0;
 /// One can step between frames when their floors are this close in height.
 pub(crate) const STEP_HEIGHT: f32 = 0.3;
-/// How thick surfaces are, in metres.
-const SURFACE_DEPTH: f32 = 1.0;
 /// Between ships that enter a sector together, in metres.
 const SHIP_GAP: f32 = 10.0;
 
@@ -177,11 +175,17 @@ impl World {
             entities.ships.entities().next().map_or(0.0, |ship| entities.frames[ship].pos.z);
         let mut taken: Vec<(Vec2, f32)> = (&entities.structures, &entities.frames)
             .join()
+            .filter(|(_, (structure, _))| structure.tunnels.is_none())
             .map(|(_, (structure, frame))| circle(&structure.layout, frame))
             .collect();
         taken.extend(entities.columns.values().map(|column| (column.pos, column.radius)));
         taken.extend(entities.debris.values().map(|debris| (debris.pos, debris.radius)));
         let obstacles = || entities.obstacles.values().map(|obstacle| obstacle.shape);
+        // There is a lot of space between streets, and docks stick out of what they are dug into.
+        let streets = || {
+            let all = (&entities.structures, &entities.frames).join().map(|(_, it)| it);
+            all.filter(|(structure, _)| structure.tunnels.is_some())
+        };
         let is_free = |frame: &Frame| {
             let (middle, radius) = circle(layout, frame);
             let radius = radius + SHIP_GAP * 0.5;
@@ -194,6 +198,9 @@ impl World {
             !beyond
                 && taken.iter().all(|(other, size)| other.distance(middle) > size + radius)
                 && obstacles().all(|shape| shape.distance(middle) > radius)
+                && streets().all(|(structure, frame)| {
+                    structure.distance(frame.to_local(middle.extend(0.0)).truncate()) > radius
+                })
                 && on_way.all(|distance| distance > 0.0)
         };
         let rings = 1..=(FURTHEST / STEP) as usize;

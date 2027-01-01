@@ -6,6 +6,8 @@ use glam::{Vec2, vec2, vec3};
 use sim::*;
 
 const P1: PlayerId = PlayerId(1);
+/// Above the floor.
+const EYES: f32 = 1.2;
 
 /// Someone at the dock closest to the entrance.
 fn at_dock(seed: u64) -> (World, Entity, Entity) {
@@ -119,17 +121,14 @@ fn nobody_shoots_or_sees_through_the_walls_of_streets() {
         let aim = i as f32 / 12.0 * TAU;
         let input = PlayerInput { aim, fire: true, ..Default::default() };
         let events = run(&mut world, 30, input);
-        let level = world.level(world.entities.places[me], &world.entities.frames[streets]);
-        let wall = level.raycast(room.middle, Vec2::from_angle(aim), 1e3, BlockKind::blocks_sight);
+        let space = world.space(&world.entities.frames[streets]);
+        let eyes = room.middle.extend(EYES);
+        let wall = space.level(eyes, Vec2::from_angle(aim), 1e3, Cover::Low);
         assert!(wall < 60.0, "{wall}");
         for event in events {
             if let Event::Hit { to, .. } = event {
-                let seen = level.raycast(
-                    room.middle,
-                    (to.truncate() - room.middle).normalize(),
-                    1e3,
-                    |kind| kind == BlockKind::Wall,
-                );
+                let dir = (to.truncate() - room.middle).normalize();
+                let seen = space.level(eyes, dir, 1e3, Cover::Low);
                 let far = to.truncate().distance(room.middle);
                 assert!(far < seen + 0.7, "a bullet got {far} m far, and the wall is at {seen}");
                 hits += 1;
@@ -192,10 +191,9 @@ fn speed() {
     println!("streets: {:.3} ms", time(&mut world));
     let start = Instant::now();
     let place = world.entities.places[me];
-    let level = world.level(place, &world.entities.frames[streets]);
+    let space = world.space(&world.entities.frames[streets]);
     let rays = (0..2048).map(|i| Vec2::from_angle(i as f32 / 2048.0 * TAU));
-    let sum: f32 =
-        rays.map(|dir| level.raycast(place.pos, dir, 1e3, BlockKind::blocks_sight)).sum();
+    let sum: f32 = rays.map(|dir| space.level(place.pos.extend(EYES), dir, 1e3, Cover::Low)).sum();
     println!("sight: {:.3} ms ({sum:.0})", start.elapsed().as_secs_f32() * 1e3);
 }
 
@@ -221,12 +219,11 @@ fn networks_do_not_close_each_others_docks_and_streets() {
         for on in surfaces {
             let frame = world.entities.frames[on];
             for dock in &burrow(&world, on).platforms {
-                let place = Place { on, deck: 0, pos: dock.middle };
-                let (all, own) = (world.level(place, &frame), world.deck_level(on, 0));
+                let (all, own) = (world.space(&frame), world.space(&frame).only(on));
                 let mut into_streets = 0;
                 for dir in ways(720) {
-                    let sight = |level: &Level| {
-                        level.raycast(dock.middle, dir, 100.0, BlockKind::blocks_sight)
+                    let sight = |space: &Space| {
+                        space.level(dock.middle.extend(EYES), dir, 100.0, Cover::Low)
                     };
                     let (far, alone) = (sight(&all), sight(&own));
                     let at = |distance: f32| dock.middle + dir * distance;
@@ -249,7 +246,7 @@ fn nobody_sees_into_solid_matter_from_the_void() {
     for seed in 1..=12 {
         let world = without_ship(seed);
         let map = Passages::new(world.sector());
-        let level = world.level_at(-2.6, &Frame::default());
+        let space = world.space(&Frame::default());
         let surfaces: Vec<Entity> = world.surfaces().collect();
         let on_floor = |pos: Vec2| {
             surfaces.iter().any(|on| {
@@ -260,7 +257,7 @@ fn nobody_sees_into_solid_matter_from_the_void() {
         let turning = map.streets.docks.iter().map(|dock| dock.ship);
         for from in turning.chain([map.entrance]) {
             for dir in ways(180) {
-                let far = level.raycast(from, dir, 300.0, BlockKind::blocks_sight);
+                let far = space.level(from.extend(EYES - 2.6), dir, 300.0, Cover::Low);
                 for step in 0..(far / 1.5) as usize {
                     let pos = from + dir * step as f32 * 1.5;
                     // Beyond the edge of the map there is nothing.
@@ -301,5 +298,49 @@ fn people_can_walk_in_every_network() {
             let walked = world.entities.places[me].pos.distance(dock.middle);
             assert!(walked > 5.0 || next.peek().is_none(), "{seed}: only {walked} m");
         }
+    }
+}
+
+/// Streets are dug into solid things, which must not be in the way of those who are in them.
+#[test]
+fn sight_and_bullets_get_along_streets_but_not_through_what_they_are_dug_into() {
+    for seed in 1..=6 {
+        let world = without_ship(seed);
+        let mut looked = 0;
+        for on in world.surfaces() {
+            let space = world.space(&world.entities.frames[on]);
+            let b = burrow(&world, on);
+            for floor in b.floors.iter().filter(|floor| floor.half.x > 1.0) {
+                let end = floor.along * (floor.half.x - 0.3);
+                let [from, to] = [-end, end].map(|off| (floor.middle + off).extend(EYES));
+                for line in [Line::Sight(Cover::Low), Line::Shot { past: None }] {
+                    assert!(space.is_clear(from, to, line), "{seed}: {from} to {to}, {line:?}");
+                    for up in [50.0, -50.0] {
+                        let out = from.with_z(up);
+                        assert!(!space.is_clear(from, out, line), "{seed}: {from} to {out}");
+                        assert!(!space.is_clear(out, from, line), "{seed}: {out} to {from}");
+                    }
+                    looked += 1;
+                }
+                // The cursor gets to the floor from above, as nothing is drawn there.
+                let above = floor.middle.extend(40.0);
+                let met = space.cast(above, glam::Vec3::NEG_Z, 100.0, Line::Point { open: None });
+                let met = met.expect("the floor");
+                assert!(met.what == Thing::Floor && (met.distance - 40.0).abs() < 0.01, "{met:?}");
+            }
+            // From the void into the street behind a dock, and nowhere else.
+            for dock in &b.platforms {
+                let from = (dock.middle + dock.along.perp() * (dock.half.y + 4.0)).extend(EYES);
+                for dir in ways(360) {
+                    let line = Line::Shot { past: None };
+                    let Some(met) = space.cast(from, dir.extend(0.0), 300.0, line) else {
+                        continue;
+                    };
+                    let sight = space.cast(from, dir.extend(0.0), 300.0, Line::Sight(Cover::Low));
+                    assert_eq!(sight.map(|met| met.distance), Some(met.distance));
+                }
+            }
+        }
+        assert!(looked > 50, "{seed}: {looked}");
     }
 }

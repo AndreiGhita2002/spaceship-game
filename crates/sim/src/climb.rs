@@ -36,8 +36,13 @@ const CHEST: f32 = 0.9;
 const BELOW_TOP: f32 = 1.35;
 /// How far below the hull the feet of someone who falls can be for them to still get hold of it.
 const LAST_CHANCE: f32 = 1.8;
-/// People climb past what sticks out no further than this, in metres.
-const OVERHANG: f32 = 0.3;
+/// People climb over what sticks out no further than this, in metres, like thrusters and turrets. They have to go around
+/// larger things.
+const OVERHANG: f32 = 0.85;
+/// How far into the hull machines go on for climbers, in metres.
+const ROOT: f32 = 2.0;
+/// How far beside small things people start to climb over them, in metres.
+const SLOPE: f32 = 0.6;
 /// Of the speed that is left without any limbs. Nobody is ever stuck.
 const WORST: f32 = 0.2;
 /// Compared to climbing normally.
@@ -72,8 +77,15 @@ pub(crate) struct Hold {
 /// sticks out of it.
 fn faces(plan: &Plan, deck: usize) -> Vec<(Shape, f32)> {
     let hull = (plan.layout.outline.clone(), WALL_THICKNESS * 0.5);
-    let bulky = plan.layout.bulky(deck).map(|slat| (slat.corners().to_vec(), 0.0));
-    [hull].into_iter().chain(bulky).collect()
+    let machines = plan.layout.bulky(deck);
+    // They go on into the hull, so that nobody ends up between it and them.
+    let rooted = |shape: &Slat| {
+        let out = shapes::nearest(&plan.layout.outline, shape.middle).normal;
+        let inner = |corner: Vec2| (corner - shape.middle).dot(out) < 0.0;
+        let root = |corner: Vec2| if inner(corner) { corner - out * ROOT } else { corner };
+        shape.corners().map(root).to_vec()
+    };
+    [hull].into_iter().chain(machines.map(|spot| (rooted(&spot.shape), 0.0))).collect()
 }
 
 /// How far below z = 0 the hull goes.
@@ -89,7 +101,7 @@ pub(crate) fn deck_at(layout: &Layout, z: f32) -> usize {
 
 /// Where someone at `pos` hangs, who holds on to the side that faces `out` so far, if any. It goes around
 /// corners, and changes to whatever else gets in the way.
-pub(crate) fn hold(plan: &Plan, deck: usize, pos: Vec2, out: Option<Vec2>) -> Hold {
+pub(crate) fn hang(plan: &Plan, deck: usize, pos: Vec2, out: Option<Vec2>) -> Hold {
     let faces = faces(plan, deck);
     let off = |pos: Vec2| {
         faces.iter().map(move |(shape, skin)| {
@@ -113,15 +125,30 @@ pub(crate) fn hold(plan: &Plan, deck: usize, pos: Vec2, out: Option<Vec2>) -> Ho
     Hold { pos: to, out }
 }
 
+/// Like `hang`, and further out where something small is in the way, like a thruster. People climb over it and
+/// still face the hull, instead of going around it.
+pub(crate) fn hold(plan: &Plan, deck: usize, pos: Vec2, out: Option<Vec2>) -> Hold {
+    let Hold { pos, out } = hang(plan, deck, pos, out);
+    let small = plan.layout.outside(deck).filter(|spot| match spot.kind {
+        MachineKind::Turret(_) | MachineKind::Thruster => true,
+        // Engines are walls of their own, and people reach over cameras.
+        _ => false,
+    });
+    let height = |Slat { middle, along, half }: Slat| {
+        let off = pos - middle;
+        let near = off.length() < half.length() + HANGING + SLOPE;
+        let beside = (off.dot(along).abs() - half.x) / SLOPE;
+        let t = (1.0 - beside).clamp(0.0, 1.0);
+        if near { 2.0 * half.y * t * t * (3.0 - 2.0 * t) } else { 0.0 }
+    };
+    let lift = small.map(|spot| height(spot.shape)).fold(0.0, f32::max);
+    Hold { pos: pos + out * lift, out }
+}
+
 /// Where someone inside of the hull, or too close to it, has to go to be outside of it.
 pub(crate) fn outside(plan: &Plan, deck: usize, pos: Vec2) -> Option<Hold> {
-    let faces = faces(plan, deck);
-    let near = faces.iter().map(|(shape, skin)| {
-        let near = shapes::nearest(shape, pos);
-        (near.distance - skin - HANGING, near.normal)
-    });
-    let (away, out) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
-    (away < 0.0).then(|| Hold { pos: pos - out * away, out })
+    let hold = hold(plan, deck, pos, None);
+    ((pos - hold.pos).dot(hold.out) < 0.0).then_some(hold)
 }
 
 impl World {

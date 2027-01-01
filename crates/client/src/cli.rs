@@ -44,8 +44,10 @@ Starting point:
                       a deck, `roof` or `outside`, as above. Can be repeated
   --floorplan NAME    fly a ship built from this floorplan: freighter, or a file from the editor
   --ship-seed N       what the rooms of that ship are, 1 by default
+  --network NUMBER    like --outside, but in another network of streets, counted from 0
   --ship X,Y          put the ship here in the megastructure; the towers' column is at 22,60
   --heading DEGREES   turn the ship, counter-clockwise
+  --cruise PERCENT    fly ahead with this throttle from the start, for example into something
   --camera DEGREES    camera angle, 30 to 90
   --look X,Y          point the camera here instead of at the player
   --biome NAME        towers, concrete, space, debug, outside or maintenance_access
@@ -83,7 +85,7 @@ Without opening a window (any of these):
   --size WxH          screenshot size, 1280x800 by default
 
 A script is a list of steps separated by spaces, each NAME or NAME:VALUE.
-  W, A, S, D, Q, E, F, R, C, 1-5, SPACE, CTRL
+  W, A, S, D, Q, E, F, R, C, 1-6, SPACE, CTRL
                           press a key on the keyboard, whatever it is bound to: by default F
                           interacts, and Q and E turn ships. W+D:0.5 holds both for half a second
   click                   fire. click:1 holds for a second
@@ -130,13 +132,15 @@ enum Step {
 struct Options {
     deck: Option<usize>,
     pos: Option<Vec2>,
-    outside: bool,
     /// The deck, or `None` for the platform.
     enemies: Vec<(Option<usize>, Vec2)>,
     floorplan: Option<String>,
     ship_seed: u64,
+    /// Which of the surfaces to start on.
+    outside: Option<usize>,
     ship: Option<Vec2>,
     heading: f32,
+    cruise: Option<f32>,
     host: Option<String>,
     connect: Option<String>,
     camera: Option<f32>,
@@ -236,8 +240,8 @@ fn start(options: &Options) -> Result<Game, String> {
 
 fn world(options: &Options) -> Result<World, String> {
     let mut world = match &options.floorplan {
-        Some(name) => World::with_ship(SEED, floorplan(name)?.build(options.ship_seed)?),
-        None => World::demo(SEED),
+        Some(name) => World::with_ship(options.seed, floorplan(name)?.build(options.ship_seed)?),
+        None => World::demo(options.seed),
     };
     if let Some(plan) = &options.body {
         world.crew = plan.clone().into();
@@ -251,6 +255,10 @@ fn world(options: &Options) -> Result<World, String> {
     let ship = world.spawn.on;
     let pos = options.ship.unwrap_or_default().extend(0.0);
     world.entities.frames[ship] = Frame { heading: options.heading, ..Frame::at(pos) };
+    if let Some(throttle) = options.cruise {
+        let ship = &mut world.entities.ships[ship];
+        (ship.mode, ship.throttle) = (FlightMode::Cruise, throttle.clamp(0.0, 1.0));
+    }
     let mut spawn = world.spawn;
     if let Some(number) = options.outside {
         let count = world.surfaces().count();
@@ -314,12 +322,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
     let mut options = Options {
         deck: None,
         pos: None,
-        outside: false,
         enemies: Vec::new(),
         floorplan: None,
         ship_seed: 1,
+        outside: None,
         ship: None,
         heading: 0.0,
+        cruise: None,
         host: None,
         connect: None,
         camera: None,
@@ -395,6 +404,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--host" => options.host = Some(value()?),
             "--connect" => options.connect = Some(value()?),
             "--heading" => options.heading = number::<f32>(&value()?)?.to_radians(),
+            "--cruise" => options.cruise = Some(number::<f32>(&value()?)? / 100.0),
             "--debug" => options.debug = true,
             "--deck" => {
                 let deck = value()?;
@@ -612,6 +622,11 @@ fn run_headless(mut game: Game, mut settings: Settings, options: &Options) -> Re
                 advance(&mut input, &mut settings, 0.0)?;
             }
             Step::Zoom(amount) => input.turn_wheel(*amount, &settings.keybinds),
+            Step::Turn(degrees) => input.turn(degrees.to_radians(), screen.y),
+            Step::TurnBack => {
+                input.press(Trigger::MiddleClick, &settings.keybinds);
+                input.release(Trigger::MiddleClick);
+            }
             Step::Wait(seconds) => advance(&mut input, &mut settings, *seconds)?,
             Step::Click(seconds) => {
                 input.press(Trigger::LeftClick, &settings.keybinds);

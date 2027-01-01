@@ -9,7 +9,7 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockKind, COVER_HEIGHT, DT, Level, NoiseKind, Place, Rng, Route, TICK_RATE, World,
+    COVER_HEIGHT, Cover, DT, Line, NoiseKind, Place, Rng, Route, Space, TICK_RATE, World,
     input::{Event, PlayerInput},
     systems,
     ways::{Otherwise, Ways},

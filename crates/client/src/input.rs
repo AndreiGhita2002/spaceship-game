@@ -1,8 +1,19 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    f32::consts::PI,
+};
 
 use glam::{Vec2, vec2};
 
-use crate::keybinds::{Action, Keybinds, Trigger};
+use crate::{
+    keybinds::{Action, Keybinds, Trigger},
+    orbit::Turning,
+};
+
+/// How far the camera turns when dragging across the height of the screen, in radians.
+const TURN_SPEED: f32 = PI;
+/// Clicks may move the mouse by this part of the height of the screen.
+const STEADY: f32 = 0.006;
 
 /// Raw input state. Presses are latched until a sim tick consumes them, so a quick tap between
 /// two ticks is never lost and never counted twice.
@@ -11,6 +22,12 @@ pub struct Input {
     /// What is held down, and what that did when it was pressed.
     held: BTreeMap<Trigger, Vec<Action>>,
     pressed: BTreeSet<Action>,
+    /// While the camera is being turned: how far the mouse moved on the way, in pixels.
+    dragged: Option<f32>,
+    /// The same once that ended.
+    let_go: Option<f32>,
+    /// How far to the right it moved since the last frame.
+    turned: f32,
     pub cursor: Vec2,
     /// Replaces the cursor when input is scripted. An angle relative to what the player
     /// stands on.
@@ -35,6 +52,8 @@ impl Input {
             match action {
                 Action::ZoomIn => self.scroll += 1.0,
                 Action::ZoomOut => self.scroll -= 1.0,
+                // Keys that are held down repeat.
+                Action::TurnCamera => _ = self.dragged.get_or_insert(0.0),
                 _ => _ = self.pressed.insert(*action),
             }
         }
@@ -42,7 +61,10 @@ impl Input {
     }
 
     pub fn release(&mut self, trigger: Trigger) {
-        self.held.remove(&trigger);
+        let actions = self.held.remove(&trigger).unwrap_or_default();
+        if actions.contains(&Action::TurnCamera) {
+            self.let_go = self.dragged.take();
+        }
     }
 
     /// Up is positive. Touchpads turn it by small parts of a notch, which only zooming can use.
@@ -61,19 +83,11 @@ impl Input {
     }
 
     pub fn move_cursor(&mut self, to: Vec2) {
-        if let Some(distance) = &mut self.turning {
+        if let Some(distance) = &mut self.dragged {
             self.turned += to.x - self.cursor.x;
             *distance += to.distance(self.cursor);
         }
         self.cursor = to;
-    }
-
-    /// The button that turns the camera.
-    pub fn mouse_turn(&mut self, down: bool) {
-        match (down, self.turning.take()) {
-            (true, _) => self.turning = Some(0.0),
-            (false, moved) => self.let_go = moved,
-        }
     }
 
     /// As if the mouse was dragged that far.
@@ -90,6 +104,7 @@ impl Input {
 
     pub fn release_all(&mut self) {
         self.held.clear();
+        self.dragged = None;
     }
 
     /// Is it held down?
@@ -147,10 +162,6 @@ impl Input {
         Action::SLOTS.iter().position(|slot| self.take(*slot))
     }
 
-    pub fn take_tie(&mut self) -> bool {
-        std::mem::take(&mut self.tie)
-    }
-
     pub fn take_scroll(&mut self) -> f32 {
         std::mem::take(&mut self.scroll)
     }
@@ -166,16 +177,16 @@ mod tests {
     fn dragging_turns_the_camera_and_clicking_turns_it_back() {
         let mut input = Input::default();
         input.move_cursor(vec2(100.0, 100.0));
-        input.mouse_turn(true);
+        input.press(Trigger::MiddleClick, &Keybinds::default());
         input.move_cursor(vec2(300.0, 120.0));
         let turning = input.take_turning(800.0);
         assert!((turning.by - PI / 4.0).abs() < 1e-5 && !turning.back);
-        input.mouse_turn(false);
+        input.release(Trigger::MiddleClick);
         input.move_cursor(vec2(500.0, 120.0));
         assert_eq!(input.take_turning(800.0), Turning::default(), "it was let go");
-        input.mouse_turn(true);
+        input.press(Trigger::MiddleClick, &Keybinds::default());
         input.move_cursor(vec2(501.0, 120.0));
-        input.mouse_turn(false);
+        input.release(Trigger::MiddleClick);
         assert!(input.take_turning(800.0).back && !input.take_turning(800.0).back);
     }
 

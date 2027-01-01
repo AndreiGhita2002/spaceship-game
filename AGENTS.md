@@ -285,6 +285,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   then `is_clear`, `cast` or `floors`. There is no other way, and it has no special cases for decks or the roof. Use it for anything new.
 - A `Line` says what for: walls with holes, windows, low walls, stairs and hatches stop some lines and not others. Stairs only stop bullets, and
   ladders nothing. Surfaces outside are solid, and floors and roofs thin.
+- Streets (`Burrow`) are dug into `Obstacle`s. Those don't stop lines where there is a street, which has walls, a floor and a ceiling of its own
+  (`Piece::is_in_street`, `cast_ceiling`). The cursor ignores the ceiling, as it isn't drawn.
 - What never changes is in a grid (`Solids`, in the `Plan` of each ship and surface), so nothing is built for it in a tick. Making a `Space` is
   cheap, but share it between many questions.
 - People are seen from the eyes to the head, chest and shins (`World::has_in_sight`). `World::could_see` is that for the client: players see
@@ -511,7 +513,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   get from one to the next. `World::change_biome` shows them, always as if they were the first of a run, and puts all ships at the entrance.
 - A `SectorNode` is a seed, a biome and a depth, and everything else follows from it. `SectorNode::exits` says where its exits lead,
   before anything in the sector is made. Whatever makes a sector must find room for all of them first.
-- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title and description, size, edges, debris, whether people can breathe, how many exits and where they can lead, and
+- Each biome has a file in `sim/src/biomes`, called like the biome, with its `BiomeRules`: name, title, description and flavour text, size, edges, debris, whether people can breathe, how many exits and where they can lead, and
   `fill`, which puts things into its sectors. To add one, follow the top of `biomes/mod.rs`, and give it a look in `biomes.rs` of `render`.
   The tests check that nobody gets stuck.
 - `fill` adds things with the methods of `Sketch` (`tools.rs`), which refuse whatever would block the way to an exit. `fill_solid` doesn't: whoever made the map has to. Add new kinds of
@@ -542,14 +544,14 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   The tests in `sim/tests/streets.rs` look for gaps.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
-  end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask the `Level`.
+  end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask `Space` (see Lines).
   There can be very many, so both walls and large navmeshes are looked up with a `Grid` (`grid.rs`).
   People walk there as circles that slide along the walls (`Grounds`), so there is nothing invisible in the way. They get closer to walls than
   on ships (`CLOSEST`), as streets are narrow. The polygons of the navmesh are only for finding the way.
   Ships bump into its platforms and the `Obstacle`s around it, but not into the area around all of it.
-- `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of the client), to look into streets from above. They cover all
+- `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of `render`), to look into streets from above. They cover all
   streets, and are only left out where someone at that height has one in sight (`is_opened` in `scene.wgsl`), so nobody sees around corners. Walls that hide what someone sees are left out too (`Layer::StreetWall`).
-- `passages.rs` in the client lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
+- `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
   the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.
 

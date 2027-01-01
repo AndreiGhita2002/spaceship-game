@@ -83,6 +83,8 @@ const HEARD: i32 = 12;
 const OVERLAY: i32 = 14;
 const SCREEN: i32 = 13;
 const HULL: i32 = 15;
+const SOLID: i32 = 16;
+const STREET_WALL: i32 = 17;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;

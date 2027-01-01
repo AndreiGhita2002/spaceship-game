@@ -8,6 +8,7 @@ pub mod feeds;
 pub mod look;
 mod mesh;
 mod noise;
+pub mod passages;
 pub mod picture;
 pub mod renderer;
 mod roof;

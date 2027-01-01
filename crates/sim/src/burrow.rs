@@ -166,7 +166,9 @@ impl Burrow {
 /// Where people walk in a `Burrow`: they are circles, which slide along its walls.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Grounds {
+    /// The platforms come first.
     floors: Vec<Slat>,
+    platforms: usize,
     grid: Grid,
     tunnels: Tunnels,
 }
@@ -175,7 +177,7 @@ impl Grounds {
     fn new(burrow: &Burrow) -> Self {
         let floors: Vec<Slat> = burrow.all_floors().copied().collect();
         let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
-        Self { floors, grid, tunnels: burrow.tunnels() }
+        Self { floors, platforms: burrow.platforms.len(), grid, tunnels: burrow.tunnels() }
     }
 
     /// Where someone gets to.
@@ -193,6 +195,13 @@ impl Grounds {
             pos = next;
         }
         pos
+    }
+
+    /// Is there a floor right here? `platforms` stick out into the open, and the others are streets.
+    pub fn is_floor(&self, pos: Vec2, platforms: bool) -> bool {
+        let near = self.grid.near(Rect { min: pos, max: pos });
+        let first = if platforms { 0 } else { self.platforms };
+        near.into_iter().any(|i| i >= first && self.floors[i].contains(pos))
     }
 
     fn walls(&self, pos: Vec2) -> impl Iterator<Item = &Slat> {
@@ -243,11 +252,12 @@ fn closest(slat: &Slat, pos: Vec2) -> Vec2 {
 
 impl Tunnels {
     /// Distance to the first wall, or `max`.
+    #[cfg(test)]
     pub(crate) fn raycast(&self, origin: Vec2, dir: Vec2, max: f32) -> f32 {
         self.grid.raycast(origin, dir, max, |i| self.walls[i].raycast(origin, dir))
     }
 
-    /// The same for a line in any direction, when walls are that high.
+    /// Distance to the first wall along a line in any direction, or `max`, when walls are that high.
     pub(crate) fn raycast_box(
         &self,
         origin: glam::Vec3,

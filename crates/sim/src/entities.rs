@@ -7,9 +7,9 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Bullet, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind, NavMesh,
-    NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof, RoofShape, Rope, Route, Ship,
-    Shooting, StationKind, Turret, Walls,
+    Anatomy, Body, Bullet, Burrow, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind,
+    NavMesh, NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof, RoofShape, Rope, Route,
+    Ship, Shooting, Slat, StationKind, Tunnels, Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
     space::Solids,
@@ -139,8 +139,9 @@ impl Structure {
         nav.add(beside);
         nav.add([roof.as_ref().map(RoofShape::floor).unwrap_or_default(), above].concat());
         let outer = layout.outer_shapes();
-        let solids = Solids::new(&layout, roof.as_ref(), &outer);
-        Self(Arc::new(Plan { layout, nav, floors, roof, outer, solids, shell }))
+        let tunnels = layout.burrow.as_ref().map(Burrow::tunnels);
+        let solids = Solids::new(&layout, roof.as_ref(), &outer, tunnels.as_ref());
+        Self(Arc::new(Plan { layout, nav, floors, roof, outer, solids, shell, tunnels }))
     }
 
     /// The same with another roof, for the editor. Much faster than making all of it again.
@@ -152,8 +153,8 @@ impl Structure {
         let (_, above) = layout.outer_floor();
         nav.add([shape.as_ref().map(RoofShape::floor).unwrap_or_default(), above].concat());
         let (roof, outer) = (shape, outer.clone());
-        let solids = Solids::new(&layout, roof.as_ref(), &outer);
-        Self(Arc::new(Plan { layout, nav, floors, roof, outer, solids, shell }))
+        let solids = Solids::new(&layout, roof.as_ref(), &outer, None);
+        Self(Arc::new(Plan { layout, nav, floors, roof, outer, solids, shell, tunnels: None }))
     }
 }
 

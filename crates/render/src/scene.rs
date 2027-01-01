@@ -57,6 +57,10 @@ pub enum Layer {
     Overlay = 14,
     /// Ships that the player isn't on, for those who are outside too: see `Scene::add_hull`.
     Hull = 15,
+    /// Like `Outside`, for what streets are dug into. It is left out where the player sees a street behind it.
+    Solid = 16,
+    /// Like `Platform`, but left out where the player only sees what is behind it.
+    StreetWall = 17,
 }
 
 /// Instead of `Instance::wear`, for `Layer::Creature`, `Glow` and `Heard`: they are on another level, where the player sees

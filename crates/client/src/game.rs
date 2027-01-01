@@ -23,6 +23,8 @@ use crate::{
     hud::Settings,
     input::Input,
     keybinds::Action,
+    orbit::Orbit,
+    passages::{self, PassageLook},
     picture::{Picture, clock, room_lights},
     ropes,
     scene::{Camera, EYE_HEIGHT, Instance, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
@@ -168,6 +170,8 @@ pub struct Game {
     /// They were on the roof, and got onto the wall with keys that still mean walking. Those do nothing until they are let go.
     off_roof: (bool, bool),
     orbit: Orbit,
+    /// The way to the hull that the camera faces, for those who climb or fell off, as an angle.
+    wall: Option<f32>,
     /// 0 where the player is safe, 1 elsewhere, and in between for a moment after a change.
     danger: f32,
     /// Look here instead of at the player. Only for testing.
@@ -234,6 +238,7 @@ impl Game {
             stood_on: None,
             off_roof: (false, false),
             orbit: Orbit::default(),
+            wall: None,
             danger,
             focus: None,
             fallen: (0.0, None),
@@ -405,7 +410,7 @@ impl Game {
         let using = self.world().station_used_by(self.me());
         let movement = match using {
             Some((_, StationKind::Helm)) => input.piloting(),
-            _ => Vec2::from_angle(CAMERA_YAW + self.turning).rotate(input.walking()),
+            _ => Vec2::from_angle(self.orbit.yaw()).rotate(input.walking()),
         };
         let biome = self.world().biome;
         let climb = self.along_wall(input.walking());
@@ -421,6 +426,7 @@ impl Game {
             jump: input.take(Action::Jump),
             crouch: input.take_held(Action::Crouch),
             reload: input.take(Action::Reload),
+            tie: input.take(Action::TieIn),
             slot: input.take_slot(),
             noclip: settings.debug,
             biome: (settings.biome != biome).then_some(settings.biome),
@@ -1259,7 +1265,11 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     use super::*;
-    use crate::keybinds::Trigger;
+    use crate::{
+        keybinds::{Keybinds, Trigger},
+        orbit::Turning,
+        scene::CAMERA_YAW,
+    };
 
     fn impact(ship: Entity) -> Vec<Event> {
         vec![Event::Impact { ship, pos: Vec2::ZERO, severity: 1.0 }]
@@ -1350,7 +1360,7 @@ mod tests {
             game.orbit.update(Turning { by: turn, back: false }, None, false, 0.0);
             let (mut input, mut settings) = (Input::default(), Settings::default());
             input.cursor = screen * vec2(0.5, 0.2);
-            input.key(KeyCode::KeyW, true);
+            input.press(Trigger::Key(KeyCode::KeyW), &Keybinds::default());
             let from = game.my_place().pos;
             for _ in 0..20 {
                 game.frame(&mut input, screen, &mut settings, DT);
@@ -1387,9 +1397,9 @@ mod tests {
         for (keys, seconds) in
             [(vec![KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyC], 1.5), (vec![], 2.0)]
         {
-            keys.iter().for_each(|key| input.key(*key, true));
+            keys.iter().for_each(|key| input.press(Trigger::Key(*key), &Keybinds::default()));
             run(&mut game, &mut input, seconds);
-            keys.iter().for_each(|key| input.key(*key, false));
+            keys.iter().for_each(|key| input.release(Trigger::Key(*key)));
         }
         assert!(game.world().is_climbing(game.me()));
         for behind in [false, true] {
@@ -1398,17 +1408,17 @@ mod tests {
             }
             let screen = Vec2::from_angle(game.orbit.yaw());
             let before = game.my_place().pos;
-            input.key(KeyCode::KeyD, true);
+            input.press(Trigger::Key(KeyCode::KeyD), &Keybinds::default());
             run(&mut game, &mut input, 0.7);
-            input.key(KeyCode::KeyD, false);
+            input.release(Trigger::Key(KeyCode::KeyD));
             let moved = game.my_place().pos - before;
             assert!(moved.dot(screen) > 0.3, "to the right on the screen: {moved}");
         }
         // Down past the edge of a deck, and letting go.
         for (key, seconds) in [(KeyCode::KeyS, 2.5), (KeyCode::Space, 1.0)] {
-            input.key(key, true);
+            input.press(Trigger::Key(key), &Keybinds::default());
             run(&mut game, &mut input, seconds);
-            input.key(key, false);
+            input.release(Trigger::Key(key));
         }
         assert!(!game.world().is_climbing(game.me()));
     }

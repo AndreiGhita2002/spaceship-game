@@ -367,8 +367,9 @@ fn ships_can_be_added_wherever_the_player_is() {
         world.join(sim::PlayerId(0));
         let ships = |w: &World| w.entities.ships.entities().count();
         let before = ships(&world);
-        // Several in a row, all in places of their own.
-        for i in 1..=3 {
+        // Several in a row, all in places of their own. There is little room between streets.
+        let count = if biome == sim::Biome::MaintenanceAccess { 1 } else { 3 };
+        for i in 1..=count {
             let new_ship = Some(Box::new(new.clone()));
             let mut input = sim::PlayerInput { new_ship, ..Default::default() };
             world.step(&[(sim::PlayerId(0), input.clone())].into());

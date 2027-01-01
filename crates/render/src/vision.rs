@@ -105,20 +105,15 @@ impl LightMaps {
             let walls: Vec<_> = world.entities.walls[*on].conditions(layout).collect();
             let known = self.decks.get(&(*on, *deck));
             if known.is_none_or(|known| known.closed != closed || known.walls != walls) {
-                let space = world.space(&world.entities.frames[*on]).only(*on);
-                let height = Layout::deck_z(*deck) + LIGHT_HEIGHT;
-                let lights = &layout.decks[*deck].lights;
-                let maps = lights
-                    .iter()
-                    .map(|light| visibility_map(&space, light.extend(height)))
-                    .collect();
+                let maps = BTreeMap::new();
                 self.decks.insert((*on, *deck), DeckMaps { closed, walls, maps });
                 changed = true;
             }
             let known = self.decks.get_mut(&(*on, *deck)).expect("it was just added");
             known.maps.entry(*index).or_insert_with(|| {
-                let level = world.deck_level(*on, *deck);
-                visibility_map(&level, layout.decks[*deck].lights[*index])
+                let space = world.space(&world.entities.frames[*on]).only(*on);
+                let light = layout.decks[*deck].lights[*index];
+                visibility_map(&space, light.extend(Layout::deck_z(*deck) + LIGHT_HEIGHT))
             });
         }
         if changed {

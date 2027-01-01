@@ -6,8 +6,8 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 
 use crate::{
     BlockKind, Condition, DECK_HEIGHT, Door, Frame, Hatch, Layout, OUTER_RUN, OUTER_WIDTH,
-    OuterKind, OuterShape, Place, RoofShape, Slat, Stairs, StairsKind, Toughness, Walls, World,
-    entities::Plan, geom::ray_circle, shapes,
+    OuterKind, OuterShape, Place, RoofShape, Slat, Stairs, StairsKind, Toughness, Tunnels, Walls,
+    World, entities::Plan, geom::ray_circle, shapes,
 };
 
 /// Of the grid, in metres.
@@ -110,7 +110,12 @@ pub(crate) struct Solids {
 }
 
 impl Solids {
-    pub fn new(layout: &Layout, roof: Option<&RoofShape>, outer: &[OuterShape]) -> Self {
+    pub fn new(
+        layout: &Layout,
+        roof: Option<&RoofShape>,
+        outer: &[OuterShape],
+        tunnels: Option<&Tunnels>,
+    ) -> Self {
         let mut uprights = Vec::new();
         for (number, (deck, segment)) in layout.segments().enumerate() {
             uprights.push(Upright {
@@ -164,9 +169,15 @@ impl Solids {
         let hull = around(&mut layout.outline.iter().copied());
         let boxes = all.iter().map(|(_, area)| *area).chain(areas).chain(stairs);
         let (min, max) = boxes.fold(hull, |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        // Walls of streets have a grid of their own.
+        let walls = tunnels.iter().flat_map(|tunnels| &tunnels.walls).map(slat);
+        let (min, max) = walls.fold((min, max), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        if tunnels.is_some() {
+            top = top.max(BlockKind::Wall.height());
+        }
         let (min, max) = (min - 0.01, max + 0.01);
         let size = ((max - min) / CELL).ceil().max(Vec2::ONE).as_uvec2();
-        let size = [size.x as usize, size.y as usize];
+        let size = if all.is_empty() { [1, 1] } else { [size.x as usize, size.y as usize] };
         let mut cells = vec![Vec::new(); size[0] * size[1]];
         for (item, (from, to)) in all {
             let [from, to] = [from - 0.001, to + 0.001].map(|at| cell(at - min, size));
@@ -372,7 +383,15 @@ impl Space<'_> {
         }
         for obstacle in entities.obstacles.values() {
             let far = obstacle.shape.raycast_box(from, dir, obstacle.bottom, obstacle.top);
-            closest = far.map_or(closest, |far| closest.min(far));
+            let Some(far) = far.filter(|far| *far < closest) else { continue };
+            // Streets are dug into them, and have walls of their own.
+            let at = self.base.to_local(from + dir * (far + 0.01));
+            let in_street = self.pieces.iter().any(|piece| {
+                piece.plan.tunnels.is_some() && piece.is_in_street(piece.own(at, dir).0)
+            });
+            if !in_street {
+                closest = far;
+            }
         }
         for debris in entities.debris.values() {
             closest = debris.raycast(from, dir).map_or(closest, |far| closest.min(far));
@@ -419,7 +438,14 @@ impl Piece<'_> {
             _ => None,
         };
         self.cast_flat(&mut ray, open);
-        self.cast_grid(&mut ray, open, near, far);
+        if let Some(tunnels) = &self.plan.tunnels {
+            let top = ray.height(BlockKind::Wall, false);
+            let far = tunnels.raycast_box(ray.from, ray.dir, ray.reach, top);
+            ray.meet(far, Thing::Surroundings, 0);
+        }
+        if !solids.items.is_empty() {
+            self.cast_grid(&mut ray, open, near, far);
+        }
         ray.closest.map(|(what, deck)| Met { distance: ray.reach, on: Some(self.on), deck, what })
     }
 
@@ -434,12 +460,33 @@ impl Piece<'_> {
             let far = (Layout::deck_z(deck) - from.z) / dir.z;
             let at = (from + dir * far).xy();
             let hole = |stairs: &Stairs| stairs.upper_deck == deck && stairs.rect.contains(at);
-            let crosses = far >= 0.0
-                && shapes::contains(&layout.outline, at)
-                && !layout.stairs.iter().any(hole);
+            let crosses = far >= 0.0 && self.is_floor(at) && !layout.stairs.iter().any(hole);
             let below = if deck == Layout::ROOF { 0 } else { (deck + 1).min(decks - 1) };
             crosses.then_some((far, if dir.z > 0.0 { below } else { deck }))
         })
+    }
+
+    fn is_floor(&self, at: Vec2) -> bool {
+        match &self.plan.nav.grounds {
+            Some(grounds) => grounds.is_floor(at, true),
+            None => shapes::contains(&self.plan.layout.outline, at),
+        }
+    }
+
+    /// What streets are dug into is above them too. It isn't drawn, so the cursor doesn't care.
+    fn cast_ceiling(&self, ray: &mut Ray) {
+        let Some(grounds) = &self.plan.nav.grounds else { return };
+        let far = (BlockKind::Wall.height() - ray.from.z) / ray.dir.z;
+        if far.is_finite() && far >= 0.0 && grounds.is_floor(ray.at(far).xy(), false) {
+            ray.meet(far, Thing::Surroundings, 0);
+        }
+    }
+
+    /// Is this place, in the space of the structure, in a street?
+    fn is_in_street(&self, at: Vec3) -> bool {
+        let grounds = self.plan.nav.grounds.as_ref();
+        (-0.01..BlockKind::Wall.height() + 0.01).contains(&at.z)
+            && grounds.is_some_and(|grounds| grounds.is_floor(at.xy(), true))
     }
 
     /// Floors, stairs, ramps and hatches.
@@ -452,13 +499,22 @@ impl Piece<'_> {
                 None => true,
             };
             if !self.is_ship {
-                let solid = Slat::from(layout.hull);
-                let side = solid.raycast_box(ray.from, ray.dir, -SURFACE_DEPTH, 0.0);
-                side.into_iter().for_each(|far| ray.meet(far, Thing::Floor, 0));
+                let hull = Slat::from(layout.hull);
+                let solid = match &layout.burrow {
+                    Some(burrow) => &burrow.platforms[..],
+                    None => std::slice::from_ref(&hull),
+                };
+                for solid in solid {
+                    let side = solid.raycast_box(ray.from, ray.dir, -SURFACE_DEPTH, 0.0);
+                    side.into_iter().for_each(|far| ray.meet(far, Thing::Floor, 0));
+                }
             }
             for (far, deck) in self.planes(ray.from, ray.dir).filter(|(_, deck)| is_shown(*deck)) {
                 ray.meet(far, Thing::Floor, deck);
             }
+        }
+        if matches!(ray.line, Line::Sight(_) | Line::Shot { .. }) {
+            self.cast_ceiling(ray);
         }
         for (deck, door) in &self.doors {
             if open.is_some_and(|open| *deck < open) {
