@@ -14,10 +14,10 @@ use crate::{
 };
 
 /// One try for each of these, in metres.
-const APART: f32 = 2.4;
+const APART: f32 = 2.1;
 const AT_ENDS: f32 = 0.85;
-const IN_ROOMS: f32 = 0.55;
-const IN_STREETS: f32 = 0.24;
+const IN_ROOMS: f32 = 0.75;
+const IN_STREETS: f32 = 0.42;
 /// The lowest that any of them starts.
 const LOW: f32 = 0.08;
 

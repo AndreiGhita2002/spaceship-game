@@ -589,6 +589,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   thicker ones the more rooms they lead to, and following thick ones leads to a dock. Pipes are on the left of who walks away from a dock, and cables on
   the right. Each kind (`Lane`) has its own height, so they never cross. Across side streets they go below a grate (`Plumber::cross`). Nothing is where
   heavy doors swing to. Keep their colours dull: only the lights of doors are red, amber or green.
+  People can rely on cables (`CABLES`): they are on the way to every room, and never in streets that lead to none. They get fewer with each room that
+  branches off: a tray, then three cables, then one (`cables`), and end in a box at the entrance (`Plumber::feed_rooms`). So add nothing that looks
+  like them elsewhere. Trays below the ceiling also only hang on those ways. The test `whoever_follows_cables_finds_every_room` measures the gaps.
   Some pieces have the colour of their area instead (`accent`), as landmarks. Large grilles, which are higher than walls are drawn, come first, and
   pipes end beside them (`Plumber::grilles`). What is higher than the cover is only drawn where the wall is in sight (`sticks_out` in `scene.wgsl`).
   Fans are turned by the shader (`spinning`), so nothing is sent for them.

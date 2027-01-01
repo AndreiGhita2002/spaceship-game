@@ -14,7 +14,7 @@ use crate::{
 pub const THICKEST: f32 = 0.14;
 /// Each piece of wall this long can have one thing on it.
 const APART: f32 = 3.0;
-const VENTS: f32 = 0.3;
+const VENTS: f32 = 0.38;
 /// To the next corner, door or other wall.
 const CLEAR: f32 = 0.3;
 
@@ -71,7 +71,7 @@ pub fn make(structure: &Structure) -> Vec<Made> {
     let mut made = Vec::new();
     let Some(mut pipes) = street_pipes::lay(structure, &mut made) else { return made };
     street_floors::lay(structure, &pipes, &mut made);
-    street_hanging::hang(structure, &mut made);
+    street_hanging::hang(structure, &pipes, &mut made);
     street_props::add(structure, &mut pipes, &mut made);
     for (i, wall) in tunnels.walls[..tunnels.inside].iter().enumerate() {
         let count = (wall.half.x * 2.0 / APART) as usize;

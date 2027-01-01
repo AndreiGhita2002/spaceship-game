@@ -10,12 +10,14 @@ use crate::{
     scene::{Instance, Layer, instance},
     street_decor::{Made, rng_at},
     street_floors::Taken,
-    street_pipes::{COPPER, DARK, GREY, PAINTED, ROOM, STEEL, accent},
+    street_pipes::{COPPER, DARK, GREY, PAINTED, Pipes, ROOM, STEEL, accent},
 };
 
 /// About how many metres of street there are for each thing that hangs along it.
 const APART: f32 = 16.0;
 const LIKELY: f32 = 0.35;
+/// Of trays, which are only where cables lead to a room.
+const TRAYS: f32 = 0.8;
 /// The same for those that go across.
 const ACROSS_APART: f32 = 9.0;
 const ACROSS: f32 = 0.2;
@@ -35,7 +37,7 @@ struct Hanging<'a> {
     made: &'a mut Vec<Made>,
 }
 
-pub fn hang(structure: &Structure, made: &mut Vec<Made>) {
+pub fn hang(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) {
     let (Some(burrow), Some(tunnels)) = (&structure.layout.burrow, &structure.tunnels) else {
         return;
     };
@@ -43,7 +45,10 @@ pub fn hang(structure: &Structure, made: &mut Vec<Made>) {
     // For each height.
     let mut taken = [(); 3].map(|_| Taken::default());
     let mut hanging = Vec::new();
-    for floor in burrow.floors.iter().filter(|floor| floor.half.y <= ROOM) {
+    for (number, floor) in burrow.floors.iter().enumerate() {
+        if floor.half.y > ROOM {
+            continue;
+        }
         let mut rng = rng_at(seed, floor.middle, 40);
         let (along, across) = (floor.along, floor.along.perp());
         let length = floor.half.x * 2.0;
@@ -55,7 +60,13 @@ pub fn hang(structure: &Structure, made: &mut Vec<Made>) {
             let [back, ahead] =
                 [-along, along].map(|dir| to_end(burrow, tunnels, at, dir, most * 0.5));
             let shape = Slat::between(at - along * back, at + along * ahead, 0.4);
-            if chance < LIKELY && back + ahead > 2.5 && taken[usize::from(is_tray)].take(shape) {
+            let leads = |at: f32| pipes.rooms_from(number, x * floor.half.x + at) > 0;
+            let likely = match is_tray {
+                true if leads(-back) && leads(ahead) => TRAYS,
+                true => 0.0,
+                false => LIKELY,
+            };
+            if chance < likely && back + ahead > 2.5 && taken[usize::from(is_tray)].take(shape) {
                 let from = at - along * back;
                 let length = back + ahead;
                 let mut it = Hanging { from, along, length, seed, made: &mut hanging };

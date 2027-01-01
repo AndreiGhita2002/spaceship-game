@@ -22,7 +22,11 @@ use crate::{
 /// A street leads to at least this many rooms for pipes of each size.
 const FOR_BIG: u32 = 3;
 const FOR_DUCT: u32 = 7;
-/// How likely there is something in streets that lead to no room.
+/// The same for cables. Streets that lead to fewer have a single one.
+const FOR_WIRES: u32 = 2;
+const FOR_TRAY: u32 = 4;
+const FOR_MORE: u32 = 7;
+/// How likely there are pipes in streets that lead to no room.
 const ANYWAY: f32 = 0.2;
 /// Half of how wide streets are, for something large to fit in.
 const WIDE: f32 = 0.44;
@@ -45,6 +49,11 @@ pub const PAINTED: Vec3 = vec3(0.22, 0.27, 0.25);
 pub const STEEL: Vec3 = vec3(0.36, 0.38, 0.4);
 pub const GREY: Vec3 = vec3(0.3, 0.31, 0.31);
 pub const DARK: Vec3 = vec3(0.07, 0.07, 0.08);
+
+const CABLE: Vec3 = vec3(0.1, 0.1, 0.11);
+const CLIP: Vec3 = vec3(0.42, 0.42, 0.4);
+/// Of the boxes at rooms.
+const FEED: Vec3 = vec3(0.46, 0.46, 0.43);
 
 /// A try for a large grille every so many metres of wall, and how likely it is.
 const GRILLES_APART: f32 = 12.0;
@@ -86,6 +95,8 @@ enum Lane {
     Huge,
     Duct,
     Conduit,
+    /// A few cables below each other.
+    Wires,
     Tray,
     /// Several pipes together, instead of a duct or tray.
     Bundle,
@@ -94,23 +105,30 @@ enum Lane {
 /// Those of a bundle: how high they are, how far from the wall, and how thick.
 const BUNDLE: [[f32; 3]; 3] = [[0.94, 0.015, 0.05], [1.01, 0.008, 0.115], [1.145, 0.012, 0.075]];
 
+/// The same for cables.
+const WIRES: [[f32; 3]; 3] = [[0.77, 0.01, 0.045], [0.825, 0.01, 0.035], [0.87, 0.01, 0.045]];
+
+/// All that leads to rooms.
+const CABLES: u16 = 1 << Lane::Conduit as u16 | 1 << Lane::Wires as u16 | 1 << Lane::Tray as u16;
+
 impl Lane {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Small,
         Self::Big,
         Self::Large,
         Self::Huge,
         Self::Duct,
         Self::Conduit,
+        Self::Wires,
         Self::Tray,
         Self::Bundle,
     ];
 
-    fn bit(self) -> u8 {
-        1 << self as u8
+    fn bit(self) -> u16 {
+        1 << self as u16
     }
 
-    fn of(lanes: u8) -> impl Iterator<Item = Self> {
+    fn of(lanes: u16) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |lane| lanes & lane.bit() != 0)
     }
 
@@ -123,6 +141,7 @@ impl Lane {
             Self::Huge => [0.86, 1.13],
             Self::Duct => [0.92, 1.14],
             Self::Conduit => [0.86, 0.9],
+            Self::Wires => [0.77, 0.915],
             Self::Tray => [0.99, 1.05],
             Self::Bundle => [0.94, 1.22],
         }
@@ -137,13 +156,14 @@ impl Lane {
             Self::Huge => [-0.145, 0.27],
             Self::Duct => [0.0, 0.12],
             Self::Conduit => [0.01, 0.04],
+            Self::Wires => [0.01, 0.045],
             Self::Tray => [0.0, 0.12],
             Self::Bundle => [0.008, 0.115],
         }
     }
 }
 
-fn all_heights(lanes: u8) -> [f32; 2] {
+fn all_heights(lanes: u16) -> [f32; 2] {
     let heights = Lane::of(lanes).map(Lane::heights);
     heights.fold([f32::INFINITY, 0.0], |[low, high], [from, to]| [low.min(from), high.max(to)])
 }
@@ -155,16 +175,26 @@ struct Flow {
     entry: f32,
     /// The rooms that are right here.
     own: u32,
-    /// Where it goes on to others, and how many rooms those lead to.
-    branches: Vec<(f32, u32)>,
+    /// Where it comes from: the floor, where on that, and half of how wide that is on this one.
+    parent: Option<(usize, f32, f32)>,
+    branches: Vec<Branch>,
+}
+
+/// Where it goes on to another floor.
+#[derive(Clone)]
+struct Branch {
+    at: f32,
+    /// Half of how wide the other one is, seen from here.
+    half: f32,
+    rooms: u32,
 }
 
 impl Flow {
     /// How many rooms a place leads to.
-    fn at(&self, pos: f32) -> u32 {
+    pub fn at(&self, pos: f32) -> u32 {
         let side = (pos - self.entry).signum();
-        let further = |(at, _): &&(f32, u32)| (*at - pos) * side > -0.01;
-        self.own + self.branches.iter().filter(further).map(|(_, rooms)| rooms).sum::<u32>()
+        let further = |branch: &&Branch| (branch.at - pos) * side > -branch.half;
+        self.own + self.branches.iter().filter(further).map(|branch| branch.rooms).sum::<u32>()
     }
 }
 
@@ -182,12 +212,22 @@ fn meet(a: &Slat, b: &Slat) -> (f32, f32) {
     (along(a), along(b))
 }
 
+/// Half of how wide one is where it meets another one, which it also crosses if they aren't at a right angle. Up to the
+/// middle of what goes through the floor there, see `Plumber::cross`.
+fn width_at(one: &Slat, other: &Slat) -> f32 {
+    let sin = one.along.perp_dot(other.along).abs();
+    if sin < 0.3 {
+        return 0.01;
+    }
+    let aslant = one.along.dot(other.along).abs() / sin;
+    (one.half.y / sin + other.half.y * aslant - BOX.y * 0.5).max(0.01)
+}
+
 /// For each floor that isn't a platform. Those that can't be reached have nothing.
 fn flows(burrow: &Burrow, grid: &Grid) -> Vec<Flow> {
     let floors = &burrow.floors;
     let touch = |a: &Slat, b: &Slat| overlap(&a.corners(), &b.corners()).is_some_and(|o| o.0 > 0.2);
     let mut flows = vec![Flow::default(); floors.len()];
-    let mut from: Vec<Option<(usize, f32)>> = vec![None; floors.len()];
     let mut known = vec![false; floors.len()];
     // By distance in millimetres, as floats can't be sorted.
     let mut next = BinaryHeap::new();
@@ -209,7 +249,7 @@ fn flows(burrow: &Burrow, grid: &Grid) -> Vec<Flow> {
         flows[i].entry = match parent {
             Some(parent) => {
                 let (there, here) = meet(&floors[parent], floor);
-                from[i] = Some((parent, there));
+                flows[i].parent = Some((parent, there, width_at(&floors[parent], floor)));
                 here
             }
             None => {
@@ -226,9 +266,10 @@ fn flows(burrow: &Burrow, grid: &Grid) -> Vec<Flow> {
         }
     }
     for i in order.into_iter().rev() {
-        let total = flows[i].own + flows[i].branches.iter().map(|(_, rooms)| rooms).sum::<u32>();
-        if let Some((parent, at)) = from[i] {
-            flows[parent].branches.push((at, total));
+        let rooms = flows[i].own + flows[i].branches.iter().map(|b| b.rooms).sum::<u32>();
+        if let Some((parent, at, _)) = flows[i].parent {
+            let half = width_at(&floors[i], &floors[parent]);
+            flows[parent].branches.push(Branch { at, half, rooms });
         }
     }
     flows
@@ -241,7 +282,10 @@ pub struct Run {
     start: Vec2,
     pub along: Vec2,
     pub length: f32,
-    lanes: u8,
+    /// Up to where there is what.
+    stretches: Vec<(f32, u16)>,
+    /// What it is at the side of.
+    floor: Option<usize>,
     /// Is it at the side of a floor, and not at its end?
     pub beside: bool,
     pub is_room: bool,
@@ -257,10 +301,43 @@ impl Run {
     pub fn spot(&self, at: f32) -> Spot {
         Spot { at: self.start + self.along * at, along: self.along }
     }
+
+    fn lanes_at(&self, at: f32) -> u16 {
+        let here = self.stretches.iter().find(|(to, _)| at < *to);
+        here.or(self.stretches.last()).map_or(0, |(_, lanes)| *lanes)
+    }
+
+    /// 0 is its start, and 1 its end.
+    fn lanes_at_end(&self, end: usize) -> u16 {
+        self.lanes_at(if end == 0 { 0.0 } else { self.length - 0.01 })
+    }
+
+    /// What is on one part of it.
+    fn pieces(&self, [from, to]: [f32; 2]) -> Vec<([f32; 2], u16)> {
+        let mut pieces = Vec::new();
+        let mut start = 0.0;
+        for (end, lanes) in &self.stretches {
+            let piece = [from.max(start), to.min(*end)];
+            if piece[1] - piece[0] > 0.01 {
+                pieces.push((piece, *lanes));
+            }
+            start = *end;
+        }
+        // Without a gap at the very end.
+        if let Some(last) = pieces.last_mut() {
+            last.0[1] = to;
+        }
+        pieces
+    }
 }
 
-fn runs(structure: &Structure, burrow: &Burrow, tunnels: &Tunnels, grid: &Grid) -> Vec<Run> {
-    let flows = flows(burrow, grid);
+fn runs(
+    structure: &Structure,
+    burrow: &Burrow,
+    tunnels: &Tunnels,
+    grid: &Grid,
+    flows: &[Flow],
+) -> Vec<Run> {
     let mut runs: Vec<Run> = tunnels.walls[..tunnels.inside]
         .iter()
         .map(|wall| {
@@ -273,19 +350,35 @@ fn runs(structure: &Structure, burrow: &Burrow, tunnels: &Tunnels, grid: &Grid) 
                 let floor = &burrow.floors[*i];
                 floor.contains(front) && floor.along.dot(wall.along).abs() > 0.999
             });
-            let lanes = beside.map(|i| {
-                lanes(&burrow.floors[i], &flows[i], structure.layout.seed, front, wall.along)
-            });
-            Run {
+            let mut run = Run {
                 start: middle - wall.along * half,
                 along: wall.along,
                 length: half * 2.0,
-                lanes: lanes.unwrap_or(0),
+                stretches: Vec::new(),
+                floor: beside,
                 beside: beside.is_some(),
                 is_room: beside.is_some_and(|i| burrow.floors[i].half.y > ROOM),
                 before: None,
                 after: None,
+            };
+            if let Some(i) = beside {
+                let seed = structure.layout.seed;
+                run.stretches = stretches(&burrow.floors[i], &flows[i], seed, &run);
+                // Where a street goes straight on as another one, both are beside this wall.
+                let area = Rect { min: run.start.min(run.end()), max: run.start.max(run.end()) };
+                let edge =
+                    |floor: &Slat| (run.start - floor.middle).dot(-run.along.perp()) - floor.half.y;
+                for other in grid.near(area.grow(0.1)).into_iter().filter(|other| *other != i) {
+                    let floor = &burrow.floors[other];
+                    if floor.along.dot(run.along).abs() > 0.999 && edge(floor).abs() < 0.1 {
+                        let middle = (floor.middle - run.start).dot(run.along);
+                        let on_it = [middle - floor.half.x, middle + floor.half.x];
+                        let theirs = stretches(floor, &flows[other], seed, &run);
+                        run.stretches = with_cables(&run.stretches, &theirs, on_it);
+                    }
+                }
             }
+            run
         })
         .collect();
     untangle(&mut runs, tunnels);
@@ -293,58 +386,126 @@ fn runs(structure: &Structure, burrow: &Burrow, tunnels: &Tunnels, grid: &Grid) 
     // Around the ends of streets, and past pieces that are too short for a box.
     for _ in 0..3 {
         for i in 0..runs.len() {
-            let lanes = |other: Option<usize>| other.map_or(0, |other| runs[other].lanes);
-            let both = lanes(runs[i].before) & lanes(runs[i].after);
+            let lanes = |other: Option<usize>, end: usize| {
+                other.map_or(0, |other| runs[other].lanes_at_end(end))
+            };
+            let both = lanes(runs[i].before, 1) & lanes(runs[i].after, 0);
+            let length = runs[i].length;
             if !runs[i].beside {
-                runs[i].lanes = both;
-            } else if runs[i].length < BOX.x * 1.5 {
-                runs[i].lanes &= both;
+                runs[i].stretches = vec![(length, both)];
+            } else if length < BOX.x * 1.5 {
+                runs[i].stretches.iter_mut().for_each(|(_, lanes)| *lanes &= both);
             }
         }
     }
     runs
 }
 
-fn lanes(floor: &Slat, flow: &Flow, seed: u64, pos: Vec2, along: Vec2) -> u8 {
-    let at = (pos - floor.middle).dot(floor.along);
-    let mut rooms = flow.at(at);
+/// What is on a wall beside a floor, and up to where each of it goes.
+fn stretches(floor: &Slat, flow: &Flow, seed: u64, run: &Run) -> Vec<(f32, u16)> {
+    // The floor is to the left of `along`, so the wall is to the right of those who go that way.
+    let way = floor.along.dot(run.along).signum();
+    let start = (run.start - floor.middle).dot(floor.along);
+    let on_run = |at: f32| (at - start) * way;
+    let enters = flow.parent.map_or(0.0, |(.., half)| half);
+    let branches = flow.branches.iter().map(|branch| {
+        let past = (branch.at - flow.entry).signum() * branch.half;
+        on_run(branch.at + past)
+    });
+    let changes = branches.chain([on_run(flow.entry) - enters]);
+    let mut ends: Vec<f32> = changes.filter(|at| (0.3..run.length - 0.3).contains(at)).collect();
+    ends.sort_by(f32::total_cmp);
+    ends.push(run.length);
+    let mut all: Vec<(f32, u16)> = Vec::new();
+    let mut from = 0.0;
+    for to in ends {
+        let at = start + (from + to) * 0.5 * way;
+        let past = (at - flow.entry) * way;
+        // Cables are on the right of those who walk to rooms, and also cross the street where they come in.
+        let cables = match past > -enters {
+            true => cables(floor, flow.at(flow.entry + past.max(0.01) * way)),
+            false => 0,
+        };
+        let lanes =
+            if past < 0.0 && cables == 0 { pipes(floor, flow.at(at), seed) } else { cables };
+        match all.last_mut() {
+            Some(last) if last.1 == lanes => last.0 = to,
+            _ => all.push((to, lanes)),
+        }
+        from = to;
+    }
+    all
+}
+
+/// Adds the cables of another street, from where to where that is beside the wall.
+fn with_cables(
+    ours: &[(f32, u16)],
+    theirs: &[(f32, u16)],
+    [from, to]: [f32; 2],
+) -> Vec<(f32, u16)> {
+    let at = |all: &[(f32, u16)], pos: f32| {
+        all.iter().find(|(end, _)| pos < *end).map_or(0, |(_, lanes)| *lanes)
+    };
+    let length = ours.last().map_or(0.0, |(end, _)| *end);
+    let ends = ours.iter().chain(theirs).map(|(end, _)| *end).chain([from, to]);
+    let mut ends = Vec::from_iter(ends.filter(|end| *end > 0.0 && *end <= length));
+    ends.sort_by(f32::total_cmp);
+    let mut all: Vec<(f32, u16)> = Vec::new();
+    let mut start = 0.0;
+    for end in ends {
+        let middle = (start + end) * 0.5;
+        let (mine, other) = (at(ours, middle), at(theirs, middle) & CABLES);
+        let is_beside = (from..to).contains(&middle);
+        let lanes = if mine & CABLES == 0 && other != 0 && is_beside { other } else { mine };
+        match all.last_mut() {
+            Some(last) if last.1 == lanes => last.0 = end,
+            _ => all.push((end, lanes)),
+        }
+        start = end;
+    }
+    all
+}
+
+/// For streets that lead to so many rooms. Nothing if there are none, so that people always find a room if they follow
+/// cables away from a dock. The fewer there are, the closer it is.
+fn cables(floor: &Slat, rooms: u32) -> u16 {
+    let is_wide = floor.half.y > WIDE;
+    match rooms {
+        0 => 0,
+        FOR_MORE.. if is_wide => Lane::Tray.bit() | Lane::Wires.bit(),
+        FOR_TRAY.. if is_wide => Lane::Tray.bit(),
+        FOR_WIRES.. => Lane::Wires.bit(),
+        _ => Lane::Conduit.bit(),
+    }
+}
+
+fn pipes(floor: &Slat, mut rooms: u32, seed: u64) -> u16 {
     if rooms == 0 {
         rooms = u32::from(rng_at(seed, floor.middle, 0).unit() < ANYWAY);
     }
-    let is_wide = floor.half.y > WIDE;
     let mut rng = rng_at(seed, floor.middle, 1);
-    let (left, right, extra) = (rng.unit(), rng.unit(), rng.unit() < 0.3);
+    let (kind, _, extra) = (rng.unit(), rng.unit(), rng.unit() < 0.3);
     let extra = if extra { Lane::Small.bit() } else { 0 };
-    // Mostly only one thing on each side, and nothing at all on many walls.
-    let pipes = match rooms {
+    let is_wide = floor.half.y > WIDE;
+    // Mostly only one thing, and nothing at all on some walls.
+    match rooms {
         0 => 0,
-        FOR_DUCT.. if is_wide => match left {
-            ..0.3 => Lane::Duct.bit() | extra,
-            ..0.7 => Lane::Huge.bit() | extra,
+        FOR_DUCT.. if is_wide => match kind {
+            ..0.45 => Lane::Duct.bit() | extra,
+            ..0.75 => Lane::Huge.bit() | extra,
             _ => Lane::Bundle.bit() | extra,
         },
-        FOR_BIG.. => match left {
-            ..0.4 => Lane::Large.bit(),
-            ..0.65 => Lane::Bundle.bit(),
+        FOR_BIG.. => match kind {
+            ..0.3 if is_wide => Lane::Duct.bit() | extra,
+            ..0.55 => Lane::Large.bit(),
+            ..0.75 => Lane::Bundle.bit(),
             _ => Lane::Big.bit() | extra,
         },
-        _ => match left {
-            ..0.35 => Lane::Small.bit(),
-            ..0.6 => Lane::Big.bit(),
+        _ => match kind {
+            ..0.45 => Lane::Small.bit(),
+            ..0.75 => Lane::Big.bit(),
             _ => 0,
         },
-    };
-    let cables = match rooms {
-        0 => 0,
-        FOR_BIG.. if is_wide && right < 0.4 => Lane::Tray.bit(),
-        _ if right < 0.6 => 0,
-        _ => Lane::Conduit.bit(),
-    };
-    let ahead = floor.along * (at - flow.entry).signum();
-    // The floor is to the left of `along`, so this wall is to the left of those who come towards it.
-    match ahead.dot(along) < 0.0 {
-        true => pipes,
-        false => cables,
     }
 }
 
@@ -367,7 +528,7 @@ fn untangle(runs: &mut [Run], tunnels: &Tunnels) {
             let within = start < CLOSE && end > run.length - CLOSE;
             if within && (!same || other < i) {
                 runs[i].length = 0.0;
-                runs[i].lanes = 0;
+                runs[i].stretches = Vec::new();
                 runs[i].beside = false;
             } else if start > CLOSE && start < run.length && end > run.length + CLOSE {
                 runs[i].length = runs[i].length.min(start);
@@ -411,6 +572,7 @@ pub struct Pipes {
     boxes: Vec<Vec<(f32, f32)>>,
     /// In floors.
     pub grates: Vec<Slat>,
+    flows: Vec<Flow>,
 }
 
 impl Pipes {
@@ -421,8 +583,15 @@ impl Pipes {
         let is_on_it = at > half && at + half < run.length;
         let is_clear =
             self.boxes[wall].iter().all(|(other, wide)| (other - at).abs() > half + wide);
-        let top = all_heights(run.lanes)[0].min(WALL_TOP);
+        let pieces = run.pieces([(at - half).max(0.0), (at + half).min(run.length)]);
+        let lanes = pieces.iter().fold(0, |all, (_, lanes)| all | lanes);
+        let top = all_heights(lanes)[0].min(WALL_TOP);
         if is_on_it && is_clear { top } else { 0.0 }
+    }
+
+    /// To how many rooms a floor leads at this place, in metres from its middle.
+    pub fn rooms_from(&self, floor: usize, at: f32) -> u32 {
+        self.flows[floor].at(at)
     }
 
     /// Nothing else goes there from now on.
@@ -430,6 +599,13 @@ impl Pipes {
         let run = &self.runs[wall];
         self.boxes[wall].push(((at - run.start).dot(run.along), half));
     }
+}
+
+/// Where something goes into the wall, or below the floor.
+struct End {
+    at: f32,
+    lanes: u16,
+    below: bool,
 }
 
 struct Plumber<'a> {
@@ -440,16 +616,27 @@ struct Plumber<'a> {
     grates: Vec<Slat>,
     /// From where to where on each wall.
     grilles: Vec<Vec<[f32; 2]>>,
+    ends: Vec<Vec<End>>,
+    flows: Vec<Flow>,
+    /// Rooms with a box at their entrance.
+    fed: Vec<usize>,
     seed: u64,
     made: &'a mut Vec<Made>,
 }
 
 pub fn lay(structure: &Structure, made: &mut Vec<Made>) -> Option<Pipes> {
+    let Plumber { runs, boxes, grates, flows, .. } = plumb(structure, made)?;
+    Some(Pipes { runs, boxes, grates, flows })
+}
+
+fn plumb<'a>(structure: &'a Structure, made: &'a mut Vec<Made>) -> Option<Plumber<'a>> {
     let (burrow, tunnels) = (structure.layout.burrow.as_ref()?, structure.tunnels.as_ref()?);
     let grid = Grid::new(&Vec::from_iter(burrow.floors.iter().map(around)));
-    let runs = runs(structure, burrow, tunnels, &grid);
+    let flows = flows(burrow, &grid);
+    let runs = runs(structure, burrow, tunnels, &grid, &flows);
     let boxes = vec![Vec::new(); runs.len()];
     let grilles = vec![Vec::new(); runs.len()];
+    let ends = runs.iter().map(|_| Vec::new()).collect();
     let mut plumber = Plumber {
         burrow,
         tunnels,
@@ -457,6 +644,9 @@ pub fn lay(structure: &Structure, made: &mut Vec<Made>) -> Option<Pipes> {
         boxes,
         grates: Vec::new(),
         grilles,
+        ends,
+        flows,
+        fed: Vec::new(),
         seed: structure.layout.seed,
         made,
     };
@@ -466,15 +656,18 @@ pub fn lay(structure: &Structure, made: &mut Vec<Made>) -> Option<Pipes> {
     for i in 0..plumber.runs.len() {
         plumber.along(i);
     }
-    let Plumber { runs, boxes, grates, .. } = plumber;
-    Some(Pipes { runs, boxes, grates })
+    for i in 0..plumber.runs.len() {
+        plumber.end_boxes(i);
+    }
+    plumber.feed_rooms(structure);
+    Some(plumber)
 }
 
 impl Plumber<'_> {
     /// Everything on one piece of wall.
     fn along(&mut self, i: usize) {
         let run = self.runs[i].clone();
-        if run.lanes == 0 {
+        if run.stretches.iter().all(|(_, lanes)| *lanes == 0) {
             return;
         }
         let others =
@@ -487,7 +680,9 @@ impl Plumber<'_> {
         };
         // Not where a wall turns back at once.
         let goes_on = |end: usize| match &others[end] {
-            Some(other) if run.along.angle_to(other.along).abs() < 2.5 => run.lanes & other.lanes,
+            Some(other) if run.along.angle_to(other.along).abs() < 2.5 => {
+                run.lanes_at_end(end) & other.lanes_at_end(1 - end)
+            }
             _ => 0,
         };
         let parts = self.free_parts(i);
@@ -496,34 +691,177 @@ impl Plumber<'_> {
             let is_last = n + 1 == parts.len() && to == run.length;
             let is_end = [is_first, is_last];
             let on = [0, 1].map(|end| if is_end[end] { goes_on(end) } else { 0 });
-            for lane in Lane::of(run.lanes) {
-                let joint = on[1] & lane.bit() != 0;
-                // Up to where those at this distance from the wall meet.
-                let ends = |off: f32| {
-                    let more = [0, 1].map(|end| match on[end] & lane.bit() != 0 {
-                        true => off * further(end),
-                        false => -BOX.x * 0.5,
-                    });
-                    [from - more[0], to + more[1]]
-                };
-                let [gap, thick] = lane.depth();
-                if lane == Lane::Bundle {
-                    for (n, [_, gap, thick]) in BUNDLE.into_iter().enumerate() {
-                        self.bundled(&run, n, ends(gap + thick * 0.5), joint);
-                    }
-                    self.mounts(&run, [from, to]);
-                } else {
-                    self.lane(&run, lane, ends(gap + thick * 0.5), joint);
+            let pieces = run.pieces([from, to]);
+            for lane in Lane::ALL {
+                // From where to where it goes without an end in between.
+                let mut next = 0;
+                while let Some(first) =
+                    (next..pieces.len()).find(|piece| pieces[*piece].1 & lane.bit() != 0)
+                {
+                    let has_it = |piece: &usize| pieces[*piece].1 & lane.bit() != 0;
+                    let last = (first..pieces.len()).take_while(has_it).last().unwrap_or(first);
+                    next = last + 1;
+                    let is_part_end = [first == 0, next == pieces.len()];
+                    let joint = is_part_end[1] && on[1] & lane.bit() != 0;
+                    // Up to where those at this distance from the wall meet, or to the middle of a box.
+                    let ends = |off: f32| {
+                        let more = [0, 1].map(|end| match on[end] & lane.bit() != 0 {
+                            _ if !is_part_end[end] => 0.0,
+                            true => off * further(end),
+                            false => -BOX.x * 0.5,
+                        });
+                        [pieces[first].0[0] - more[0], pieces[last].0[1] + more[1]]
+                    };
+                    self.lane_or_bundle(&run, lane, ends, joint);
                 }
             }
             for end in [0, 1] {
-                let ended = run.lanes & !on[end];
+                let here = if end == 0 { pieces.first() } else { pieces.last() };
+                let ended = here.map_or(0, |piece| piece.1) & !on[end];
                 if ended == 0 {
                     continue;
                 }
                 let at = if end == 0 { from + BOX.x * 0.5 } else { to - BOX.x * 0.5 };
                 let below = is_end[end] && self.cross(i, end, ended);
-                self.end_box(i, at, ended, below);
+                self.end_at(i, at, ended, below);
+            }
+            for pair in pieces.windows(2) {
+                self.end_at(i, pair[1].0[0], pair[0].1 ^ pair[1].1, false);
+            }
+        }
+    }
+
+    /// `ends` says from where to where it goes, for something this far from the wall.
+    fn lane_or_bundle(
+        &mut self,
+        run: &Run,
+        lane: Lane,
+        ends: impl Fn(f32) -> [f32; 2],
+        joint: bool,
+    ) {
+        let [gap, thick] = lane.depth();
+        match lane {
+            Lane::Bundle => {
+                for (n, [_, gap, thick]) in BUNDLE.into_iter().enumerate() {
+                    self.bundled(run, n, ends(gap + thick * 0.5), joint);
+                }
+                self.mounts(run, ends(0.0));
+            }
+            Lane::Wires => {
+                for (n, [_, gap, thick]) in WIRES.into_iter().enumerate() {
+                    self.cable(run, WIRES[n], ends(gap + thick * 0.5), joint);
+                }
+                self.clips(run, lane, ends(0.0));
+            }
+            Lane::Conduit => {
+                let [low, _] = lane.heights();
+                self.cable(run, [low, gap, thick], ends(gap + thick * 0.5), joint);
+                self.clips(run, lane, ends(0.0));
+            }
+            _ => self.lane(run, lane, ends(gap + thick * 0.5), joint),
+        }
+    }
+
+    /// Shown from as far away as walls are, because people follow them.
+    fn cable(&mut self, run: &Run, [low, gap, thick]: [f32; 3], ends: [f32; 2], joint: bool) {
+        let [from, to] = ends;
+        let count = ((to - from) / PIECE).ceil();
+        let length = (to - from) / count;
+        if to - from < 0.02 {
+            return;
+        }
+        for part in 0..count as usize {
+            let spot = run.spot(from + length * (part as f32 + 0.5));
+            self.made.push(spot.pipe(Detail::Low, low, thick, gap, length, CABLE));
+        }
+        if joint {
+            let shape = run.spot(to).place(vec2(0.0, low), Vec3::splat(thick), CABLE);
+            self.made.push(Made { detail: Detail::Low, round: true, shape: away(shape, gap) });
+        }
+    }
+
+    /// What holds cables. Pale, so that people see dark cables in the dark.
+    fn clips(&mut self, run: &Run, lane: Lane, [from, to]: [f32; 2]) {
+        let [low, high] = lane.heights();
+        let [gap, thick] = lane.depth();
+        let count = ((to - from) / 0.9) as usize;
+        for i in 0..count {
+            let spot = run.spot(from + (to - from) * (i as f32 + 0.5) / count as f32);
+            let size = vec3(0.045, gap + thick + 0.006, high - low + 0.03);
+            self.made.push(spot.made(Detail::Medium, vec2(0.0, low - 0.015), size, CLIP));
+        }
+    }
+
+    /// Where a street leads into a room, cables end in a box that looks like no other.
+    fn feed_rooms(&mut self, structure: &Structure) {
+        const SIZE: Vec3 = vec3(0.34, 0.1, 0.42);
+        /// From the entrance, in metres.
+        const FURTHEST: f32 = 4.5;
+        /// Half of how long streets are at least to have one.
+        const SHORT: f32 = 2.0;
+        for (room, flow) in self.flows.iter().enumerate() {
+            let Some((mut parent, mut there, _)) = flow.parent.filter(|_| flow.own > 0) else {
+                continue;
+            };
+            // Most rooms are at the end of a few metres of street, which are too short for it.
+            let mut inside = room;
+            while let Some((street, at, _)) = self.flows[parent].parent
+                && self.burrow.floors[parent].half.x < SHORT
+            {
+                inside = parent;
+                (parent, there) = (street, at);
+            }
+            let street = &self.burrow.floors[parent];
+            let side = (self.burrow.floors[inside].middle - street.middle).dot(street.along.perp());
+            let entrance = street.middle
+                + street.along * there
+                + street.along.perp() * side.clamp(-street.half.y, street.half.y);
+            let mut best: Option<(f32, usize, f32)> = None;
+            let area = Rect { min: entrance, max: entrance }.grow(FURTHEST);
+            for i in self.tunnels.near(area).into_iter().filter(|i| *i < self.runs.len()) {
+                let run = &self.runs[i];
+                // Rather outside, where people look for the room.
+                let more = match run.floor {
+                    Some(floor) if floor == parent => 0.0,
+                    Some(floor) if floor == room => 2.0,
+                    _ => continue,
+                };
+                for step in 0..(run.length / 0.15) as usize {
+                    let at = step as f32 * 0.15;
+                    let spot = run.spot(at);
+                    let far = spot.at.distance(entrance) + more;
+                    let wide = SIZE.x * 0.5 + 0.02;
+                    if far > FURTHEST
+                        || best.is_some_and(|best| best.0 <= far)
+                        || [at - wide, at + wide].iter().any(|at| run.lanes_at(*at) & CABLES == 0)
+                        || self.boxes[i]
+                            .iter()
+                            .any(|(other, half)| (other - at).abs() < half + wide)
+                        || !is_free(structure, i, spot, SIZE.x * 0.5)
+                    {
+                        continue;
+                    }
+                    best = Some((far, i, at));
+                }
+            }
+            let Some((_, i, at)) = best else { continue };
+            let spot = self.runs[i].spot(at);
+            let [cables, _] = all_heights(self.runs[i].lanes_at(at) & CABLES);
+            let low = cables - 0.1 - SIZE.z;
+            self.boxes[i].push((at, SIZE.x * 0.5));
+            self.fed.push(room);
+            self.made.push(spot.made(Detail::Low, vec2(0.0, low), SIZE, GREY));
+            let lid = vec3(SIZE.x - 0.05, SIZE.y + 0.012, SIZE.z - 0.05);
+            self.made.push(spot.made(Detail::Low, vec2(0.0, low + 0.025), lid, FEED));
+            for stripe in 0..3 {
+                let up = low + 0.1 + stripe as f32 * 0.075;
+                let size = vec3(SIZE.x - 0.13, SIZE.y + 0.018, 0.03);
+                self.made.push(spot.made(Detail::Low, vec2(0.0, up), size, DARK));
+            }
+            for off in [-0.09, 0.0, 0.09] {
+                let size = vec3(0.035, 0.035, cables + 0.03 - low - SIZE.z);
+                let shape = spot.place(vec2(off, low + SIZE.z), size, CABLE);
+                self.made.push(Made { detail: Detail::Low, round: true, shape: away(shape, 0.02) });
             }
         }
     }
@@ -549,7 +887,11 @@ impl Plumber<'_> {
             }
             let at = from + space * 0.5 + (at - 0.5) * free;
             let spot = run.spot(at);
-            if !is_free(structure, i, spot, wide * 0.5) {
+            // Cables that lead to rooms don't get interrupted for long, or right at a corner.
+            let near = [at - wide * 0.5 - 1.5, at + wide * 0.5 + 1.5];
+            let has_cables = near.iter().any(|at| run.lanes_at(*at) & CABLES != 0);
+            let is_in_the_way = wide > 1.5 || near[0] < 0.0 || near[1] > run.length;
+            if (has_cables && is_in_the_way) || !is_free(structure, i, spot, wide * 0.5) {
                 continue;
             }
             self.grilles[i].push([at - wide * 0.5, at + wide * 0.5]);
@@ -679,7 +1021,6 @@ impl Plumber<'_> {
                         self.made.push(Made { detail: Detail::Low, round: true, shape });
                     }
                 }
-                Lane::Conduit => pipe(Detail::Medium, DARK * 1.6),
                 Lane::Duct => {
                     let color = accent.unwrap_or(STEEL);
                     let size = vec3(length, thick, high - low);
@@ -698,7 +1039,9 @@ impl Plumber<'_> {
                         self.made.push(Made { detail: Detail::Low, round: true, shape });
                     }
                 }
-                Lane::Bundle => unreachable!("those are laid one by one"),
+                Lane::Conduit | Lane::Wires | Lane::Bundle => {
+                    unreachable!("those are laid one by one")
+                }
                 Lane::Tray => {
                     // Reaches to the corner itself, where the next one starts.
                     let color = accent.unwrap_or(GREY);
@@ -812,25 +1155,43 @@ impl Plumber<'_> {
         }
     }
 
-    /// Something that ends goes into the wall, or through the floor.
-    fn end_box(&mut self, i: usize, at: f32, lanes: u8, below: bool) {
-        let run = &self.runs[i];
-        let near = |(other, _): &(f32, f32)| (other - at).abs() < BOX.x;
-        let [low, high] = all_heights(lanes);
-        let low = if below { 0.0 } else { low - 0.04 };
-        if self.boxes[i].iter().any(near) && !below {
+    /// Something that ends goes into the wall, or through the floor. One box is enough for all that end close to each other.
+    fn end_at(&mut self, i: usize, at: f32, lanes: u16, below: bool) {
+        if lanes == 0 {
             return;
         }
-        let spot = run.spot(at);
-        let size = vec3(BOX.x, BOX.y, high + 0.03 - low);
-        self.made.push(spot.made(Detail::Low, vec2(0.0, low), size, GREY));
-        let size = vec3(BOX.x - 0.08, BOX.y + 0.006, size.z - 0.08);
-        self.made.push(spot.made(Detail::Medium, vec2(0.0, low + 0.04), size, GREY * 0.8));
-        self.boxes[i].push((at, BOX.x * 0.5));
+        let near = |end: &&mut End| (end.at - at).abs() < BOX.x;
+        match self.ends[i].iter_mut().find(near) {
+            Some(end) => {
+                // Right above the grate in the floor.
+                end.at = if below { at } else { end.at };
+                end.lanes |= lanes;
+                end.below |= below;
+            }
+            None => self.ends[i].push(End { at, lanes, below }),
+        }
+    }
+
+    fn end_boxes(&mut self, i: usize) {
+        for End { at, lanes, below } in std::mem::take(&mut self.ends[i]) {
+            let [low, high] = all_heights(lanes);
+            let low = if below { 0.0 } else { low - 0.04 };
+            let spot = self.runs[i].spot(at);
+            let size = vec3(BOX.x, BOX.y, high + 0.03 - low);
+            self.made.push(spot.made(Detail::Low, vec2(0.0, low), size, GREY));
+            let size = vec3(BOX.x - 0.08, BOX.y + 0.006, size.z - 0.08);
+            self.made.push(spot.made(Detail::Medium, vec2(0.0, low + 0.04), size, GREY * 0.8));
+            self.boxes[i].push((at, BOX.x * 0.5));
+        }
     }
 
     /// Goes on straight ahead, to the other side of a street, if the same things are there.
-    fn cross(&mut self, i: usize, end: usize, lanes: u8) -> bool {
+    fn cross(&mut self, i: usize, end: usize, lanes: u16) -> bool {
+        // Cables go on as other cables, when there are more or fewer of them.
+        let shared = |next: u16| match next & lanes {
+            0 if lanes & CABLES != 0 => next & CABLES,
+            both => both,
+        };
         let run = self.runs[i].clone();
         let (corner, dir) = match end {
             0 => (run.start, -run.along),
@@ -854,7 +1215,7 @@ impl Plumber<'_> {
                 && next.along.dot(run.along) > 0.999
                 && to.dot(run.along.perp()).abs() < 0.05
                 && (0.4..hit.map_or(ACROSS, |hit| hit.1 + 0.1)).contains(&to.dot(dir))
-                && next.lanes & lanes != 0
+                && shared(next.lanes_at_end(1 - end)) != 0
                 && next.length > BOX.x * 1.5
         });
         let to = if let Some(other) = goes_on {
@@ -865,11 +1226,11 @@ impl Plumber<'_> {
             let Some(next) = self.runs.get(other) else { return false };
             let at = (origin + dir * far - next.start).dot(next.along);
             let fits = (BOX.x * 0.6..next.length - BOX.x * 0.6).contains(&at);
-            let both = next.lanes & lanes;
+            let both = shared(next.lanes_at(at - 0.2) | next.lanes_at(at + 0.2));
             if !fits || both == 0 || far < 0.4 || next.along.dot(dir).abs() > 0.5 {
                 return false;
             }
-            self.end_box(other, at, both, true);
+            self.end_at(other, at, both, true);
             origin + dir * far
         };
         // Once is enough, for those that go on.
@@ -983,8 +1344,9 @@ mod tests {
 
     #[test]
     fn things_on_the_same_wall_never_touch() {
-        let all = [Lane::Big, Lane::Huge, Lane::Duct, Lane::Bundle].map(|lane| [Lane::Small, lane]);
-        for side in all {
+        let pipes =
+            [Lane::Big, Lane::Huge, Lane::Duct, Lane::Bundle].map(|lane| [Lane::Small, lane]);
+        for side in pipes.into_iter().chain([[Lane::Wires, Lane::Tray]]) {
             let heights = side.iter().map(|lane| lane.heights()).collect::<Vec<_>>();
             assert!(heights.windows(2).all(|pair| pair[0][1] + 0.03 < pair[1][0]), "{heights:?}");
         }
@@ -1006,10 +1368,10 @@ mod tests {
             let grid = Grid::new(&Vec::from_iter(burrow.floors.iter().map(around)));
             let flows = flows(burrow, &grid);
             let rooms = burrow.floors.iter().filter(|floor| floor.half.y > 1.1).count() as u32;
-            let total = |flow: &Flow| flow.own + flow.branches.iter().map(|b| b.1).sum::<u32>();
+            let total = |flow: &Flow| flow.own + flow.branches.iter().map(|b| b.rooms).sum::<u32>();
             // What goes on to others leaves the rest at the docks.
             let all: u32 = flows.iter().map(total).sum();
-            let passed: u32 = flows.iter().flat_map(|flow| &flow.branches).map(|b| b.1).sum();
+            let passed: u32 = flows.iter().flat_map(|flow| &flow.branches).map(|b| b.rooms).sum();
             assert_eq!(all - passed, rooms);
             supplied += rooms;
             for (floor, flow) in burrow.floors.iter().zip(&flows) {
@@ -1023,5 +1385,100 @@ mod tests {
             }
         }
         assert!(supplied > 20, "{supplied}");
+    }
+
+    #[test]
+    fn whoever_follows_cables_finds_every_room() {
+        let (mut rooms, mut fed, mut ways) = (0, 0, Vec::new());
+        for seed in [2, 5] {
+            let mut world = World::demo(seed);
+            world.change_biome(Biome::MaintenanceAccess);
+            for on in world.surfaces() {
+                let structure = &world.entities.structures[on];
+                let mut made = Vec::new();
+                let Some(plumber) = plumb(structure, &mut made) else { continue };
+                let (floors, flows) = (&plumber.burrow.floors, &plumber.flows);
+                let mut cables = Vec::new();
+                for (i, run) in plumber.runs.iter().enumerate() {
+                    let Some(floor) = run.floor else { continue };
+                    for part in plumber.free_parts(i) {
+                        for (ends, lanes) in run.pieces(part) {
+                            if lanes & CABLES == 0 {
+                                continue;
+                            }
+                            cables.push((run.along, ends.map(|end| run.spot(end).at)));
+                            // Nobody goes the wrong way. They also cross the street where they come in.
+                            let leads = |floor: usize| {
+                                let (street, entry) = (&floors[floor], flows[floor].entry);
+                                let way = street.along.dot(run.along).signum();
+                                let to = (run.spot(ends[1]).at - street.middle).dot(street.along);
+                                let past = ((to - entry) * way - 0.35).max(0.01);
+                                flows[floor].at(entry + past * way) > 0
+                            };
+                            let end = run.spot(ends[1] - 0.05).at + run.along.perp() * 0.1;
+                            let here = |i: &usize| {
+                                floors[*i].along.dot(run.along).abs() > 0.999
+                                    && floors[*i].contains(end)
+                            };
+                            let is_right =
+                                leads(floor) || (0..floors.len()).filter(here).any(leads);
+                            assert!(is_right, "{on:?} {floor} {ends:?}");
+                        }
+                    }
+                }
+                // Those at the right side of a street, even if they belong to another one that overlaps it.
+                let walls = Vec::from_iter(
+                    plumber.runs.iter().map(|run| (run.along, [run.start, run.end()])),
+                );
+                let beside = |cables: &[(Vec2, [Vec2; 2])], street: &Slat, way: f32| {
+                    let along = street.along * way;
+                    let right = cables.iter().filter(move |(other, [from, _])| {
+                        let off = (*from - street.middle).dot(-along.perp());
+                        other.dot(along) > 0.999 && (off - street.half.y).abs() < 0.1
+                    });
+                    let places =
+                        right.map(|(_, ends)| ends.map(|end| (end - street.middle).dot(along)));
+                    let mut places = Vec::from_iter(places);
+                    places.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                    places
+                };
+                for room in (0..floors.len()).filter(|i| flows[*i].own > 0) {
+                    rooms += 1;
+                    fed += usize::from(plumber.fed.contains(&room));
+                    let mut here = room;
+                    while let Some((street, there, _)) = flows[here].parent {
+                        let entry = flows[street].entry;
+                        let way = (there - entry).signum();
+                        let (mut from, to) = (entry * way, there * way);
+                        let along = beside(&cables, &floors[street], way);
+                        let walls = beside(&walls, &floors[street], way);
+                        // Nothing can hang where streets are open to the side.
+                        let wall = |from: f32, to: f32| {
+                            let on_it = walls
+                                .iter()
+                                .map(|wall| (wall[1].min(to) - wall[0].max(from)).max(0.0));
+                            on_it.sum::<f32>()
+                        };
+                        let mut gap = 0.0_f32;
+                        for [start, end] in along {
+                            gap = gap.max(wall(from, start.min(to)));
+                            from = from.max(end);
+                        }
+                        ways.push((gap.max(wall(from, to)), seed, street, there));
+                        here = street;
+                    }
+                }
+            }
+        }
+        ways.sort_by(|a, b| b.0.total_cmp(&a.0));
+        ways.dedup();
+        let long = ways.iter().filter(|way| way.0 > 3.0).count();
+        println!(
+            "{fed} of {rooms} rooms have a box, {long} of {} gaps are long: {:?}",
+            ways.len(),
+            &ways[..12]
+        );
+        assert!(ways[0].0 < 2.0, "{:?}", ways[0]);
+        assert!(fed * 20 > rooms * 19, "{fed} of {rooms}");
     }
 }
