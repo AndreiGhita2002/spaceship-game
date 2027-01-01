@@ -139,21 +139,6 @@ impl Editor {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("In rooms:");
-            for fitting in Fitting::all() {
-                let hint = match fitting {
-                    Fitting::Station(_) => {
-                        "People stand here to use it. The room becomes handmade."
-                    }
-                    Fitting::Display(_) => {
-                        "Lies on the floor. R turns it. The room becomes handmade."
-                    }
-                    Fitting::Machine(_) => "R turns it. The room becomes handmade.",
-                };
-                tool(ui, Tool::Fitting(fitting), fitting_name(&fitting), hint);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
             ui.label("All rooms:");
             for (handmade, name) in [(false, "Generated"), (true, "Handmade")] {
                 let hint = "On all decks. Each room also has this in its properties.";
@@ -270,6 +255,58 @@ impl Editor {
         }
     }
 
+    /// The room that is open: the selected one, or that of the selected thing that belongs into rooms.
+    fn open_room(&self) -> Option<(usize, usize)> {
+        let plan = &self.document.plan;
+        let id = match self.selection? {
+            Selection::Outline(id) => id,
+            Selection::Object(id @ ObjectId::Fitting { deck, .. }) => {
+                document::outline_at(plan, deck, document::object_place(plan, id)?)?
+            }
+            _ => return None,
+        };
+        match id {
+            OutlineId::Room { deck, room } => Some((deck, room)),
+            _ => None,
+        }
+    }
+
+    /// What belongs into the room that is open, by everything that it can be.
+    fn furniture(&mut self, ui: &mut Ui) {
+        let Some((deck, room)) = self.open_room() else { return };
+        let can_be = &self.document.plan.decks[deck].rooms[room].can_be;
+        let all = Fitting::all().into_iter();
+        let fitting: Vec<Fitting> =
+            all.filter(|f| can_be.iter().any(|choice| choice.kind == f.room())).collect();
+        if fitting.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label("Place in this room:");
+        ui.horizontal_wrapped(|ui| {
+            for fitting in fitting {
+                let hint = match fitting {
+                    Fitting::Station(_) => {
+                        "People stand here to use it. The room becomes handmade."
+                    }
+                    Fitting::Display(_) => {
+                        "Lies on the floor. R turns it. The room becomes handmade."
+                    }
+                    Fitting::Machine(_) => "R turns it. The room becomes handmade.",
+                };
+                let tool = Tool::Fitting(fitting);
+                let name = fitting_name(&fitting);
+                if ui.selectable_label(self.tool == tool, name).on_hover_text(hint).clicked() {
+                    // The room stays open, and R turns what is placed next.
+                    self.select(Selection::Outline(OutlineId::Room { deck, room }));
+                    self.tool = tool;
+                    self.drawing.clear();
+                    self.turns = 0;
+                }
+            }
+        });
+    }
+
     pub fn properties(&mut self, ui: &mut Ui) {
         if self.tool == Tool::Paint {
             return self.materials(ui);
@@ -283,6 +320,7 @@ impl Editor {
             Some(Selection::Object(ObjectId::RoofItem(item))) => self.item_properties(ui, item),
             Some(Selection::Object(id)) => self.object_properties(ui, id),
         }
+        self.furniture(ui);
         let hull = matches!(
             self.selection,
             None | Some(Selection::Outline(OutlineId::Hull) | Selection::Edge(_))

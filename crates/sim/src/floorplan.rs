@@ -6,8 +6,8 @@ use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Display, DisplayKind, MachineKind, MachineSpot, OuterKind, OuterWay, Rect, Roof, Slat, Stairs,
-    StairsKind, StationKind, StationSpot,
+    Display, DisplayKind, MachineKind, MachineSpot, OuterWay, Rect, Roof, Slat, Stairs,
+    StationKind, StationSpot,
 };
 
 /// What a room is for. That decides what is put into it, and how it is decorated.
@@ -295,6 +295,29 @@ impl Fitting {
         ]
     }
 
+    /// Where it usually is. People can put it anywhere.
+    pub fn room(&self) -> RoomKind {
+        match self {
+            Self::Station(station) => match station.kind {
+                StationKind::Helm | StationKind::Radar => RoomKind::Bridge,
+                StationKind::Turret(_) => RoomKind::Gunnery,
+                StationKind::Healer | StationKind::Printer => RoomKind::Medbay,
+                StationKind::Locker => RoomKind::Quarters,
+            },
+            Self::Display(display) => match display.kind {
+                DisplayKind::Telemetry | DisplayKind::ShipMap | DisplayKind::EnvironmentMap => {
+                    RoomKind::Bridge
+                }
+                DisplayKind::GunRadar(_) => RoomKind::Gunnery,
+                DisplayKind::Air => RoomKind::LifeSupport,
+            },
+            Self::Machine(machine) => match machine.kind {
+                MachineKind::LifeSupport => RoomKind::LifeSupport,
+                _ => RoomKind::Engineering,
+            },
+        }
+    }
+
     /// Its middle.
     pub fn at(&self) -> Vec2 {
         self.shape().middle
@@ -452,193 +475,12 @@ pub struct Mount {
     pub at: Vec2,
 }
 
+#[cfg(feature = "files")]
 impl Floorplan {
     /// A freighter with two decks and slanted, partly round sides. Only the bridge, the halls and the
     /// large cargo bay are always the same.
     pub fn demo() -> Self {
-        use {
-            MachineKind::{Camera, Engine, Turret},
-            OpeningKind::*,
-            RoomKind::*,
-        };
-        const BEND: f32 = 0.7;
-        let corner = |x, y| Corner { at: vec2(x, y), bend: 0.0 };
-        let bent = |x, y| Corner { at: vec2(x, y), bend: BEND };
-        let room = |can_be: &[(RoomKind, f32)], outline: &[Corner]| RoomPlan {
-            outline: outline.to_vec(),
-            can_be: can_be
-                .iter()
-                .map(|(kind, weight)| Choice { kind: *kind, weight: *weight })
-                .collect(),
-            finish: None,
-            floor: None,
-            handmade: false,
-        };
-        let open = |kind, x, y, width| Opening { kind, at: vec2(x, y), width };
-        let mount = |kind, x, y| Mount { kind, at: vec2(x, y) };
-        let any =
-            [(LifeSupport, 15.0), (Gunnery, 30.0), (Medbay, 15.0), (Quarters, 20.0), (Cargo, 20.0)];
-
-        let port_stern = [corner(-7.0, -6.5), corner(-7.0, -8.0), corner(-5.0, -12.0)];
-        let starboard_stern = [corner(5.0, -12.0), corner(7.0, -8.0), corner(7.0, -6.5)];
-        // Next to each other at the stern, with a wall in between.
-        let sterns = |x: f32| {
-            let port = [&port_stern[..], &[corner(x, -12.0), corner(x, -6.5)]].concat();
-            let starboard =
-                [&[corner(x, -12.0)], &starboard_stern[..], &[corner(x, -6.5)]].concat();
-            [port, starboard]
-        };
-        let [port, starboard] = sterns(1.8);
-        let mut upper = DeckPlan {
-            rooms: vec![
-                room(
-                    &[(Bridge, 1.0)],
-                    &[bent(7.0, 4.0), corner(3.0, 12.0), bent(-3.0, 12.0), corner(-7.0, 4.0)],
-                ),
-                // From the bridge to the stern, and to the stairs on the starboard side.
-                room(
-                    &[(Corridor, 1.0)],
-                    &[
-                        corner(-1.25, -6.5),
-                        corner(7.0, -6.5),
-                        corner(7.0, 0.5),
-                        corner(1.25, 0.5),
-                        corner(1.25, 4.0),
-                        corner(-1.25, 4.0),
-                    ],
-                ),
-                room(
-                    &any,
-                    &[
-                        corner(-7.0, -1.0),
-                        corner(-1.25, -1.0),
-                        corner(-1.25, 4.0),
-                        corner(-7.0, 4.0),
-                    ],
-                ),
-                room(
-                    &any,
-                    &[
-                        corner(-7.0, -6.5),
-                        corner(-1.25, -6.5),
-                        corner(-1.25, -1.0),
-                        corner(-7.0, -1.0),
-                    ],
-                ),
-                room(
-                    &any,
-                    &[corner(1.25, 0.5), corner(7.0, 0.5), corner(7.0, 4.0), corner(1.25, 4.0)],
-                ),
-                room(&[(Engineering, 60.0), (LifeSupport, 20.0), (Cargo, 20.0)], &port),
-                room(&[(Engineering, 30.0), (LifeSupport, 40.0), (Quarters, 30.0)], &starboard),
-            ],
-            openings: vec![
-                open(Door, 0.0, 4.0, 1.7),
-                open(Door, -1.25, 1.5, 1.7),
-                open(Door, -1.25, -3.5, 1.7),
-                open(Door, 3.0, 0.5, 1.7),
-                open(Door, 0.2, -6.5, 1.7),
-                open(Door, 3.6, -6.5, 1.7),
-                // Behind the pilot, to see what is behind the ship.
-                open(Screen { camera: 0, facing: Vec2::Y }, -4.1, 4.0, 4.4),
-                open(Window, 0.0, 12.0, 4.5),
-                open(Window, 5.7, 8.3, 4.0),
-                open(Window, -5.7, 8.3, 4.0),
-                open(Window, -7.0, 1.5, 2.0),
-                open(Window, 7.0, 1.8, 2.0),
-                open(Window, 7.0, -3.0, 3.0),
-            ],
-            walls: vec![],
-            materials: vec![],
-            mounts: vec![
-                mount(Turret(0), -7.0, -3.5),
-                mount(Turret(1), 7.0, 3.4),
-                mount(Camera(0), 0.0, -12.0),
-            ],
-            props: vec![],
-            fittings: vec![],
-        };
-        // Examples: the floors of the bridge and the hall, and the bow end of the hall.
-        upper.rooms[0].floor = Some(Material::Planks);
-        upper.rooms[1].floor = Some(Material::TreadPlate);
-        for (x, material) in [(1.7, Material::RustSheet), (6.0, Material::StationTiles)] {
-            upper.materials.push(WallMaterial { at: vec2(x, 0.5), facing: Vec2::NEG_Y, material });
-        }
-        let [port, starboard] = sterns(0.7);
-        let lower = DeckPlan {
-            rooms: vec![
-                room(
-                    &[(Cargo, 1.0)],
-                    &[
-                        corner(-7.0, 1.0),
-                        corner(7.0, 1.0),
-                        bent(7.0, 4.0),
-                        corner(3.0, 12.0),
-                        bent(-3.0, 12.0),
-                        corner(-7.0, 4.0),
-                    ],
-                ),
-                room(
-                    &[(Corridor, 1.0)],
-                    &[corner(-1.25, -6.5), corner(7.0, -6.5), corner(7.0, 1.0), corner(-1.25, 1.0)],
-                ),
-                room(
-                    &any,
-                    &[
-                        corner(-7.0, -6.5),
-                        corner(-1.25, -6.5),
-                        corner(-1.25, 1.0),
-                        corner(-7.0, 1.0),
-                    ],
-                ),
-                room(&[(Engineering, 30.0), (LifeSupport, 40.0), (Quarters, 30.0)], &port),
-                room(&[(Engineering, 20.0), (Medbay, 30.0), (Quarters, 50.0)], &starboard),
-            ],
-            openings: vec![
-                open(Door, 1.5, 1.0, 1.8),
-                open(Door, -1.25, -2.5, 1.7),
-                open(Door, -0.3, -6.5, 1.5),
-                open(Door, 2.5, -6.5, 1.7),
-                open(Hatch, 7.0, 2.5, 2.4),
-                open(Window, -7.0, -2.5, 3.0),
-            ],
-            walls: vec![],
-            materials: vec![],
-            mounts: vec![mount(Engine, -3.0, -12.0), mount(Engine, 3.0, -12.0)],
-            props: vec![],
-            fittings: vec![],
-        };
-        let rect = Rect::new(vec2(5.4, -5.1), vec2(6.85, -1.0));
-        let outer =
-            |kind, upper_deck, x, y| OuterWay { kind, upper_deck, at: vec2(x, y), clockwise: true };
-        Self {
-            name: "freighter".into(),
-            outline: vec![
-                corner(-7.0, -8.0),
-                corner(-5.0, -12.0),
-                corner(5.0, -12.0),
-                corner(7.0, -8.0),
-                bent(7.0, 4.0),
-                corner(3.0, 12.0),
-                bent(-3.0, 12.0),
-                corner(-7.0, 4.0),
-            ],
-            hull: WallKind::Reinforced,
-            decks: vec![upper, lower],
-            stairs: vec![
-                Stairs { kind: StairsKind::Stairs, upper_deck: 0, rect, down: Vec2::NEG_Y },
-                // A shortcut from the bridge into the hold.
-                Stairs::ladder(0, vec2(-4.9, 5.6), Vec2::Y),
-            ],
-            outer_ways: vec![
-                // From the hatch up to the roof, with a walkway in between.
-                outer(OuterKind::Stairs, Some(0), 7.0, -0.15),
-                outer(OuterKind::Stairs, None, 7.0, -5.9),
-                outer(OuterKind::Rungs, Some(0), -7.0, -6.2),
-                outer(OuterKind::Rungs, None, -7.0, -6.2),
-            ],
-            roof: Roof::default(),
-            needs: vec![Bridge, Engineering, LifeSupport, Medbay, Quarters, Gunnery, Gunnery],
-        }
+        let file = include_str!("../../../res/ships/freighter.json");
+        Self::from_file(file).expect("the freighter can be read")
     }
 }

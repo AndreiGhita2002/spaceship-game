@@ -887,6 +887,30 @@ fn fitting(name: &str) -> Tool {
 }
 
 #[test]
+fn furniture_is_offered_for_the_room_that_is_open() {
+    let mut stage = Stage::small();
+    (0..3).for_each(|_| _ = stage.frame(Vec::new()));
+    assert!(!stage.shows("Helm") && !stage.shows("Battery") && stage.shows("Crate"));
+    stage.editor.select(Selection::Outline(BRIDGE));
+    assert!(stage.shows("Helm") && stage.shows("Radar map") && !stage.shows("Battery"));
+    stage.press("Helm");
+    assert_eq!(stage.editor.tool, fitting("Helm"));
+    stage.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(stage.editor.selection, Some(Selection::Outline(BRIDGE)), "it is still there");
+    // And then the next one.
+    stage.click(vec2(0.0, 9.0));
+    stage.press("Flight display");
+    stage.click(vec2(0.0, 7.0));
+    assert_eq!(stage.editor.document.plan.decks[0].fittings.len(), 2);
+    // Rooms that can be several things get everything for them.
+    let choice = sim::Choice { kind: RoomKind::Engineering, weight: 1.0 };
+    stage.editor.document.plan.decks[0].rooms[0].can_be.push(choice);
+    assert!(stage.shows("Helm") && stage.shows("Battery") && !stage.shows("Gun controls"));
+    stage.editor.select(Selection::Outline(OutlineId::Hull));
+    assert!(!stage.shows("Place in this room:"));
+}
+
+#[test]
 fn rooms_are_furnished_by_hand() {
     let mut stage = Stage::small();
     stage.editor.tool = fitting("Gun controls");

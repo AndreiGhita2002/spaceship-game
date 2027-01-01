@@ -11,6 +11,9 @@ sim = { path = "../sim" }
 glam.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 
+[dev-dependencies]
+sim = { path = "../sim", features = ["files"] }
+
 # egui decides the version: see the client and the editor.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wgpu = "30"

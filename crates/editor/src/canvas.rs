@@ -113,7 +113,10 @@ impl Editor {
             if self.tool == Tool::Raise { self.finish_part() } else { self.finish_room() }
         }
         let delete = pressed(Key::Delete) || pressed(Key::Backspace);
-        if delete && self.drawing.pop().is_none() {
+        // While furniture is placed in a room, that room is only open.
+        let open =
+            matches!((self.tool, self.selection), (Tool::Fitting(_), Some(Selection::Outline(_))));
+        if delete && self.drawing.pop().is_none() && !open {
             self.delete_selected();
         }
         let turn = pressed(Key::R);

@@ -385,6 +385,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   game only finds the first. None of them know about egui. `tests.rs` uses the whole editor with a pretended mouse (`headless.rs`).
 - Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
+- What belongs into certain rooms (`Fitting::room`) is offered on the right while such a room is open (`Editor::furniture`), and everything else on the left.
 - Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
 - Before a click, `Editor::canvas` places the thing in a copy of the floorplan, and draws only that with `Brush::object`, faintly. So new tools get a
   preview once `place` and `Brush::object` know them. R turns it (`Editor::turns`).
