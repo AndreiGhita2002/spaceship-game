@@ -345,7 +345,7 @@ impl World {
         let off = Vec2::from_angle(rng.range(0.0, TAU)) * rng.unit() * distance * VAGUE;
         let nav = &self.entities.structures[at.on].nav;
         // Not on the other side of a wall.
-        at.at(nav.walk(at.point(), off, self.gates(at.on)))
+        at.at(nav.walk(at.point(), off, &self.gates(at.on)))
     }
 
     /// What someone makes of all that. The input doesn't matter for where they go if they are calm.
@@ -423,7 +423,7 @@ impl World {
         let next = self.walk(place, mind.heading * DT);
         let went = self.position(next).distance(self.position(place));
         if went < speed * DT * 0.5 {
-            let (nav, gates) = (&self.entities.structures[place.on].nav, self.gates(place.on));
+            let (nav, gates) = (&self.entities.structures[place.on].nav, &self.gates(place.on));
             // The end of the way, so they went to one of the sides.
             let ahead = mind.heading / speed;
             let room =
@@ -447,7 +447,7 @@ impl World {
         let here = self.entities.places[person];
         // Those who couldn't get there look around where they are.
         let from = mind.suspect.filter(|_| !mind.route.falls_short()).unwrap_or(here);
-        let (nav, gates) = (&self.entities.structures[from.on].nav, self.gates(from.on));
+        let (nav, gates) = (&self.entities.structures[from.on].nav, &self.gates(from.on));
         let seed =
             self.seed ^ mind.news ^ (u64::from(person.0) << 32) ^ (u64::from(mind.tries) << 24);
         let (mut rng, mut space) = (Rng(seed), None);

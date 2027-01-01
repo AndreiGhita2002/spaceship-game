@@ -28,6 +28,8 @@ pub struct Editor {
     pub deck: usize,
     pub selection: Option<Selection>,
     pub tool: Tool,
+    /// How often things are turned by 90 degrees before they are placed.
+    pub turns: u8,
     pub drag: Option<Drag>,
     /// The next click on a camera is for the selected screen.
     pub binding: bool,
@@ -143,6 +145,7 @@ impl Editor {
             deck: 0,
             selection: None,
             tool: Tool::Select,
+            turns: 0,
             drag: None,
             binding: false,
             bending: None,
@@ -447,6 +450,8 @@ impl Editor {
             }
             if self.mode == Mode::Game {
                 ui.checkbox(&mut self.ship_view.roof, "Roof");
+                ui.checkbox(&mut self.ship_view.full_bright, "Full brightness")
+                    .on_hover_text("Lights everything the same, unlike in the game");
             }
             if self.mode != Mode::Plan {
                 let seed = &mut self.evaluation.seed;

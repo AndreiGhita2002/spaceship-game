@@ -74,13 +74,13 @@ impl Plan {
     /// The floor of the roof at exactly this place, and its height.
     pub(crate) fn roof_floor(&self, pos: Vec2) -> Option<(NavPoint, f32)> {
         let (height, _) = self.roof.as_ref()?.at(pos)?;
-        let point = self.nav.floor_at(pos.extend(height), MAX_STEP, Gates::CLOSED)?;
+        let point = self.nav.floor_at(pos.extend(height), MAX_STEP, &Gates::CLOSED)?;
         (point.deck == Layout::ROOF).then_some((point, height))
     }
 
     /// The highest floor under a point, and its height. Nobody falls through the roof: where there is no floor on it,
     /// they get to the closest one.
-    pub(crate) fn floor_below(&self, pos: Vec3, gates: Gates) -> Option<(NavPoint, f32)> {
+    pub(crate) fn floor_below(&self, pos: Vec3, gates: &Gates) -> Option<(NavPoint, f32)> {
         let height =
             self.roof.as_ref().and_then(|roof| roof.at(pos.xy())).map(|(height, _)| height);
         if height.is_some_and(|height| pos.z > height - 0.3) {
@@ -167,7 +167,7 @@ impl World {
         let from = self.entities.places[person];
         let dir = dir.try_normalize().filter(|_| from.deck == Layout::ROOF)?;
         let structure = &self.entities.structures[from.on];
-        let start = structure.nav.walk(from.point(), dir * 0.3, Gates::CLOSED);
+        let start = structure.nav.walk(from.point(), dir * 0.3, &Gates::CLOSED);
         let went = (start.pos - from.pos).dot(dir);
         if went > 0.2 {
             return None;

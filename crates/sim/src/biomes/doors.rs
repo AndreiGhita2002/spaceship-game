@@ -10,7 +10,7 @@ use super::{
     rooms::{WALL, overlap},
     streets::MAIN,
 };
-use crate::{DoorStyle, Gates, Rng, Slat, StreetDoor, burrow::around, doors::POST, grid::Grid};
+use crate::{DoorStyle, Rng, Slat, StreetDoor, burrow::around, doors::POST, grid::Grid};
 
 /// How likely there is a door: where a street reaches a dock, at a room, and where a side street leaves a main one.
 /// Special rooms always have one.
@@ -79,7 +79,6 @@ pub(super) fn place(map: &Passages, network: &Network, rng: &mut Rng) -> Vec<Str
             }
         }
     }
-    plan.doors.truncate(Gates::MAX);
     plan.doors
 }
 
@@ -143,7 +142,6 @@ mod tests {
             let networks = map.networks();
             assert_eq!(networks.len(), map.doors.len());
             for (network, doors) in networks.iter().zip(&map.doors) {
-                assert!(doors.len() < Gates::MAX, "{seed}: some are missing");
                 let openings: Vec<Vec2> =
                     network.docks.iter().map(|i| map.streets.docks[*i].opening).collect();
                 let heavy = || doors.iter().filter(|door| door.style == DoorStyle::Heavy);

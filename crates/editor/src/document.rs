@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use glam::{Vec2, vec2};
 use sim::{
-    Corner, DeckPlan, Floorplan, MachineKind, OpeningKind, OuterWay, RoomKind, RoomPlan, Slat,
-    Stairs, StairsKind, WallKind,
+    Corner, DeckPlan, Fitting, Floorplan, MachineKind, Opening, OpeningKind, OuterWay, RoomKind,
+    RoomPlan, Slat, Stairs, StairsKind, WallKind,
 };
 
 use crate::{
@@ -49,6 +49,11 @@ pub enum ObjectId {
         deck: usize,
         index: usize,
     },
+    /// Stations, displays and machines in rooms.
+    Fitting {
+        deck: usize,
+        index: usize,
+    },
     Stairs(usize),
     /// Rungs or stairs on the outside.
     Outer(usize),
@@ -89,6 +94,7 @@ impl Selection {
                 | ObjectId::Wall { deck, .. }
                 | ObjectId::Mount { deck, .. }
                 | ObjectId::Prop { deck, .. }
+                | ObjectId::Fitting { deck, .. }
                 | ObjectId::Material { deck, .. },
             ) => Some(deck),
             Self::Object(ObjectId::Stairs(_) | ObjectId::Outer(_) | ObjectId::RoofItem(_)) => None,
@@ -465,6 +471,7 @@ pub fn add_room(plan: &mut Floorplan, deck: usize, points: &[Vec2]) -> Option<us
         can_be: Vec::new(),
         finish: None,
         floor: None,
+        handmade: false,
     });
     stitch(plan, deck);
     Some(plan.decks[deck].rooms.len() - 1)
@@ -502,6 +509,10 @@ pub fn move_room(plan: &mut Floorplan, deck: usize, room: usize, by: Vec2) {
     deck.rooms[room].outline.iter_mut().for_each(|corner| step(&mut corner.at));
     let props = deck.props.iter_mut().map(|prop| &mut prop.shape.middle);
     props.filter(|at| geometry::contains(&polygon, **at)).for_each(step);
+    for fitting in deck.fittings.iter_mut().filter(|f| geometry::contains(&polygon, f.at())) {
+        fitting.move_to(tidy(fitting.at() + by));
+        tidy_fitting(fitting);
+    }
     deck.openings.iter_mut().map(|o| &mut o.at).filter(|at| own(**at)).for_each(step);
     deck.walls.iter_mut().map(|w| &mut w.at).filter(|at| own(**at)).for_each(step);
     let materials = deck.materials.iter_mut().filter(|m| faces_into(&old, m.at, m.facing));
@@ -546,6 +557,16 @@ pub fn mirror_room(plan: &mut Floorplan, deck: usize, room: usize) -> Option<usi
         let Slat { middle, along, half } = prop.shape;
         sim::Prop { shape: Slat { middle: flip(middle), along: flip(along), half }, ..prop }
     }));
+    let mut fittings = floor.fittings.clone();
+    fittings.retain(|fitting| geometry::contains(&polygon, fitting.at()));
+    for mut fitting in fittings {
+        fitting.move_to(flip(fitting.at()));
+        if let Fitting::Machine(machine) = &mut fitting {
+            machine.shape.along = flip(machine.shape.along);
+        }
+        add_fitting(plan, deck, fitting);
+    }
+    let floor = &mut plan.decks[deck];
     let mut openings = floor.openings.clone();
     openings.retain(|o| is_on(&old, o.at));
     for mut opening in openings {
@@ -693,6 +714,12 @@ pub fn span_at(plan: &Floorplan, deck: usize, at: Vec2) -> Option<Span> {
     Some(Span { edge, ends, spot })
 }
 
+/// How wide an opening is in the game: hatches get narrower in short walls.
+pub fn opening_width(plan: &Floorplan, deck: usize, opening: &Opening) -> f32 {
+    let span = span_at(plan, deck, opening.at).filter(|span| span.edge.is_straight());
+    span.and_then(|span| opening.fitted(span.length())).unwrap_or(opening.width)
+}
+
 /// The closest place on a wall, or only on the hull.
 pub fn closest_wall(plan: &Floorplan, deck: usize, hull_only: bool, to: Vec2) -> Vec2 {
     edges(plan, deck)
@@ -720,6 +747,9 @@ pub fn object_place(plan: &Floorplan, id: ObjectId) -> Option<Vec2> {
         ObjectId::Mount { deck, index } => plan.decks.get(deck)?.mounts.get(index).map(|m| m.at),
         ObjectId::Prop { deck, index } => {
             plan.decks.get(deck)?.props.get(index).map(|p| p.shape.middle)
+        }
+        ObjectId::Fitting { deck, index } => {
+            plan.decks.get(deck)?.fittings.get(index).map(Fitting::at)
         }
         ObjectId::Stairs(index) => plan.stairs.get(index).map(|s| s.rect.center()),
         ObjectId::Outer(index) => plan.outer_ways.get(index).map(|way| way.at),
@@ -750,6 +780,11 @@ pub fn move_object(plan: &mut Floorplan, id: ObjectId, to: Vec2) {
             plan.decks[deck].mounts[index].at = closest_wall(plan, deck, true, to);
         }
         ObjectId::Prop { deck, index } => plan.decks[deck].props[index].shape.middle = to,
+        ObjectId::Fitting { deck, index } => {
+            let fitting = &mut plan.decks[deck].fittings[index];
+            fitting.move_to(to);
+            tidy_fitting(fitting);
+        }
         ObjectId::Stairs(index) => {
             let rect = &mut plan.stairs[index].rect;
             let half = rect.size() * 0.5;
@@ -775,11 +810,44 @@ pub fn remove_object(plan: &mut Floorplan, id: ObjectId) {
         ObjectId::Wall { deck, index } => _ = plan.decks[deck].walls.remove(index),
         ObjectId::Mount { deck, index } => _ = plan.decks[deck].mounts.remove(index),
         ObjectId::Prop { deck, index } => _ = plan.decks[deck].props.remove(index),
+        ObjectId::Fitting { deck, index } => _ = plan.decks[deck].fittings.remove(index),
         ObjectId::Stairs(index) => _ = plan.stairs.remove(index),
         ObjectId::Outer(index) => _ = plan.outer_ways.remove(index),
         ObjectId::RoofItem(index) => _ = plan.roof.items.remove(index),
         ObjectId::Material { deck, index } => _ = plan.decks[deck].materials.remove(index),
     }
+}
+
+fn tidy_fitting(fitting: &mut Fitting) {
+    if let Fitting::Display(display) = fitting {
+        let sim::Rect { min, max } = display.rect;
+        display.rect = sim::Rect { min: tidy(min), max: tidy(max) };
+    }
+}
+
+/// The numbers of all turrets, on all decks.
+pub fn turrets(plan: &Floorplan) -> impl Iterator<Item = u8> {
+    plan.decks.iter().flat_map(|deck| &deck.mounts).filter_map(|mount| match mount.kind {
+        MachineKind::Turret(number) => Some(number),
+        _ => None,
+    })
+}
+
+/// Seats and displays of turrets go to the first one without such a thing, or else to the first one.
+pub fn add_fitting(plan: &mut Floorplan, deck: usize, mut fitting: Fitting) -> usize {
+    let all: Vec<Fitting> = plan.decks.iter().flat_map(|deck| &deck.fittings).copied().collect();
+    let same = std::mem::discriminant(&fitting);
+    if let Some(number) = fitting.turret() {
+        let taken = |turret: &u8| {
+            let mut others = all.iter().copied().filter(|f| std::mem::discriminant(f) == same);
+            others.any(|mut other| other.turret().is_some_and(|number| *number == *turret))
+        };
+        let free = turrets(plan).find(|turret| !taken(turret));
+        *number = free.or(turrets(plan).next()).unwrap_or(0);
+    }
+    tidy_fitting(&mut fitting);
+    plan.decks[deck].fittings.push(fitting);
+    plan.decks[deck].fittings.len() - 1
 }
 
 /// Of the usual size for their kind.
@@ -800,6 +868,11 @@ pub fn turn_object(plan: &mut Floorplan, id: ObjectId) {
         ObjectId::Prop { deck, index } => {
             let along = &mut plan.decks[deck].props[index].shape.along;
             *along = along.perp();
+        }
+        ObjectId::Fitting { deck, index } => {
+            let fitting = &mut plan.decks[deck].fittings[index];
+            fitting.turn();
+            tidy_fitting(fitting);
         }
         ObjectId::Stairs(index) => {
             let stairs = &mut plan.stairs[index];
@@ -880,7 +953,7 @@ pub fn bind(plan: &mut Floorplan, screen: ObjectId, number: u8) {
     }
 }
 
-/// Gives a camera or turret another number, and its screens too. If something else has that number, they
+/// Gives a camera or turret another number, and its screens or seats too. If something else has that number, they
 /// are swapped.
 pub fn renumber(plan: &mut Floorplan, deck: usize, index: usize, new: MachineKind) {
     let old = std::mem::replace(&mut plan.decks[deck].mounts[index].kind, new);
@@ -900,6 +973,16 @@ pub fn renumber(plan: &mut Floorplan, deck: usize, index: usize, new: MachineKin
         ours.into_iter().for_each(|screen| bind(plan, screen, new));
         if other.is_some() {
             theirs.into_iter().for_each(|screen| bind(plan, screen, old));
+        }
+    }
+    if let (MachineKind::Turret(old), MachineKind::Turret(new)) = (old, new) {
+        let fittings = plan.decks.iter_mut().flat_map(|deck| &mut deck.fittings);
+        for number in fittings.filter_map(Fitting::turret) {
+            if *number == old {
+                *number = new;
+            } else if *number == new && other.is_some() {
+                *number = old;
+            }
         }
     }
     if let Some((deck, index)) = other {

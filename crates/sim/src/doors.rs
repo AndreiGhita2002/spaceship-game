@@ -168,7 +168,7 @@ impl DoorKind {
 pub struct Door {
     pub kind: DoorKind,
     /// Its number in the navmesh.
-    pub gate: u16,
+    pub gate: u32,
     /// Is it opening or open, or closing or closed?
     pub opening: bool,
     /// 0 is closed, 1 is open.
@@ -176,7 +176,7 @@ pub struct Door {
 }
 
 impl Door {
-    pub fn new(kind: DoorKind, gate: u16) -> Self {
+    pub fn new(kind: DoorKind, gate: u32) -> Self {
         Self { kind, gate, opening: false, open: 0.0 }
     }
 

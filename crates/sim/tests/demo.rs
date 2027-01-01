@@ -1781,7 +1781,7 @@ fn the_bridge_has_screens_instead_of_windows() {
     // And people can get there.
     let structure = &world.entities.structures[world.ship_id()];
     let [from, to] = [world.entities.places[me].pos, helm.pos].map(|pos| NavPoint { deck: 0, pos });
-    assert!(structure.nav.path(from, to, Gates::CLOSED).is_some());
+    assert!(structure.nav.path(from, to, &Gates::CLOSED).is_some());
 }
 
 #[test]
@@ -2251,7 +2251,7 @@ fn every_station_can_be_reached_and_only_from_its_own_room() {
         world.entities.places[me] = place;
         assert_eq!(world.in_reach(me).map(|(entity, _)| entity), Some(station));
         let spawn = world.spawn.point();
-        assert!(world.structure().nav.path(spawn, place.point(), world.gates(ship)).is_some());
+        assert!(world.structure().nav.path(spawn, place.point(), &world.gates(ship)).is_some());
         // Not through walls, for those that move people or their things.
         let kind = world.entities.stations[station].kind;
         if matches!(kind, StationKind::Healer | StationKind::Printer | StationKind::Locker) {

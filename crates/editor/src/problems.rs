@@ -3,13 +3,14 @@
 
 use glam::Vec2;
 use sim::{
-    Choice, Floorplan, MachineKind, Opening, OpeningKind, RoomKind, StairsKind, WALL_THICKNESS,
+    Choice, Fitting, Floorplan, MachineKind, Opening, OpeningKind, RoomKind, StairsKind,
+    WALL_THICKNESS,
 };
 
 use crate::{
-    document::{ObjectId, OutlineId, Selection, cameras, edges, span_at},
+    document::{ObjectId, OutlineId, Selection, cameras, edges, opening_width, span_at, turrets},
     geometry::{self, SAME},
-    panels::opening_name,
+    panels::{fitting_name, opening_name},
 };
 
 /// Sharing less than this is not worth mentioning, in square metres.
@@ -43,9 +44,6 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
         for (room, plan) in floor.rooms.iter().enumerate() {
             let at = Some(Selection::Outline(OutlineId::Room { deck, room }));
             let name = format!("Room {room} on deck {deck}");
-            if plan.can_be.is_empty() {
-                add(format!("{name} can't be anything"), at);
-            }
             let shape = &shapes[room];
             if let Some(mistake) = mistake(&plan.outline, shape) {
                 add(format!("{name} {mistake}"), at);
@@ -88,7 +86,7 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
                 add(format!("{name} is not in the hull"), at);
             } else if hatch && !on.iter().any(|(_, edge)| straight(edge)) {
                 add(format!("{name} is not in a straight wall along X or Y"), at);
-            } else if span.edge.is_straight() && opening.width > span.length() + SAME {
+            } else if span.edge.is_straight() && opening.fitted(span.length()).is_none() {
                 add(format!("{name} is wider than its wall"), at);
             }
             if let OpeningKind::Screen { camera, facing } = opening.kind {
@@ -100,12 +98,13 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
                 }
             }
             // The game would move them apart from corners, but not from each other.
+            let width = |opening: &Opening| opening_width(plan, deck, opening);
             let crowded = |other: &Opening| {
                 let near = |at| span.edge.closest(at).distance < SAME;
                 let apart = other.at.distance(opening.at);
                 near(other.at)
                     && near(opening.at)
-                    && apart < (other.width + opening.width) * 0.5 - SAME
+                    && apart < (width(other) + width(opening)) * 0.5 - SAME
             };
             if floor.openings[..index].iter().any(crowded) {
                 add(format!("{name} overlaps with another one"), at);
@@ -124,6 +123,26 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
                     }
                 }
                 kind => add(format!("{kind:?} can't be on the outside"), at),
+            }
+        }
+
+        for (index, mut fitting) in floor.fittings.iter().copied().enumerate() {
+            let at = Some(Selection::Object(ObjectId::Fitting { deck, index }));
+            let name = format!("{} {index} on deck {deck}", fitting_name(&fitting));
+            if !fitting.shape().corners().iter().all(|c| geometry::contains(&hull, *c)) {
+                add(format!("{name} sticks out of the hull"), at);
+            }
+            let Some(number) = fitting.turret().copied() else { continue };
+            if !turrets(plan).any(|turret| turret == number) {
+                add(format!("{name} is for turret {number}, which isn't there"), at);
+            }
+            let before = plan.decks[..deck].iter().flat_map(|d| &d.fittings);
+            let mut before = before.chain(&floor.fittings[..index]).copied();
+            let is_seat = |f: &Fitting| matches!(f, Fitting::Station(_));
+            if is_seat(&fitting)
+                && before.any(|mut f| is_seat(&f) && f.turret().is_some_and(|n| *n == number))
+            {
+                add(format!("{name} is not the only one for turret {number}"), at);
             }
         }
 
@@ -211,12 +230,13 @@ fn mistake(outline: &[sim::Corner], polygon: &[Vec2]) -> Option<&'static str> {
 fn unmet_needs(plan: &Floorplan) -> Vec<RoomKind> {
     let rooms: Vec<&[Choice]> =
         plan.decks.iter().flat_map(|d| &d.rooms).map(|r| &r.can_be[..]).collect();
+    let needs = plan.needs_from_rooms();
     // Which need each room is for.
     let mut taken = vec![None; rooms.len()];
     let place = |need: usize, taken: &mut Vec<Option<usize>>| {
-        find_room(&plan.needs, &rooms, need, taken, &mut vec![false; rooms.len()])
+        find_room(&needs, &rooms, need, taken, &mut vec![false; rooms.len()])
     };
-    (0..plan.needs.len()).filter(|n| !place(*n, &mut taken)).map(|n| plan.needs[n]).collect()
+    (0..needs.len()).filter(|n| !place(*n, &mut taken)).map(|n| needs[n]).collect()
 }
 
 /// Gives a need a room, if necessary by moving others.
@@ -287,6 +307,16 @@ mod tests {
         assert!(open(0, 4.0, 0.0).contains("Door 0 on deck 0 is not in a wall"));
         assert!(open(3, 1.0, 0.0).contains("not in the hull"));
         assert!(after(|p| p.decks[0].openings[1].width = 19.0).contains("wider than its wall"));
+        // Hatches fit themselves into short walls, but not into any.
+        let hatch = |length: f32| {
+            after(move |p| {
+                let on_edge = Corner { at: vec2(7.0, -12.0 + length), bend: 0.0 };
+                p.outline.insert(2, on_edge);
+                p.decks[0].openings[3].at.y = -11.5;
+            })
+        };
+        assert!(!hatch(1.5).contains("wider than its wall"));
+        assert!(hatch(1.2).contains("wider than its wall"));
         let twice = |p: &mut Floorplan| {
             let door = p.decks[0].openings[1];
             p.decks[0].openings.push(door);
@@ -325,6 +355,7 @@ mod tests {
             p.decks[0].rooms[1].can_be = vec![Choice { kind: Cargo, weight: 1.0 }];
         };
         assert_eq!(after(more), "");
-        assert!(after(|p| p.decks[0].rooms[1].can_be.clear()).contains("can't be anything"));
+        // Then it is a corridor.
+        assert_eq!(after(|p| p.decks[0].rooms[1].can_be.clear()), "");
     }
 }

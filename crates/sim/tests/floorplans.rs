@@ -127,6 +127,169 @@ fn mistakes_in_floorplans_are_found() {
 }
 
 #[test]
+fn corridors_and_rooms_for_later_systems_are_empty() {
+    for kind in [None, Some(RoomKind::EmptySystem)] {
+        stays_empty(kind);
+    }
+}
+
+/// Without any choice, it has to become a corridor.
+fn stays_empty(kind: Option<RoomKind>) {
+    let mut plan = Floorplan::demo();
+    let cargo = plan.decks[0].rooms.iter().position(|room| {
+        room.can_be.len() > 1 && !room.can_be.iter().any(|c| c.kind == RoomKind::Corridor)
+    });
+    let number = cargo.unwrap();
+    plan.decks[0].rooms[number].can_be =
+        kind.into_iter().map(|kind| sim::Choice { kind, weight: 1.0 }).collect();
+    assert_eq!(plan.problem(), None);
+    #[cfg(feature = "files")]
+    assert_eq!(Floorplan::from_file(&plan.to_file()).as_ref(), Ok(&plan));
+    assert!(plan.walls().is_ok());
+    for seed in 0..5 {
+        let ship = plan.build(seed).unwrap();
+        let deck = &ship.decks[0];
+        let room = &deck.rooms[number];
+        assert_eq!(room.kind, kind.unwrap_or(RoomKind::Corridor));
+        let inside = |at| deck.room_at(at) == Some(room);
+        assert!(deck.lights.iter().any(|light| inside(*light)));
+        assert!(!deck.stations.iter().any(|station| inside(station.pos)));
+        assert!(!deck.props.iter().any(|prop| inside(prop.shape.middle)));
+    }
+}
+
+#[test]
+fn only_what_was_placed_by_hand_is_there() {
+    use sim::{DisplayKind, Fitting, StationSpot};
+    let mut plan = Floorplan::demo();
+    let mut helm = Fitting::all()[0];
+    helm.move_to(vec2(0.0, 7.0));
+    let mut map = *Fitting::all()
+        .iter()
+        .find(|f| matches!(f, Fitting::Display(display) if display.kind == DisplayKind::ShipMap))
+        .unwrap();
+    map.move_to(vec2(-3.0, 8.0));
+    map.turn();
+    assert!((map.shape().half - vec2(1.3, 1.5)).length() < 1e-5);
+    plan.decks[0].fittings = vec![helm, map];
+    plan.decks[0].rooms[0].handmade = true;
+    let count = |plan: &Floorplan| {
+        let ship = plan.build(1).unwrap();
+        let all = |deck: &sim::Deck| (deck.stations.len(), deck.displays.len());
+        (all(&ship.decks[0]), ship.decks.iter().map(|d| d.props.len()).sum::<usize>(), ship)
+    };
+    // Only the bridge is left alone by the generator.
+    let (_, props, ship) = count(&plan);
+    let inside = |at| ship.decks[0].room_at(at).is_some_and(|room| room.kind == RoomKind::Bridge);
+    let stations = ship.decks[0].stations.iter().filter(|s| inside(s.pos));
+    let helm = StationSpot { kind: StationKind::Helm, pos: vec2(0.0, 7.0) };
+    assert_eq!(stations.copied().collect::<Vec<_>>(), [helm]);
+    assert_eq!(ship.decks[0].displays.iter().filter(|d| inside(d.rect.center())).count(), 1);
+    assert!(props > 0 && ship.decks[1].stations.len() + ship.decks[0].stations.len() > 3);
+
+    // In a generated room, the rest is put around what is there.
+    let mut mixed = plan.clone();
+    mixed.decks[0].rooms[0].handmade = false;
+    let mut air = Fitting::all()[9];
+    air.move_to(vec2(-4.0, 6.5));
+    mixed.decks[0].fittings = vec![air];
+    let ship = mixed.build(1).unwrap();
+    let displays: Vec<_> =
+        ship.decks[0].displays.iter().filter(|d| inside(d.rect.center())).collect();
+    assert_eq!(displays.len(), 4);
+    for (i, a) in displays.iter().enumerate() {
+        for b in &displays[..i] {
+            let apart = a.rect.min.cmpge(b.rect.max).any() || b.rect.min.cmpge(a.rect.max).any();
+            assert!(apart, "{a:?} {b:?}");
+        }
+    }
+
+    plan.decks.iter_mut().flat_map(|deck| &mut deck.rooms).for_each(|room| room.handmade = true);
+    let (things, props, ship) = count(&plan);
+    assert_eq!((things, props), ((1, 1), 0));
+    assert!(ship.decks.iter().all(|deck| deck.lights.len() >= deck.rooms.len()));
+    // Lockers work, and are used from the side that is in the room.
+    for along in [Vec2::X, Vec2::NEG_X] {
+        let shape = sim::Slat { middle: vec2(0.0, 4.5), along, half: vec2(0.5, 0.3) };
+        plan.decks[0].props = vec![sim::Prop { kind: sim::PropKind::Locker, shape }];
+        let (.., ship) = count(&plan);
+        let locker = ship.decks[0].stations.iter().find(|s| s.kind == StationKind::Locker);
+        assert!((locker.unwrap().pos - vec2(0.0, 5.35)).length() < 1e-4);
+    }
+}
+
+#[test]
+fn hatches_get_narrower_in_short_walls() {
+    // The edge of a room cuts the hull next to the corner at y = 4.
+    let with = |length: f32| {
+        let corner = |x, y| sim::Corner { at: vec2(x, y), bend: 0.0 };
+        let square = |x: f32, from: f32, to: f32| {
+            vec![corner(-x, from), corner(x, from), corner(x, to), corner(-x, to)]
+        };
+        let room = |outline| sim::RoomPlan {
+            outline,
+            can_be: vec![],
+            finish: None,
+            floor: None,
+            handmade: false,
+        };
+        let split = 4.0 - length;
+        let opening = |kind, at, width| sim::Opening { kind, at, width };
+        let deck = sim::DeckPlan {
+            rooms: vec![room(square(4.0, -4.0, split)), room(square(4.0, split, 4.0))],
+            openings: vec![
+                opening(OpeningKind::Hatch, vec2(4.0, 3.5), 2.6),
+                opening(OpeningKind::Door, vec2(0.0, split), 1.8),
+            ],
+            ..Default::default()
+        };
+        Floorplan { outline: square(4.0, -4.0, 4.0), decks: vec![deck], ..Floorplan::default() }
+    };
+    for (length, width) in [(1.5, 1.5), (2.0, 2.0), (3.5, 2.6)] {
+        let ship = with(length).build(1).unwrap();
+        let hatch = ship.decks[0].hatches[0];
+        assert!((hatch.rect.size().y - width).abs() < 1e-3, "{hatch:?}");
+        assert!(hatch.rect.max.y < 4.001 && hatch.rect.min.y > 4.0 - length - 0.001);
+        // From the middle of the ship down the ramp and back.
+        let nav = ship.nav_mesh();
+        let spot = |pos| nav.nearest(sim::NavPoint { deck: 0, pos });
+        let (inside, ramp) = (spot(Vec2::ZERO), hatch.ramp().center());
+        let ramp = sim::NavPoint { deck: 0, pos: ramp };
+        let way = nav.path(inside, ramp, &sim::Gates::OPEN).unwrap();
+        assert!(way.last().unwrap().pos.distance(ramp.pos) < 1e-3, "{length}: {way:?}");
+    }
+    assert!(with(1.2).build(1).err().unwrap().contains("wider than its wall"));
+}
+
+/// Some of them have so many pieces of floor that these are looked up in another way.
+#[test]
+fn every_ship_can_be_in_a_world() {
+    for seed in 0..40 {
+        let ship = Floorplan::demo().build(seed).unwrap();
+        World::with_ship(seed, ship).step(&Default::default());
+    }
+}
+
+#[test]
+fn seats_and_displays_need_their_turret() {
+    use sim::{Fitting, StationSpot};
+    let mut plan = Floorplan::demo();
+    let seat =
+        |number, pos| Fitting::Station(StationSpot { kind: StationKind::Turret(number), pos });
+    plan.decks[0].fittings = vec![seat(1, vec2(4.0, 2.0))];
+    for seed in 0..5 {
+        let ship = plan.build(seed).unwrap();
+        let stations = ship.decks.iter().flat_map(|deck| &deck.stations);
+        let seats = stations.filter(|s| s.kind == StationKind::Turret(1)).count();
+        assert_eq!(seats, 1, "the generator makes no second one");
+    }
+    plan.decks[0].fittings = vec![seat(7, vec2(4.0, 2.0))];
+    assert!(plan.problem().unwrap().contains("turret 7"));
+    plan.decks[0].fittings = vec![seat(1, vec2(14.0, 2.0))];
+    assert!(plan.problem().unwrap().contains("sticks out"));
+}
+
+#[test]
 fn people_can_walk_through_the_whole_ship() {
     let ship = Floorplan::demo().build(3).unwrap();
     let nav = ship.nav_mesh();
@@ -135,7 +298,7 @@ fn people_can_walk_through_the_whole_ship() {
     for (deck, floor) in ship.decks.iter().enumerate() {
         for light in &floor.lights {
             let to = nav.nearest(NavPoint { deck, pos: *light });
-            assert!(nav.path(start, to, sim::Gates::CLOSED).is_some(), "{to:?}");
+            assert!(nav.path(start, to, &sim::Gates::CLOSED).is_some(), "{to:?}");
         }
     }
 }
@@ -268,6 +431,9 @@ fn files_of_older_versions_can_still_be_read() {
     let plan = Floorplan::from_file(include_str!("files/floorplan-3.json")).unwrap();
     now.roof.clone_from(&plan.roof);
     assert!(plan == now && !plan.roof.parts.is_empty());
+    // Everything but fittings.
+    let plan = Floorplan::from_file(include_str!("files/floorplan-4.json")).unwrap();
+    assert_eq!(plan, Floorplan::demo());
 }
 
 #[test]

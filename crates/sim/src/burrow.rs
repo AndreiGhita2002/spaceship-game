@@ -146,7 +146,6 @@ impl Burrow {
     }
 
     pub(crate) fn nav_mesh(&self) -> NavMesh {
-        debug_assert!(self.doors.len() <= Gates::MAX, "too many doors");
         let polygon = |shape: &[Vec2]| NavPolygon {
             deck: 0,
             gates: Vec::new(),
@@ -172,9 +171,9 @@ impl Burrow {
                 ..shape
             };
             let swings = (swing > 0.0).then(|| (part(reach + swing, swing), Vec::new(), beside));
-            [(part(0.0, reach), vec![i as u16], beside)].into_iter().chain(swings)
+            [(part(0.0, reach), vec![i as u32], beside)].into_iter().chain(swings)
         });
-        let doors: Vec<(Slat, Vec<u16>, f32)> = doors.collect();
+        let doors: Vec<(Slat, Vec<u32>, f32)> = doors.collect();
         let all: Vec<Slat> =
             doors.iter().map(|door| door.0).chain(platforms).chain(floors).collect();
         let grid = Grid::new(&Vec::from_iter(all.iter().map(around)));
@@ -226,7 +225,7 @@ impl Grounds {
     }
 
     /// Where someone gets to. `leaves` are doors that are open but still somewhere.
-    pub fn walk(&self, from: Vec2, step: Vec2, gates: Gates, leaves: &[Slat]) -> Vec2 {
+    pub fn walk(&self, from: Vec2, step: Vec2, gates: &Gates, leaves: &[Slat]) -> Vec2 {
         /// Shorter than `CLOSEST`, so that nobody gets to the other side of a wall.
         const PART: f32 = 0.1;
         let count = (step.length() / PART).ceil();
@@ -234,7 +233,7 @@ impl Grounds {
         let reach = step.length() + CLOSEST * 2.0;
         let doors = self.doors.iter().enumerate();
         let shut =
-            doors.filter(|(i, door)| !gates.is_open(*i as u16) && door.distance(from) < reach);
+            doors.filter(|(i, door)| !gates.is_open(*i as u32) && door.distance(from) < reach);
         let leaves = leaves.iter().filter(|leaf| leaf.distance(from) < reach);
         let shut: Vec<Slat> = shut.map(|(_, door)| door).chain(leaves).copied().collect();
         for _ in 0..count as usize {

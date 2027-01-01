@@ -5,6 +5,7 @@ mod body;
 mod burrow;
 mod cells;
 mod climb;
+mod corridors;
 pub mod creatures;
 mod damage;
 mod debris;
@@ -65,8 +66,8 @@ pub use doors::{Door, DoorKind, DoorStyle, StreetDoor};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
 pub use floorplan::{
-    Choice, Corner, DeckPlan, Finish, FloorKind, Floorplan, LightKind, Material, Mount, Opening,
-    OpeningKind, Prop, PropKind, RoomKind, RoomPlan, WallChoice, WallKind, WallMaterial,
+    Choice, Corner, DeckPlan, Finish, Fitting, FloorKind, Floorplan, LightKind, Material, Mount,
+    Opening, OpeningKind, Prop, PropKind, RoomKind, RoomPlan, WallChoice, WallKind, WallMaterial,
 };
 pub use frame::Frame;
 pub use geom::{Rect, Slat};

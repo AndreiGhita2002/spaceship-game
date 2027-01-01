@@ -12,7 +12,7 @@ use eframe::egui::{
     ViewportId,
 };
 use glam::{Vec2, vec2};
-use sim::{Floorplan, MachineKind, Material, OpeningKind, RoomKind, StairsKind};
+use sim::{Fitting, Floorplan, MachineKind, Material, OpeningKind, RoomKind, StairsKind};
 
 use crate::{
     app::{Editor, Mode},
@@ -162,8 +162,8 @@ fn rooms_are_drawn_by_clicking_their_corners() {
     assert_eq!(rooms.len(), 1);
     assert_eq!(rooms[0].outline.len(), 4);
     assert!(rooms[0].outline.iter().any(|c| (c.bend - 0.8).abs() < 1e-3));
-    let problems = stage.editor.problems();
-    assert!(problems[0].text.contains("can't be anything"));
+    let problems = crate::problems::problems(&stage.editor.document.plan);
+    assert_eq!(problems, [], "it is a corridor until something is chosen");
 }
 
 #[test]
@@ -423,7 +423,8 @@ fn unsaved_work_is_offered_the_next_time() {
 
 #[test]
 fn rooms_that_can_not_be_reached_are_a_problem() {
-    let mut stage = Stage::small();
+    // High enough for all tools, as they scroll otherwise.
+    let mut stage = Stage::new(editor(small_ship()), [1400, 1200]);
     let wait = |stage: &mut Stage| (0..60).for_each(|_| _ = stage.frame(Vec::new()));
     wait(&mut stage);
     assert_eq!(stage.editor.problems(), []);
@@ -705,7 +706,9 @@ fn random_input_breaks_nothing() {
                         Tool::Paint,
                         Tool::Paint,
                         Tool::Cut,
-                    ][rng.below(11) as usize];
+                        Tool::Fitting(Fitting::all()[rng.below(12) as usize]),
+                        Tool::Fitting(Fitting::all()[rng.below(12) as usize]),
+                    ][rng.below(13) as usize];
                     stage.editor.binding = rng.below(3) == 0;
                 }
             }
@@ -714,6 +717,191 @@ fn random_input_breaks_nothing() {
             stage.editor.document.undo();
         }
         assert_eq!(stage.editor.document.plan, Floorplan::demo());
+    }
+}
+
+impl Stage {
+    /// Is this text anywhere in the window?
+    fn shows(&mut self, text: &str) -> bool {
+        let output = self.frame(Vec::new());
+        output.shapes.iter().any(|clipped| match &clipped.shape {
+            Shape::Text(shape) => shape.galley.text() == text,
+            _ => false,
+        })
+    }
+
+    fn point_at(&mut self, at: Vec2) {
+        let pos = self.at(at);
+        self.frame(vec![Event::PointerMoved(pos)]);
+    }
+}
+
+#[test]
+fn walls_show_how_long_they_are_while_they_are_drawn() {
+    let mut stage = Stage::new(editor(document::new_plan()), [1400, 900]);
+    stage.editor.tool = Tool::Room;
+    stage.point_at(vec2(-4.0, 2.0));
+    assert!(!stage.shows("0.00 m"), "nothing has started yet");
+    stage.click(vec2(-4.0, 2.0));
+    stage.point_at(vec2(0.5, 2.0));
+    assert!(stage.shows("4.50 m"));
+    stage.click(vec2(0.5, 2.0));
+    stage.point_at(vec2(0.5, 5.0));
+    assert!(stage.shows("3.00 m") && !stage.shows("4.50 m"), "only the current one");
+    // Along the curve of the hull, and not straight across it.
+    stage.key(Key::Escape, Modifiers::NONE);
+    stage.click(vec2(7.0, 6.0));
+    stage.point_at(vec2(3.0, 12.0));
+    assert!(stage.shows("7.41 m"));
+    stage.key(Key::Escape, Modifiers::NONE);
+    stage.editor.tool = Tool::Cut;
+    stage.click(vec2(-7.0, 0.0));
+    stage.point_at(vec2(7.0, 0.0));
+    assert!(stage.shows("14.00 m"));
+}
+
+#[test]
+fn what_is_left_between_rooms_is_a_corridor_in_the_game() {
+    let mut stage = Stage::new(editor(document::new_plan()), [1400, 900]);
+    let corridors = |stage: &mut Stage| {
+        (0..60).for_each(|_| _ = stage.frame(Vec::new()));
+        let ship = stage.editor.evaluation.ship().unwrap();
+        ship.decks[0].rooms.iter().filter(|room| room.kind == RoomKind::Corridor).count()
+    };
+    assert_eq!(corridors(&mut stage), 1, "the whole ship");
+    assert!(stage.shows("Corridor"));
+    // All the way across, with a door to both sides.
+    let corners = [(-7.0, -2.0), (7.0, -2.0), (7.0, 2.0), (-7.0, 2.0)].map(Vec2::from);
+    let plan = &mut stage.editor.document.plan;
+    let room = document::add_room(plan, 0, &corners).unwrap();
+    plan.decks[0].rooms[room].can_be = vec![sim::Choice { kind: RoomKind::Cargo, weight: 1.0 }];
+    for y in [-2.0, 2.0] {
+        let door = sim::Opening { kind: OpeningKind::Door, at: vec2(0.0, y), width: 1.5 };
+        plan.decks[0].openings.push(door);
+    }
+    assert_eq!(corridors(&mut stage), 2);
+    assert_eq!(stage.editor.problems(), []);
+    assert_eq!(stage.editor.document.plan.decks[0].rooms.len(), 1, "they are not in the file");
+}
+
+fn fitting(name: &str) -> Tool {
+    let find = |f: &Fitting| crate::panels::fitting_name(f) == name;
+    Tool::Fitting(Fitting::all().into_iter().find(find).unwrap())
+}
+
+#[test]
+fn rooms_are_furnished_by_hand() {
+    let mut stage = Stage::small();
+    stage.editor.tool = fitting("Gun controls");
+    stage.click(vec2(4.0, 2.0));
+    stage.editor.tool = fitting("Gun display");
+    stage.click(vec2(4.0, 4.0));
+    stage.editor.tool = fitting("Battery");
+    stage.point_at(vec2(4.0, -4.0));
+    stage.key(Key::R, Modifiers::NONE);
+    let fittings = |stage: &Stage| stage.editor.document.plan.decks[0].fittings.clone();
+    assert_eq!(fittings(&stage).len(), 2, "turning the preview changes nothing");
+    stage.click(vec2(4.0, -4.0));
+    let all = fittings(&stage);
+    assert_eq!(
+        all.iter().map(|f| f.at()).collect::<Vec<_>>()[1..],
+        [vec2(4.0, 4.0), vec2(4.0, -4.0)]
+    );
+    assert_eq!(all[0].clone().turret(), Some(&mut 0));
+    assert_eq!(all[2].shape().along, Vec2::Y, "as the preview was");
+    assert_eq!(stage.editor.problems(), []);
+
+    // Selected, moved and deleted like everything else. What stands on a display comes first.
+    stage.editor.tool = fitting("Helm");
+    stage.click(vec2(4.0, 4.0));
+    stage.key(Key::Escape, Modifiers::NONE);
+    stage.editor.tool = Tool::Select;
+    stage.click(vec2(4.0, 4.0));
+    assert_eq!(
+        stage.editor.selection,
+        Some(Selection::Object(ObjectId::Fitting { deck: 0, index: 3 }))
+    );
+    stage.key(Key::Delete, Modifiers::NONE);
+    stage.drag(vec2(4.5, 4.5), vec2(3.5, 4.5));
+    assert!(fittings(&stage)[1].at().distance(vec2(3.0, 4.0)) < 1e-3);
+    assert_eq!(fittings(&stage).len(), 3);
+
+    // They go along with their room, and keep their turret when that gets another number.
+    let plan = &mut stage.editor.document.plan;
+    document::renumber(plan, 0, 1, MachineKind::Turret(5));
+    assert!(plan.decks[0].fittings[..2].iter().all(|f| f.clone().turret() == Some(&mut 5)));
+    document::move_room(plan, 0, 2, vec2(0.0, 1.0));
+    assert!(plan.decks[0].fittings[0].at().distance(vec2(4.0, 3.0)) < 1e-3);
+    assert!(Floorplan::from_file(&plan.to_file()).unwrap() == *plan);
+    plan.decks[0].mounts.remove(1);
+    assert!(crate::problems::problems(plan).iter().any(|p| p.text.contains("turret 5")));
+}
+
+#[test]
+fn the_generator_can_be_switched_off() {
+    let mut stage = Stage::small();
+    let things = |stage: &mut Stage| {
+        (0..60).for_each(|_| _ = stage.frame(Vec::new()));
+        let ship = stage.editor.evaluation.ship().unwrap();
+        let count = |d: &sim::Deck| d.stations.len() + d.displays.len() + d.panels.len();
+        ship.decks.iter().map(count).sum::<usize>()
+    };
+    assert!(things(&mut stage) > 0);
+    stage.press("Handmade");
+    let rooms = |stage: &Stage| -> Vec<bool> {
+        let decks = &stage.editor.document.plan.decks;
+        decks.iter().flat_map(|deck| &deck.rooms).map(|room| room.handmade).collect()
+    };
+    assert_eq!(rooms(&stage), [true; 5]);
+    assert_eq!(things(&mut stage), 0);
+    stage.editor.tool = fitting("Helm");
+    stage.click(vec2(0.0, 9.0));
+    assert_eq!(things(&mut stage), 1);
+
+    // Each room has its own switch, and becomes handmade when something is placed in it.
+    stage.press("Generated");
+    assert_eq!(rooms(&stage), [false; 5]);
+    stage.click(vec2(0.0, 9.5));
+    assert_eq!(rooms(&stage), [true, false, false, false, false]);
+    assert!(stage.shows("Bridge\nhandmade"));
+    stage.editor.tool = Tool::Select;
+    stage.editor.select(Selection::Outline(BRIDGE));
+    // The one in the properties is drawn last.
+    stage.press("Generated");
+    assert_eq!(rooms(&stage), [false; 5]);
+}
+
+#[test]
+fn what_would_be_placed_is_shown_at_the_cursor() {
+    let mut stage = Stage::small();
+    for (tool, text) in [
+        (fitting("Ship map"), "Ship map"),
+        (fitting("Gun controls"), "Gun controls T0"),
+        (Tool::Prop(sim::PropKind::Bunk), "B"),
+    ] {
+        let before = stage.editor.document.plan.clone();
+        stage.editor.tool = Tool::Select;
+        stage.point_at(vec2(-3.0, 0.0));
+        let count = |stage: &mut Stage| {
+            let shapes = stage.frame(Vec::new()).shapes;
+            let same = |shape: &Shape| matches!(shape, Shape::Text(t) if t.galley.text() == text);
+            shapes.iter().filter(|clipped| same(&clipped.shape)).count()
+        };
+        let without = count(&mut stage);
+        stage.editor.tool = tool;
+        assert_eq!(count(&mut stage), without + 1, "{text}");
+        assert!(stage.editor.document.plan == before);
+    }
+}
+
+#[test]
+fn ships_of_any_size_fit_into_the_view() {
+    let mut plan = document::new_plan();
+    plan.outline.iter_mut().for_each(|corner| corner.at *= 100.0);
+    let mut stage = Stage::new(editor(plan), [1400, 900]);
+    stage.press("Fit");
+    for corner in &stage.editor.document.plan.outline {
+        assert!(stage.editor.view.rect.contains(stage.at(corner.at)), "{}", corner.at);
     }
 }
 
@@ -732,9 +920,31 @@ fn pictures() {
     take(&mut stage, "room.png");
     stage.editor.select(Selection::Object(ObjectId::Prop { deck: 0, index: 0 }));
     take(&mut stage, "prop.png");
+    for (name, x, y) in [
+        ("Helm", 0.0, 7.2),
+        ("Flight display", 0.0, 9.0),
+        ("Radar", 3.5, 6.7),
+        ("Ship map", -3.5, 8.0),
+        ("Gun controls", -5.0, 0.0),
+        ("Gun display", -5.0, 2.0),
+        ("Battery", 4.0, -3.0),
+    ] {
+        stage.editor.tool = fitting(name);
+        stage.click(vec2(x, y));
+    }
+    stage.editor.tool = fitting("Radar map");
+    stage.point_at(vec2(4.0, 3.0));
+    take(&mut stage, "preview-display.png");
+    stage.editor.tool = Tool::Prop(sim::PropKind::Bunk);
+    stage.key(Key::R, Modifiers::NONE);
+    take(&mut stage, "preview-bunk.png");
+    stage.editor.tool = Tool::Opening(OpeningKind::Window);
+    stage.point_at(vec2(-6.0, -4.0));
+    take(&mut stage, "preview-window.png");
     stage.editor.tool = Tool::Room;
     stage.click(vec2(-5.0, 2.0));
     stage.click(vec2(0.0, 2.0));
+    stage.point_at(vec2(0.0, 5.0));
     take(&mut stage, "drawing.png");
     stage.key(Key::Escape, Modifiers::NONE);
     stage.editor.show_deck(1);
@@ -745,6 +955,15 @@ fn pictures() {
     stage.key(Key::N, Modifiers::COMMAND);
     take(&mut stage, "unsaved.png");
     stage.key(Key::Escape, Modifiers::NONE);
+    let mut stage = Stage::new(editor(document::new_plan()), [1400, 900]);
+    for (x, y) in [(-4.0, -6.0), (1.0, 0.0)] {
+        let corners = [(x, y), (x + 3.0, y), (x + 3.0, y + 4.0), (x, y + 4.0)].map(Vec2::from);
+        document::add_room(&mut stage.editor.document.plan, 0, &corners).unwrap();
+    }
+    let system = sim::Choice { kind: RoomKind::EmptySystem, weight: 1.0 };
+    stage.editor.document.plan.decks[0].rooms[1].can_be.push(system);
+    stage.editor.select(Selection::Outline(OutlineId::Room { deck: 0, room: 1 }));
+    take(&mut stage, "corridors.png");
     let mut stage = Stage::new(editor(Floorplan::demo()), [1400, 900]);
     stage.editor.select(Selection::Object(ObjectId::Opening { deck: 0, index: 6 }));
     take(&mut stage, "screen.png");
@@ -803,6 +1022,13 @@ fn in_game_pictures() {
     stage.editor.mode = Mode::Game;
     (0..40).for_each(|_| _ = stage.frame(Vec::new()));
     stage.picture(&folder.join("game.png")).unwrap();
+    stage.press("Full brightness");
+    stage.picture(&folder.join("game-bright.png")).unwrap();
+    stage.editor.ship_view.roof = true;
+    stage.picture(&folder.join("game-bright-roof.png")).unwrap();
+    stage.editor.ship_view.roof = false;
+    stage.press("Full brightness");
+    assert!(!stage.editor.ship_view.full_bright);
     stage.editor.show_deck(1);
     stage.picture(&folder.join("game-below.png")).unwrap();
     stage.editor.ship_view.roof = true;

@@ -5,7 +5,10 @@
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::{MachineKind, OuterKind, OuterWay, Rect, Roof, Slat, Stairs, StairsKind};
+use crate::{
+    Display, DisplayKind, MachineKind, MachineSpot, OuterKind, OuterWay, Rect, Roof, Slat, Stairs,
+    StairsKind, StationKind, StationSpot,
+};
 
 /// What a room is for. That decides what is put into it, and how it is decorated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -24,10 +27,12 @@ pub enum RoomKind {
     /// Bunks and a locker.
     Quarters,
     Cargo,
+    /// Stays empty. Players will install new systems here while they play. TODO: so far it is only a name.
+    EmptySystem,
 }
 
 impl RoomKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Corridor,
         Self::Bridge,
         Self::Engineering,
@@ -36,6 +41,7 @@ impl RoomKind {
         Self::Medbay,
         Self::Quarters,
         Self::Cargo,
+        Self::EmptySystem,
     ];
 }
 
@@ -182,6 +188,7 @@ impl RoomKind {
             Self::Medbay => (Standard, Tiles, White, 0.2),
             Self::Quarters => (Partition, Carpet, Warm, 0.45),
             Self::Cargo => (Standard, Plates, Dim, 0.8),
+            Self::EmptySystem => (Standard, Grating, Dim, 0.75),
         };
         Finish { wall, floor, light, wear }
     }
@@ -232,7 +239,8 @@ pub struct Floorplan {
     pub needs: Vec<RoomKind>,
 }
 
-/// There are walls along the hull and around all rooms. Rooms next to each other share a wall.
+/// There are walls along the hull and around all rooms. Rooms next to each other share a wall. What is left
+/// between them becomes corridors by itself, see `Floorplan::corridors`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeckPlan {
@@ -246,6 +254,94 @@ pub struct DeckPlan {
     pub mounts: Vec<Mount>,
     /// Placed by hand. What rooms get because of their kind is put around them.
     pub props: Vec<Prop>,
+    /// Also placed by hand.
+    pub fittings: Vec<Fitting>,
+}
+
+/// Something in a room that has a use.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Fitting {
+    /// But no lockers: props that are lockers work by themselves.
+    Station(StationSpot),
+    Display(Display),
+    /// A battery or life support. The others are mounts.
+    Machine(MachineSpot),
+}
+
+impl Fitting {
+    /// One of each, of the usual size. Those for turrets are for the first one.
+    pub fn all() -> Vec<Self> {
+        let station = |kind| Self::Station(StationSpot { kind, pos: Vec2::ZERO });
+        let display = |kind, x: f32, y: f32| {
+            Self::Display(Display { kind, rect: Rect::new(vec2(-x, -y) * 0.5, vec2(x, y) * 0.5) })
+        };
+        let machine = |kind, x, y| {
+            let shape = Slat { middle: Vec2::ZERO, along: Vec2::X, half: vec2(x, y) * 0.5 };
+            Self::Machine(MachineSpot { kind, shape })
+        };
+        vec![
+            station(StationKind::Helm),
+            display(DisplayKind::Telemetry, 3.4, 1.7),
+            station(StationKind::Radar),
+            display(DisplayKind::EnvironmentMap, 2.6, 2.6),
+            display(DisplayKind::ShipMap, 3.0, 2.6),
+            station(StationKind::Turret(0)),
+            display(DisplayKind::GunRadar(0), 1.9, 1.9),
+            station(StationKind::Healer),
+            station(StationKind::Printer),
+            display(DisplayKind::Air, 1.8, 1.0),
+            machine(MachineKind::Battery, 2.4, 1.4),
+            machine(MachineKind::LifeSupport, 2.2, 1.2),
+        ]
+    }
+
+    /// Its middle.
+    pub fn at(&self) -> Vec2 {
+        self.shape().middle
+    }
+
+    /// What it covers. For stations, that is where people stand.
+    pub fn shape(&self) -> Slat {
+        match self {
+            Self::Station(StationSpot { pos, .. }) => {
+                Slat { middle: *pos, along: Vec2::X, half: Vec2::splat(0.4) }
+            }
+            Self::Display(display) => display.rect.into(),
+            Self::Machine(machine) => machine.shape,
+        }
+    }
+
+    pub fn move_to(&mut self, at: Vec2) {
+        match self {
+            Self::Station(station) => station.pos = at,
+            Self::Display(Display { rect, .. }) => {
+                let half = rect.size() * 0.5;
+                *rect = Rect::new(at - half, at + half);
+            }
+            Self::Machine(machine) => machine.shape.middle = at,
+        }
+    }
+
+    /// By 90 degrees to the left. What is on displays always faces the same way, and so do stations.
+    pub fn turn(&mut self) {
+        match self {
+            Self::Station(_) => {}
+            Self::Display(Display { rect, .. }) => {
+                let (middle, half) = (rect.center(), rect.size().perp().abs() * 0.5);
+                *rect = Rect::new(middle - half, middle + half);
+            }
+            Self::Machine(machine) => machine.shape.along = machine.shape.along.perp(),
+        }
+    }
+
+    /// The number of the turret that it is for.
+    pub fn turret(&mut self) -> Option<&mut u8> {
+        match self {
+            Self::Station(StationSpot { kind: StationKind::Turret(number), .. })
+            | Self::Display(Display { kind: DisplayKind::GunRadar(number), .. }) => Some(number),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -253,12 +349,15 @@ pub struct DeckPlan {
 pub struct RoomPlan {
     /// Doesn't have to be convex. Along the hull it has the same edges, with the same `bend`.
     pub outline: Vec<Corner>,
-    /// The seed picks one of these. With only one, the room is always that.
+    /// The seed picks one of these. With only one, the room is always that, and without any it is a corridor.
     pub can_be: Vec<Choice>,
     /// `None` is what is usual for the kind of room that it becomes.
     pub finish: Option<Finish>,
     /// `None` looks like its `FloorKind` usually does.
     pub floor: Option<Material>,
+    /// Only what is in the floorplan is in it, and lights. Otherwise it gets what belongs into its kind of room, around
+    /// what is there already.
+    pub handmade: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -297,8 +396,21 @@ pub struct Opening {
     pub kind: OpeningKind,
     /// Its middle. It belongs to the closest wall.
     pub at: Vec2,
-    /// On curves, it covers the whole segments of wall whose middle is in it.
+    /// On curves, it covers the whole segments of wall whose middle is in it. Hatches are narrower than this
+    /// where their wall is too short. See `fitted`.
     pub width: f32,
+}
+
+impl Opening {
+    /// Hatches don't get narrower than this by themselves.
+    pub const SHORTEST_HATCH: f32 = 1.5;
+
+    /// How wide it is in a straight wall of this length. None if it doesn't fit.
+    pub fn fitted(&self, wall: f32) -> Option<f32> {
+        const SLACK: f32 = 0.01;
+        let shrinks = self.kind == OpeningKind::Hatch && wall > Self::SHORTEST_HATCH - SLACK;
+        (shrinks || self.width <= wall + SLACK).then_some(self.width.min(wall))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -352,6 +464,7 @@ impl Floorplan {
                 .collect(),
             finish: None,
             floor: None,
+            handmade: false,
         };
         let open = |kind, x, y, width| Opening { kind, at: vec2(x, y), width };
         let mount = |kind, x, y| Mount { kind, at: vec2(x, y) };
@@ -435,6 +548,7 @@ impl Floorplan {
                 mount(Camera(0), 0.0, -12.0),
             ],
             props: vec![],
+            fittings: vec![],
         };
         // Examples: the floors of the bridge and the hall, and the bow end of the hall.
         upper.rooms[0].floor = Some(Material::Planks);
@@ -484,6 +598,7 @@ impl Floorplan {
             materials: vec![],
             mounts: vec![mount(Engine, -3.0, -12.0), mount(Engine, 3.0, -12.0)],
             props: vec![],
+            fittings: vec![],
         };
         let rect = Rect::new(vec2(5.4, -5.1), vec2(6.85, -1.0));
         let outer =

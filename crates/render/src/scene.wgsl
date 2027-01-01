@@ -780,7 +780,12 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
     var color = surface.color;
     let outdoors = in.layer == OUTSIDE || in.layer == HULL || in.layer == DRIFTING || is_platform(in.layer)
         || in.layer == SOLID;
-    if in.layer == GROUND {
+    let full_bright = globals.outside.w > 0.5 && in.layer != GROUND && in.layer != WALL && in.layer != GLOW
+        && in.layer != OUTSIDE_GLOW && in.layer != HEARD && in.layer != OVERLAY;
+    if full_bright {
+        // Only as different as it takes to see which way things face.
+        color = color * (0.55 + 0.6 * sunlight) + surface.reflection * 0.25 + surface.glow;
+    } else if in.layer == GROUND {
         color = concrete_ground(in.world, color, distance(in.world, camera));
     } else if in.layer == WALL {
         color = outer_wall(in.world, normal, color, distance(in.world, camera));
@@ -797,7 +802,7 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
         let light = ceiling_light(in.world, normal, surface.gloss);
         color = color * (sunlight * 0.3 + light.diffuse) + surface.reflection * light.reflected + surface.glow;
     }
-    if is_platform(in.layer) || in.layer == HULL {
+    if !full_bright && (is_platform(in.layer) || in.layer == HULL) {
         // Lamp posts, and light coming out of ships.
         let light = ceiling_light(in.world, normal, surface.gloss);
         color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;

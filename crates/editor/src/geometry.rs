@@ -1,6 +1,6 @@
 //! The shapes of outlines. Every edge can be bent, so nothing here is only about straight lines.
 
-use glam::Vec2;
+use glam::{Vec2, vec2};
 use sim::Corner;
 
 /// Closer than this is the same place, in metres.
@@ -186,6 +186,25 @@ pub fn label_spot(polygon: &[Vec2]) -> Vec2 {
     best.1
 }
 
+/// The same, but beside these boxes if possible. `half` is half of the size of the label.
+pub fn free_spot(polygon: &[Vec2], taken: &[sim::Rect], half: Vec2) -> Vec2 {
+    let best = label_spot(polygon);
+    let fits = |at: Vec2| {
+        let inside =
+            contains(polygon, at - vec2(half.x, 0.0)) && contains(polygon, at + vec2(half.x, 0.0));
+        let free = |rect: &sim::Rect| {
+            (at - half).cmpge(rect.max).any() || (at + half).cmple(rect.min).any()
+        };
+        inside && taken.iter().all(free)
+    };
+    let Some(all) = bounds(polygon.iter().copied()).filter(|_| !fits(best)) else { return best };
+    let steps = (all.size() / 0.4).ceil();
+    let spots = (0..=steps.y as usize)
+        .flat_map(|y| (0..=steps.x as usize).map(move |x| vec2(x as f32, y as f32) * 0.4));
+    let spots = spots.map(|by| all.min + by).filter(|at| fits(*at));
+    spots.min_by(|a, b| a.distance(best).total_cmp(&b.distance(best))).unwrap_or(best)
+}
+
 /// Do any two sides that are not next to each other touch?
 pub fn crosses_itself(polygon: &[Vec2]) -> bool {
     let sides: Vec<_> = lines(polygon).collect();
@@ -265,8 +284,6 @@ pub fn bounds(points: impl IntoIterator<Item = Vec2>) -> Option<sim::Rect> {
 #[cfg(test)]
 mod tests {
     use std::f32::consts::{FRAC_PI_2, PI};
-
-    use glam::vec2;
 
     use super::*;
 

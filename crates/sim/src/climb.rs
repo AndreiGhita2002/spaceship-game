@@ -432,13 +432,14 @@ impl World {
         let spots = decks.into_iter().flat_map(|deck| beside.map(move |off| (deck, off)));
         spots.into_iter().find_map(|(deck, off)| {
             let near = shapes::nearest(&structure.layout.outline, place.pos + side * off);
-            let floor = |depth: f32, gates: Gates| {
+            let floor = |depth: f32, gates: &Gates| {
                 let at = near.at - near.normal * depth;
                 structure.nav.floor_at(at.extend(Layout::deck_z(deck)), 0.3, gates)
             };
             // Walls that are still there have no floor in them.
-            floor(0.05, gates)?;
-            let inside = [0.7, 0.5, 0.3, 0.05].into_iter().find_map(|depth| floor(depth, gates))?;
+            floor(0.05, &gates)?;
+            let inside =
+                [0.7, 0.5, 0.3, 0.05].into_iter().find_map(|depth| floor(depth, &gates))?;
             Some(place.at(inside))
         })
     }
@@ -598,7 +599,7 @@ fn go_in(world: &mut World, person: Entity, climb: Climb, to: Place) {
     // It could have closed in the meantime.
     let structure = &world.entities.structures[to.on];
     let floor = structure.nav.height(to.point());
-    if structure.nav.floor_at(to.pos.extend(floor), 0.1, world.gates(to.on)).is_none() {
+    if structure.nav.floor_at(to.pos.extend(floor), 0.1, &world.gates(to.on)).is_none() {
         let out = Climb { into: None, ..climb };
         world.entities.bodies[person].climb = (!climb.inside).then_some(out);
         return;

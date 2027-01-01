@@ -245,7 +245,7 @@ impl World {
                 let kind = DoorKind::Street(*door);
                 let door = self.entities.spawn();
                 self.entities.insert(door, Place { on: floor, deck: 0, pos: kind.shape().middle });
-                self.entities.insert(door, Door::new(kind, gate as u16));
+                self.entities.insert(door, Door::new(kind, gate as u32));
             }
             self.entities.insert(floor, Structure::new(layout));
         }
@@ -355,7 +355,7 @@ impl World {
         }
         if let Some(walls) = self.entities.walls.get(on) {
             for (number, _) in walls.0.iter().enumerate().filter(|(_, health)| **health == 0) {
-                gates.open(number as u16);
+                gates.open(number as u32);
             }
         }
         gates
@@ -369,7 +369,7 @@ impl World {
         let there = doors.filter(|(_, (_, place))| place.on == from.on);
         let leaves: Vec<Slat> = there.filter_map(|(_, (door, _))| door.leaf()).collect();
         let to =
-            from.at(structure.nav.walk_around(from.point(), step, self.gates(from.on), &leaves));
+            from.at(structure.nav.walk_around(from.point(), step, &self.gates(from.on), &leaves));
         let goal = from.pos + step;
         if to.pos.distance(goal) < 1e-3 {
             return to;
@@ -381,7 +381,7 @@ impl World {
             .filter(|(on, _)| *on != from.on)
             .find_map(|(on, (frame, structure))| {
                 let point =
-                    structure.nav.floor_at(frame.to_local(goal), STEP_HEIGHT, self.gates(on))?;
+                    structure.nav.floor_at(frame.to_local(goal), STEP_HEIGHT, &self.gates(on))?;
                 Some(Place { on, deck: point.deck, pos: point.pos })
             })
             .unwrap_or(to)
@@ -546,7 +546,7 @@ impl World {
 fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
     let ship = entities.spawn();
     // After those of the walls.
-    let mut gates = layout.segments().count() as u16..;
+    let mut gates = layout.segments().count() as u32..;
     for (deck, floor) in layout.decks.iter().enumerate() {
         for spot in &floor.stations {
             let station = entities.spawn();
@@ -597,7 +597,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 11;
+    const PROTOCOL: u32 = 12;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {

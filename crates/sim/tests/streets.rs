@@ -59,7 +59,7 @@ fn visit(seed: u64) {
     };
     // Rooms are the only wide floors.
     let rooms = burrow(&world, streets).floors.iter().filter(|floor| floor.half.y > 1.1);
-    let ways = rooms.map(|room| nav.path(point(Vec2::ZERO), point(room.middle), Gates::OPEN));
+    let ways = rooms.map(|room| nav.path(point(Vec2::ZERO), point(room.middle), &Gates::OPEN));
     let ways = ways.map(|way| way.expect("they can be reached"));
     let way = ways.max_by(|a, b| length(a).total_cmp(&length(b))).expect("there are rooms");
     assert!(length(&way) > 30.0, "{seed}: only {} m", length(&way));
@@ -110,7 +110,7 @@ fn step_everywhere(seed: u64) {
         let step = Vec2::from_angle(rng.range(0.0, TAU)) * 0.05;
         if (0..=PARTS / 2).all(|i| is_free(start + step * i as f32 * 2.0)) {
             let from = NavPoint { deck: 0, pos: start };
-            let end = (0..PARTS).fold(from, |at, _| nav.walk(at, step, Gates::OPEN));
+            let end = (0..PARTS).fold(from, |at, _| nav.walk(at, step, &Gates::OPEN));
             let goal = start + step * PARTS as f32;
             assert!(end.pos.distance(goal) < 0.002, "{seed}: from {start} to {goal}: {}", end.pos);
             steps += 1;
@@ -294,7 +294,7 @@ fn people_can_walk_in_every_network() {
             let point = |pos: Vec2| nav.nearest(NavPoint { deck: 0, pos });
             let floors = burrow(&world, on).floors.iter().map(|floor| floor.middle);
             let far = floors.max_by(|a, b| a.length().total_cmp(&b.length())).unwrap();
-            let way = nav.path(point(dock.middle), point(far), Gates::OPEN).expect("connected");
+            let way = nav.path(point(dock.middle), point(far), &Gates::OPEN).expect("connected");
             world.entities.places[me] = Place { on, deck: 0, pos: dock.middle };
             let mut next = way.iter().peekable();
             for _ in 0..600 {
@@ -448,7 +448,7 @@ fn try_doors(style: DoorStyle) {
         assert!(!sees(&world, here, behind));
         let direct = |world: &World| {
             let nav = &world.entities.structures[here.on].nav;
-            let way = nav.path(front.point(), behind.point(), world.gates(here.on));
+            let way = nav.path(front.point(), behind.point(), &world.gates(here.on));
             // It can have a corner between two polygons, but must not go around.
             way.is_some_and(|way| {
                 let all: Vec<Vec2> =
@@ -508,8 +508,8 @@ fn walk_through_all(seed: u64) {
         let nav = world.entities.structures[middle.on].nav.clone();
         for i in 0..24 {
             let pos = middle.pos + Vec2::from_angle(i as f32 / 24.0 * TAU) * 1.5;
-            let Some(from) = nav.floor_at(pos.extend(0.0), 0.1, Gates::OPEN) else { continue };
-            let way = nav.path(from, nav.nearest(middle.point()), Gates::OPEN).unwrap();
+            let Some(from) = nav.floor_at(pos.extend(0.0), 0.1, &Gates::OPEN) else { continue };
+            let way = nav.path(from, nav.nearest(middle.point()), &Gates::OPEN).unwrap();
             world.entities.places[me] = Place { pos, ..middle };
             if world.in_reach(me) != Some((door, Usable::Door)) {
                 continue;

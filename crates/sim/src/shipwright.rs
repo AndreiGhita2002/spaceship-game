@@ -4,16 +4,17 @@
 use glam::Vec2;
 
 use crate::{
-    Choice, Corner, Deck, DeckPlan, Finish, Floorplan, Gates, Hatch, Layout, MachineKind,
-    MachineSpot, Mount, NavPoint, Opening, OpeningKind, Rect, Rng, Roof, RoofPlace, RoofShape,
-    Room, RoomKind, Segment, Slat, WALL_THICKNESS, WallChoice, WallKind, WallMaterial,
+    Choice, Corner, Deck, DeckPlan, Finish, Fitting, Floorplan, Gates, Hatch, Layout, MachineKind,
+    MachineSpot, Mount, NavPoint, Opening, OpeningKind, Prop, PropKind, Rect, Rng, Roof, RoofPlace,
+    RoofShape, Room, RoomKind, Segment, Slat, StationKind, StationSpot, WALL_THICKNESS, WallChoice,
+    WallKind, WallMaterial,
     furnish::furnish,
     layout::{Gap, SEGMENT},
     shapes,
 };
 
 /// Points closer than this are the same, in metres. People and editors aren't more precise.
-const SAME: f32 = 0.02;
+pub(crate) const SAME: f32 = 0.02;
 /// Openings can be this far from their wall.
 const NEAR_WALL: f32 = 0.5;
 /// How often to try again with other places when something doesn't fit, before giving up.
@@ -159,9 +160,6 @@ impl Floorplan {
                 if outline.len() < 3 || signed_area(&outline) <= 0.0 {
                     return fail("has to be counter-clockwise");
                 }
-                if room.can_be.is_empty() {
-                    return fail("can't be anything");
-                }
                 if !room.can_be.iter().all(|choice| choice.weight > 0.0 && choice.weight < 1e6) {
                     return fail("needs weights above 0");
                 }
@@ -204,6 +202,22 @@ impl Floorplan {
                 return Err(format!("there is more than one {:?}", mount.kind));
             }
         }
+        for mut fitting in self.decks.iter().flat_map(|deck| deck.fittings.iter().copied()) {
+            let at = fitting.at();
+            if !fitting.shape().corners().iter().all(|p| shapes::contains(&hull, *p)) {
+                return Err(format!("what is at {at} sticks out of the hull"));
+            }
+            if let Some(number) = fitting.turret().copied()
+                && !mounts().any(|mount| mount.kind == MachineKind::Turret(number))
+            {
+                return Err(format!("what is at {at} is for turret {number}, which isn't there"));
+            }
+            if let Fitting::Machine(MachineSpot { kind, .. }) = fitting
+                && !matches!(kind, MachineKind::Battery | MachineKind::LifeSupport)
+            {
+                return Err(format!("the {kind:?} at {at} can't be in a room"));
+            }
+        }
         for stairs in &self.stairs {
             if stairs.upper_deck + 1 >= self.decks.len() {
                 return Err("there are stairs without a deck below".into());
@@ -239,7 +253,8 @@ impl Floorplan {
     pub fn walls(&self) -> Result<Vec<Vec<Segment>>, String> {
         self.check()?;
         let rooms = self.decks.iter().flat_map(|deck| &deck.rooms);
-        let kinds = rooms.map(|room| room.can_be[0].kind).collect();
+        let kinds =
+            rooms.map(|room| room.can_be.first().map_or(RoomKind::Corridor, |c| c.kind)).collect();
         Ok(self.decks(kinds)?.into_iter().map(|deck| deck.segments).collect())
     }
 
@@ -250,11 +265,8 @@ impl Floorplan {
         layout.stairs = self.stairs.clone();
         layout.outer_ways = self.outer_ways.clone();
         layout.roof = Some(self.roof.clone());
-        if layout.segments().count() + 32 > Gates::MAX {
-            return Err("there are too many walls".into());
-        }
-        furnish(&mut layout, &mut rng)?;
-        is_reachable(&layout)?;
+        furnish(&mut layout, self, &mut rng)?;
+        is_reachable(&layout, &self.decks.iter().map(|d| d.rooms.len()).collect::<Vec<_>>())?;
         Ok(layout)
     }
 
@@ -270,6 +282,11 @@ impl Floorplan {
                 let finish = room.finish.unwrap_or(kind.finish());
                 let outline = points(&trace(&room.outline));
                 deck.rooms.push(Room { kind, finish, floor: room.floor, outline });
+            }
+            // After those of the floorplan, which keep their numbers.
+            for outline in self.corridors(number) {
+                let kind = RoomKind::Corridor;
+                deck.rooms.push(Room { kind, finish: kind.finish(), floor: None, outline });
             }
             build_walls(&mut deck, plan, &hull, self.hull)?;
             for mount in plan.mounts.iter().chain(&automatic[number]) {
@@ -289,6 +306,23 @@ impl Floorplan {
                         deck.machines.push(MachineSpot { kind, shape });
                     }
                 }
+            }
+            for fitting in &plan.fittings {
+                match *fitting {
+                    Fitting::Station(station) => deck.stations.push(station),
+                    Fitting::Display(display) => deck.displays.push(display),
+                    Fitting::Machine(machine) => deck.machines.push(machine),
+                }
+            }
+            let lockers = plan.props.iter().filter(|prop| prop.kind == PropKind::Locker);
+            for Prop { shape, .. } in lockers {
+                // On their left side, like those that are placed automatically, or else behind them.
+                let front = shape.along.perp() * (shape.half.y + 0.55);
+                let room = deck.room_at(shape.middle);
+                let inside = |at: &Vec2| room.is_some() && deck.room_at(*at) == room;
+                let sides = [shape.middle + front, shape.middle - front];
+                let pos = sides.into_iter().find(inside).unwrap_or(sides[0]);
+                deck.stations.push(StationSpot { kind: StationKind::Locker, pos });
             }
             decks.push(deck);
         }
@@ -338,23 +372,25 @@ impl Floorplan {
 
     /// What each room is, for all decks in order.
     fn choose_rooms(&self, rng: &mut Rng) -> Result<Vec<RoomKind>, String> {
-        let rooms = self.decks.iter().flat_map(|deck| &deck.rooms);
-        let options: Vec<&[Choice]> = rooms.map(|room| &room.can_be[..]).collect();
+        let rooms = || self.decks.iter().flat_map(|deck| &deck.rooms);
+        let options: Vec<&[Choice]> = rooms().map(|room| &room.can_be[..]).collect();
         let mounts = self.decks.iter().flat_map(|deck| &deck.mounts);
         let turrets = mounts.filter(|m| matches!(m.kind, MachineKind::Turret(_))).count();
         let count = |kinds: &[RoomKind], kind| kinds.iter().filter(|k| **k == kind).count();
-        let needed = |kind| self.needs.iter().filter(|need| **need == kind).count();
+        let mut needs = self.needs_from_rooms();
+        let needed = |kind| needs.iter().filter(|need| **need == kind).count();
         // Trying until it fits keeps the chances as they were meant, apart from what is needed.
         for _ in 0..DRAWS {
             let kinds: Vec<RoomKind> = options.iter().map(|options| draw(options, rng)).collect();
             // Without a turret, gunners have nothing to do.
-            let useful = count(&kinds, RoomKind::Gunnery) <= turrets;
-            if useful && self.needs.iter().all(|kind| count(&kinds, *kind) >= needed(*kind)) {
+            let gunneries = rooms().zip(&kinds);
+            let gunneries = gunneries.filter(|(r, k)| !r.handmade && **k == RoomKind::Gunnery);
+            let useful = gunneries.count() <= turrets;
+            if useful && needs.iter().all(|kind| count(&kinds, *kind) >= needed(*kind)) {
                 return Ok(kinds);
             }
         }
         // Too unlikely, so what is needed goes first.
-        let mut needs = self.needs.clone();
         let fits = |kind: &RoomKind, options: &[Choice]| options.iter().any(|o| o.kind == *kind);
         needs.sort_by_key(|kind| options.iter().filter(|o| fits(kind, o)).count());
         let mut chosen = vec![None; options.len()];
@@ -367,6 +403,9 @@ impl Floorplan {
 }
 
 fn draw(options: &[Choice], rng: &mut Rng) -> RoomKind {
+    if options.is_empty() {
+        return RoomKind::Corridor;
+    }
     let mut left = rng.unit() * options.iter().map(|option| option.weight).sum::<f32>();
     let found = options.iter().find(|option| {
         left -= option.weight;
@@ -480,10 +519,10 @@ fn build_walls(
             if openings[closest].is_empty() {
                 openings[closest].push(*opening);
             }
-        } else if opening.width > wall.length() + SAME {
-            return fail("is wider than its wall");
+        } else if let Some(width) = opening.fitted(wall.length()) {
+            openings[closest].push(Opening { width, ..*opening });
         } else {
-            openings[closest].push(*opening);
+            return fail("is wider than its wall");
         }
         if let OpeningKind::Screen { facing, .. } = opening.kind
             && wall.along().perp_dot(facing).abs() < 0.1
@@ -523,10 +562,7 @@ fn build_walls(
             continue;
         }
         let (start, along, length) = (wall.ends[0], wall.along(), wall.length());
-        let middle = |opening: &Opening| {
-            let half = opening.width.min(length) * 0.5;
-            (opening.at - start).dot(along).clamp(half, length - half)
-        };
+        let middle = |opening: &Opening| middle(opening, wall);
         openings.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
         let mut gaps = Vec::new();
         let mut last = -SAME;
@@ -588,6 +624,26 @@ fn build_walls(
     Ok(())
 }
 
+/// How far along its straight wall the middle of an opening is: not too close to the ends.
+fn middle(opening: &Opening, wall: &Edge) -> f32 {
+    let half = opening.width.min(wall.length()) * 0.5;
+    (opening.at - wall.ends[0]).dot(wall.along()).clamp(half, wall.length() - half)
+}
+
+/// Where an opening in the hull really is, and how wide, if it is in a straight wall.
+pub(crate) fn place_in_hull(
+    plan: &DeckPlan,
+    hull: &[Edge],
+    opening: &Opening,
+) -> Option<(Vec2, f32)> {
+    let walls = find_walls(plan, hull);
+    let away = |wall: &Edge| wall.distance(opening.at);
+    let wall = walls.iter().min_by(|a, b| away(a).total_cmp(&away(b)))?;
+    let width = opening.fitted(wall.length()).filter(|_| wall.bend == 0.0)?;
+    let at = wall.ends[0] + wall.along() * middle(&Opening { width, ..*opening }, wall);
+    Some((at, width))
+}
+
 fn gap(opening: &Opening, wall: &Edge, from: f32, to: f32) -> Gap {
     match opening.kind {
         OpeningKind::Window => Gap::Window(from, to),
@@ -598,22 +654,30 @@ fn gap(opening: &Opening, wall: &Edge, from: f32, to: f32) -> Gap {
     }
 }
 
-/// Can people get to all stations, and into all rooms?
-fn is_reachable(layout: &Layout) -> Result<(), String> {
+/// Can people get to all stations, and into all rooms? `number_of_rooms` is how many were drawn on each deck.
+fn is_reachable(layout: &Layout, number_of_rooms: &[usize]) -> Result<(), String> {
     let nav = layout.nav_mesh();
     if !nav.is_connected() {
-        // Say where, as seen from the first station.
+        // Say where, as seen from the first station, or else the first light.
         let decks = || layout.decks.iter().enumerate();
         let start = decks().find_map(|(deck, floor)| {
             floor.stations.first().map(|station| NavPoint { deck, pos: station.pos })
         });
+        let light =
+            || decks().find_map(|(deck, d)| Some(NavPoint { deck, pos: *d.lights.first()? }));
+        let start = start.or_else(light);
         for (deck, floor) in decks() {
             for (i, room) in floor.rooms.iter().enumerate() {
                 let light = floor.lights.iter().find(|at| shapes::encloses(&room.outline, **at));
                 let (Some(start), Some(light)) = (start, light) else { continue };
                 let to = NavPoint { deck, pos: *light };
-                if nav.path(nav.nearest(start), nav.nearest(to), Gates::CLOSED).is_none() {
+                if nav.path(nav.nearest(start), nav.nearest(to), &Gates::CLOSED).is_none() {
                     let kind = room.kind;
+                    if number_of_rooms.get(deck).is_some_and(|count| i >= *count) {
+                        return Err(format!(
+                            "the corridor at {light} on deck {deck} can't be reached"
+                        ));
+                    }
                     return Err(format!("room {i} on deck {deck} ({kind:?}) can't be reached"));
                 }
             }

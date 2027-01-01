@@ -58,6 +58,15 @@ fn split(shape: &[Vec2], (a, b): (Vec2, Vec2)) -> [Option<Shape>; 2] {
     [tidy(left), tidy(right)]
 }
 
+/// Is there space between the boxes around them? Then they don't overlap.
+pub fn far_apart(a: &[Vec2], b: &[Vec2]) -> bool {
+    let around = |shape: &[Vec2]| {
+        shape.iter().fold((Vec2::MAX, Vec2::MIN), |(min, max), p| (min.min(*p), max.max(*p)))
+    };
+    let ((min, max), (low, high)) = (around(a), around(b));
+    max.cmplt(low).any() || high.cmplt(min).any()
+}
+
 /// What is inside of `cutter`, and pieces of what is outside.
 pub fn cut(shape: &[Vec2], cutter: &[Vec2]) -> (Option<Shape>, Vec<Shape>) {
     let mut left = shape.to_vec();
@@ -77,7 +86,19 @@ pub fn cut(shape: &[Vec2], cutter: &[Vec2]) -> (Option<Shape>, Vec<Shape>) {
 /// The parts outside of all `cutters`.
 pub fn cut_all<'a>(shapes: Vec<Shape>, cutters: impl IntoIterator<Item = &'a Shape>) -> Vec<Shape> {
     cutters.into_iter().fold(shapes, |shapes, cutter| {
-        shapes.iter().flat_map(|shape| cut(shape, cutter).1).collect()
+        // Most are nowhere near it.
+        if shapes.iter().all(|shape| far_apart(shape, cutter)) {
+            return shapes;
+        }
+        let mut left = Vec::with_capacity(shapes.len() + 4);
+        for shape in shapes {
+            if far_apart(&shape, cutter) {
+                left.push(shape);
+            } else {
+                left.extend(cut(&shape, cutter).1);
+            }
+        }
+        left
     })
 }
 
@@ -99,7 +120,9 @@ pub fn triangles(outline: &[Vec2]) -> Vec<Shape> {
         let ear = (0..count).find(|i| {
             let around = [(i + count - 1) % count, *i, (i + 1) % count];
             let corners = around.map(|i| left[i]);
-            let blocked = (0..count).any(|j| !around.contains(&j) && contains(&corners, left[j]));
+            // Outlines that were cut open come by the same corner twice.
+            let other = |j: &usize| !around.contains(j) && !corners.contains(&left[*j]);
+            let blocked = (0..count).filter(other).any(|j| contains(&corners, left[j]));
             area(&corners) > SLIVER && !blocked
         });
         // Only if it crosses itself, or if what is left is a line.

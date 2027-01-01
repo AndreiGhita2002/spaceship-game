@@ -9,6 +9,7 @@ use crate::{
     WALL_THICKNESS, World,
     entities::Plan,
     shapes::{self, Shape},
+    shipwright::{place_in_hull, trace},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +161,7 @@ impl OuterShape {
             && (0.0..OUTER_WIDTH).contains(&off.dot(self.out))
     }
 
-    fn floor(&self, gate: impl Fn(usize, usize) -> u16) -> Vec<NavPolygon> {
+    fn floor(&self, gate: impl Fn(usize, usize) -> u32) -> Vec<NavPolygon> {
         if self.kind == OuterKind::Rungs {
             return Vec::new();
         }
@@ -253,7 +254,7 @@ impl Layout {
     pub(crate) fn outer_floor(&self) -> (Vec<NavPolygon>, Vec<NavPolygon>) {
         let gate = |deck: usize, hatch: usize| {
             let before: usize = self.decks[..deck].iter().map(|deck| deck.hatches.len()).sum();
-            (self.segments().count() + before + hatch) as u16
+            (self.segments().count() + before + hatch) as u32
         };
         let floors = self.outer_shapes().into_iter().flat_map(|shape| shape.floor(gate));
         floors.partition(|polygon| polygon.deck != Self::ROOF)
@@ -332,6 +333,7 @@ impl Floorplan {
     /// All that is wrong with its outer ways, and the number of each, as long as the hull works.
     pub fn outer_problems(&self) -> Vec<(usize, String)> {
         let (outline, shapes) = (self.hull_points(), self.outer_shapes());
+        let hull = trace(&self.outline);
         let mut found = Vec::new();
         for (i, (way, shape)) in self.outer_ways.iter().zip(&shapes).enumerate() {
             let name = match way.kind {
@@ -403,9 +405,12 @@ impl Floorplan {
                         _ => continue,
                     };
                     let near = shapes::nearest(&outline, opening.at);
-                    if near.distance.abs() < 0.1
-                        && overlaps(deck, near.at, opening.width * 0.5, true)
-                    {
+                    if near.distance.abs() > 0.1 {
+                        continue;
+                    }
+                    let place = place_in_hull(floor, &hull, opening);
+                    let (at, width) = place.unwrap_or((near.at, opening.width));
+                    if overlaps(deck, at, width * 0.5, true) {
                         fail(what);
                     }
                 }

@@ -124,6 +124,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Walking (`walk`), finding a way (`path`), the height of the floor and changing decks all use it.
   It is where the middle of a body can be, so it stays `AGENT_RADIUS` away from walls. Only
   `Layout::nav_mesh` knows how to make it from the layout. See it with `--nav`.
+  Ships can have any size (`tests/huge.rs`), so don't add limits on how many walls or rooms there are, and keep in mind that some have thousands.
   Polygons can have `gates`, and can only be walked on while all of them are open. Each hatch and each segment of
   wall is one, which opens when it is destroyed (`World::gates`).
   Walls and clutter are `Block`s, which are rectangles turned any way (`Slat`). Ask `Space` about them (see Lines): those of the `Layout`
@@ -172,10 +173,17 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Floorplan::build(seed)` makes a `Layout` from it. The walls are always the same, but the seed decides what the rooms are, from their weighted
   `Choice`s, and where things in them go. Ships always get what they `needs`. It is meant for ships of enemies as well, and the player's ship
   should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
+- Hatches get narrower where their wall is too short, down to 1.5 m (`Opening::fitted`). The file keeps how wide they should be.
 - `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
   the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
 - `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.
+  `RoomKind::EmptySystem` is for systems that players will install while they play. So far it is only a name for an empty room.
   A new kind of room needs an entry there, in `RoomKind::finish` and in `recipe` in `decor.rs`.
+- Whatever is enclosed by walls and isn't a room is a corridor (`corridors.rs`), and so are rooms without any choice. The first ones are worked
+  out from the walls and never saved. In a `Deck` they come after the rooms of the floorplan, which keep their numbers. The editor shows them fainter.
+- `Fitting`s (`DeckPlan::fittings`) are stations, displays, batteries and life support placed by hand. Rooms are either generated or
+  `RoomPlan::handmade`: `furnish.rs` only puts lights into those. The editor makes rooms handmade when such a thing is placed in them. A seat or display for a turret needs that turret. `Prop`s that are lockers get
+  their station by themselves. Displays can't be turned freely, as they are a `Rect`.
 - `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
 - Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
 - Any side of any segment of wall, and the floor of any room, can have a `Material` (`DeckPlan::materials`, `RoomPlan::floor`). That is only how it
@@ -376,8 +384,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Anything may change `Document::plan` directly. `Document::settle` makes one step to undo of it, once the mouse is let go.
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
 - Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
+- Before a click, `Editor::canvas` places the thing in a copy of the floorplan, and draws only that with `Brush::object`, faintly. So new tools get a
+  preview once `place` and `Brush::object` know them. R turns it (`Editor::turns`).
 - "In game" (`ship_view.rs`) shows the ship with the renderer of the game, in a world where nothing happens. It sees everything, like the debug
-  setting. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
+  setting. "Full brightness" there is `Picture::full_bright`, which the game never uses. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
 - The game and the editor only share `sim` and `render`. `PICTURES=folder cargo test -p editor -- --ignored pictures` saves pictures of both.
 - `files.rs` is the interface for files: `desktop.rs` has folders, and `browser.rs` picking, downloads, and a copy of unsaved work in `localStorage`.
 - `materials.rs` paints segments of walls, which come from `Floorplan::walls`. After every
@@ -557,7 +567,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Their lights are amber while they are shut and green when people fit through. Red is for locked or broken ones, which don't exist yet.
   They stay the way people leave them. `World::in_reach` ignores those behind walls.
   `biomes/doors.rs` decides where they are: heavy ones at most docks and rarely between blocks, light ones at most rooms, split ones at special
-  rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. There must be fewer than `Gates::MAX` in a network. Try them with
+  rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. Try them with
   `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.02,1.03` for a heavy one, `--network 0 --pos -12.64,48.81`
   for a split one, and `--network 1 --pos -38.9,-29.45` for a light one.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).

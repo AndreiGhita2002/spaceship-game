@@ -91,10 +91,10 @@ struct Upright {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Item {
-    Upright(u16),
+    Upright(u32),
     /// Of the roof.
-    Face(u16),
-    Standing(u16),
+    Face(u32),
+    Standing(u32),
 }
 
 /// Everything in the way on one structure, in a grid.
@@ -144,17 +144,17 @@ impl Solids {
         let mut all: Vec<(Item, (Vec2, Vec2))> = Vec::new();
         let mut top = if roof.is_some() { DECK_HEIGHT } else { 0.0 };
         for (i, upright) in uprights.iter().enumerate() {
-            all.push((Item::Upright(i as u16), slat(&upright.shape)));
+            all.push((Item::Upright(i as u32), slat(&upright.shape)));
             top = top.max(upright.bottom + upright.kind.height().max(HIDING));
         }
         if let Some(roof) = roof {
             for (i, face) in roof.faces().iter().enumerate() {
                 let corners = &mut face.corners.iter().map(|corner| corner.xy());
-                all.push((Item::Face(i as u16), around(corners)));
+                all.push((Item::Face(i as u32), around(corners)));
                 top = face.corners.iter().fold(top, |top, corner| top.max(corner.z));
             }
             for (i, item) in roof.items().iter().enumerate() {
-                all.push((Item::Standing(i as u16), slat(&item.shape)));
+                all.push((Item::Standing(i as u32), slat(&item.shape)));
                 top = top.max(item.top);
             }
         }
@@ -257,7 +257,7 @@ impl World {
             match door.kind {
                 DoorKind::Hatch(_) => piece.doors.push((place.deck, door)),
                 DoorKind::Street(_) => {
-                    if let Some(there) = piece.street_doors.get_mut(usize::from(door.gate)) {
+                    if let Some(there) = piece.street_doors.get_mut(door.gate as usize) {
                         *there = Some(door);
                     }
                 }
@@ -651,14 +651,14 @@ impl Piece<'_> {
         let roof = self.plan.roof.as_ref().filter(|_| open.is_none() && ray.line != Line::Sound);
         match item {
             Item::Face(index) => {
-                let Some(face) = roof.map(|roof| &roof.faces()[usize::from(index)]) else { return };
+                let Some(face) = roof.map(|roof| &roof.faces()[index as usize]) else { return };
                 if let Some(far) = face.raycast(ray.from, ray.dir) {
                     let what = if face.is_walkable() { Thing::Roof } else { Thing::OnRoof };
                     ray.meet(far, what, Layout::ROOF);
                 }
             }
             Item::Standing(index) => {
-                let Some(item) = roof.map(|roof| &roof.items()[usize::from(index)]) else { return };
+                let Some(item) = roof.map(|roof| &roof.items()[index as usize]) else { return };
                 let is_narrow = item.shape.half.min_element() * 2.0 < NARROW;
                 if is_narrow && matches!(ray.line, Line::Sight(_)) {
                     return;
@@ -668,7 +668,7 @@ impl Piece<'_> {
                 }
             }
             Item::Upright(index) => {
-                let upright = &self.plan.solids.uprights[usize::from(index)];
+                let upright = &self.plan.solids.uprights[index as usize];
                 let Upright { deck, kind, shape, bottom, segment } = upright;
                 let closed = self.is_closed(open);
                 let height = ray.height(*kind, closed);

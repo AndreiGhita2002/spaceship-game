@@ -201,7 +201,7 @@ fn step(world: &World, person: Entity) -> (Feet, Option<f32>) {
     let gates = world.gates(place.on);
     let nav = &entities.structures[place.on].nav;
     // Not into walls or over edges.
-    let reachable = |step: Vec2| nav.walk(place.point(), step, gates).pos;
+    let reachable = |step: Vec2| nav.walk(place.point(), step, &gates).pos;
 
     let speed = body.vel.length();
     let moving = speed > STANDING;
@@ -421,12 +421,12 @@ impl World {
             (true, goal)
         } else {
             let height = nav.height(edge.point());
-            (nav.ledge_at(goal.point(), height, self.gates(edge.on))?.outside, goal)
+            (nav.ledge_at(goal.point(), height, &self.gates(edge.on))?.outside, goal)
         };
         let height = self.floor_z(edge);
         let at = frame.to_world(goal.pos.extend(0.0)).truncate().extend(height);
         let below = (frames, structures).join().filter_map(|(on, (frame, structure))| {
-            let (point, z) = structure.floor_below(frame.to_local(at), self.gates(on))?;
+            let (point, z) = structure.floor_below(frame.to_local(at), &self.gates(on))?;
             Some((Place { on, deck: point.deck, pos: point.pos }, height - z - frame.pos.z))
         });
         match below.min_by(|a, b| a.1.total_cmp(&b.1)) {
@@ -448,7 +448,7 @@ impl World {
         let start = at.extend(floor + before + 0.1);
         let all = (&self.entities.frames, &self.entities.structures).join();
         let floors = all.filter_map(|(on, (frame, structure))| {
-            let below = structure.floor_below(frame.to_local(start), self.gates(on));
+            let below = structure.floor_below(frame.to_local(start), &self.gates(on));
             let (point, z) = below?;
             Some((Place { on, deck: point.deck, pos: point.pos }, z + frame.pos.z))
         });
@@ -666,7 +666,7 @@ impl World {
         let place: Place = from.at(self.entities.structures[from.on].nav.walk(
             from.point(),
             ahead * 0.5,
-            self.gates(from.on),
+            &self.gates(from.on),
         ));
         let since = self.tick;
         if let Some(piece) = self.entities.pieces.get_mut(piece) {

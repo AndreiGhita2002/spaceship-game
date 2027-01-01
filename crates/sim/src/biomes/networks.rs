@@ -271,12 +271,12 @@ mod tests {
             for (network, (frame, layout)) in networks.iter().zip(map.floors()) {
                 let nav = Structure::new(layout).nav.clone();
                 let mut reached = vec![false; nav.polygons.len()];
-                let start = nav.floor_at(glam::Vec3::ZERO, 0.1, Gates::OPEN).expect("a dock");
+                let start = nav.floor_at(glam::Vec3::ZERO, 0.1, &Gates::OPEN).expect("a dock");
                 // Right between two polygons, rounding can leave a place in neither of them.
                 let around = [Vec2::ZERO, Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y].map(|to| to * 1e-3);
                 let number = |at: Vec2| {
                     let mut near = around.iter().map(|off| at + off);
-                    let there = near.find_map(|at| nav.floor_at(at.extend(0.0), 0.1, Gates::OPEN));
+                    let there = near.find_map(|at| nav.floor_at(at.extend(0.0), 0.1, &Gates::OPEN));
                     nav.polygon_at(there.unwrap_or_else(|| panic!("{seed}: no floor at {at}")))
                         .unwrap()
                 };

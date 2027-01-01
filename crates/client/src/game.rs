@@ -833,6 +833,7 @@ impl Game {
             danger,
             render_scale: settings.render_scale / 100.0,
             background_light: settings.background_light / 100.0,
+            full_bright: false,
             scene,
         }
     }

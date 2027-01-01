@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 
 use crate::Floorplan;
 
-const VERSION: usize = 4;
+const VERSION: usize = 5;
 
 type Upgrade = fn(&mut Value) -> Result<(), String>;
 
 /// The first one goes from version 1 to 2, and so on. They get the floorplan without the version.
-const UPGRADES: [Upgrade; VERSION - 1] = [add_materials_and_ladders, add_roof, add_outer_ways];
+const UPGRADES: [Upgrade; VERSION - 1] =
+    [add_materials_and_ladders, add_roof, add_outer_ways, add_fittings];
 
 fn add_materials_and_ladders(plan: &mut Value) -> Result<(), String> {
     for deck in list(plan, "decks")? {
@@ -43,6 +44,16 @@ fn add_roof(plan: &mut Value) -> Result<(), String> {
 
 fn add_outer_ways(plan: &mut Value) -> Result<(), String> {
     plan["outer_ways"] = Value::Array(Vec::new());
+    Ok(())
+}
+
+fn add_fittings(plan: &mut Value) -> Result<(), String> {
+    for deck in list(plan, "decks")? {
+        for room in list(deck, "rooms")? {
+            room["handmade"] = false.into();
+        }
+        deck["fittings"] = Value::Array(Vec::new());
+    }
     Ok(())
 }
 
