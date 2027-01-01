@@ -84,7 +84,7 @@ impl StreetDoor {
     }
 
     /// All the places that any of it can be in while it opens.
-    pub(crate) fn reach(&self) -> Slat {
+    pub fn reach(&self) -> Slat {
         self.shape.grow(POST.x + DISK + self.swing())
     }
 

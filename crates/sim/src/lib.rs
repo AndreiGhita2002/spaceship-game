@@ -92,6 +92,7 @@ pub use roof::{
 pub use rope::{Caught, Hook, Rope};
 pub use sector::SectorNode;
 pub use sector_plan::{Exit, SectorPlan};
+pub use shapes::overlap;
 pub use ship::{FlightMode, Ship};
 pub use shipwright::Building;
 pub use space::{Cover, Line, Met, Space, Thing};

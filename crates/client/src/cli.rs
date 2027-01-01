@@ -55,7 +55,7 @@ Starting point:
                       as in `mapgen`
   --unseen STYLE      flat or dimmed: how to draw the outside where the player can't see
   --light PERCENT     background light outside the ship, 0 to 100
-  --detail LEVEL      decorations on ships: off, low, medium or high
+  --detail LEVEL      decorations on ships and in streets: off, low, medium or high
   --scale PERCENT     render the scene with fewer pixels, 25 to 100
   --vision WHERE      around: see in every direction; cone: only in a cone; outside: only in a
                       cone when not on a ship

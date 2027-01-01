@@ -89,6 +89,17 @@ fn vs_scene(
     }
     out.torn = torn;
     out.on_wall = vec4<f32>(pos.xz, 1.0, 1.0) * size_opacity.xzxz;
+    if out.layer == STREET_DETAIL {
+        // See `on_street_wall`.
+        let away = rotate(frame.turn, rotate(rotation, vec3<f32>(0.0, 1.0, 0.0)));
+        let depth = torn.x + (pos.y + 0.5) * size_opacity.y;
+        out.on_wall = vec4<f32>(away, depth);
+        // The walls that face away from the camera aren't drawn either.
+        let middle = rotate(frame.turn, pos_layer.xyz) + frame.pos.xyz;
+        if dot(globals.camera.xy - middle.xy, away.xy) <= 0.0 {
+            out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        }
+    }
     if out.layer == HEARD {
         out.attached = pos * 2.0;
         if material.y < 0.5 || material.y > 2.5 {
@@ -495,6 +506,14 @@ fn is_hidden_side(p: vec3<f32>, normal: vec3<f32>) -> bool {
     return normal.z < 0.5 && dot(normal.xy, globals.viewer.xy - p.xy) < 0.0 && globals.output.w < 0.5;
 }
 
+// Where the wall is that the camera would see if this thing didn't hang on it. What someone sees of both is the same.
+// `on_wall` has the way that the wall faces, and how far it is.
+fn on_street_wall(p: vec3<f32>, on_wall: vec4<f32>) -> vec3<f32> {
+    let away = p - globals.camera.xyz;
+    let wall = p + away * (on_wall.w / max(-dot(away.xy, on_wall.xy), 0.1));
+    return vec3<f32>(wall.xy, max(wall.z, STREETS + 0.01));
+}
+
 // Is the player on the same level as the streets?
 fn in_streets() -> bool {
     return abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5;
@@ -536,7 +555,7 @@ fn shows_through(layer: i32, wear: f32) -> bool {
 }
 
 fn is_platform(layer: i32) -> bool {
-    return layer == PLATFORM || layer == STREET_WALL || layer == STREET_DOOR;
+    return layer == PLATFORM || layer == STREET_WALL || layer == STREET_DOOR || layer == STREET_DETAIL;
 }
 
 fn is_outside(layer: i32) -> bool {
@@ -749,6 +768,7 @@ fn cut_out(in: VsOut) -> f32 {
     }
     if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && (is_opened(in.world) || is_before_door(in.world, floor(in.clip.xy))))
         || (in.layer == STREET_WALL && is_in_front(in.world, 0.06))
+        || (in.layer == STREET_DETAIL && is_in_front(on_street_wall(in.world, in.on_wall), 0.06))
         || (in.layer == STREET_DOOR && is_door_left_out(in.world, in.material.y, floor(in.clip.xy))) {
         discard;
     }
@@ -807,7 +827,13 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
         let light = ceiling_light(in.world, normal, surface.gloss);
         color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;
     }
-    if (in.layer == STREET_WALL || in.layer == STREET_DOOR) && is_hidden_side(in.world, outer) {
+    var seen_at = in.world;
+    var facing = outer;
+    if in.layer == STREET_DETAIL {
+        seen_at = on_street_wall(in.world, in.on_wall);
+        facing = in.on_wall.xyz;
+    }
+    if (in.layer == STREET_WALL || in.layer == STREET_DOOR || in.layer == STREET_DETAIL) && is_hidden_side(seen_at, facing) {
         // Without any light they would look like holes. Doors are paler, and as large as they look from the front.
         color = max(color, surface.color * select(1.5, 0.3, in.layer == STREET_DOOR));
     }
@@ -816,7 +842,7 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
 
     if is_outside(in.layer) {
         if is_platform(in.layer) {
-            visible = platform_visibility(in.world, outer);
+            visible = platform_visibility(seen_at, facing);
             if in.layer == STREET_DOOR && in_streets() {
                 // Only if someone could see all of it is it drawn at all.
                 visible = select(faced(in.world.xy - globals.viewer.xy), 1.0, globals.output.w > 0.5);

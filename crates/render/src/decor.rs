@@ -2,17 +2,22 @@
 //! depends on. The sim doesn't know them. Every client makes the same ones from the seed of the
 //! `Layout`, and shows as many as the `Detail` setting says. All of them are placeholders.
 //!
+//! Those of streets are in `street_decor.rs`.
+//!
 //! They must never matter to players: thin, and nothing that looks like cover or hides anything.
 
 use std::sync::Arc;
 
-use glam::{Vec2, Vec3, vec2, vec3};
+use glam::{IVec2, Vec2, Vec3, vec2, vec3};
 use sim::{
     BlockKind, Condition, Entity, Layout, Rng, Room, RoomKind, Segment, Slat, Structure,
     WALL_THICKNESS, World,
 };
 
-use crate::scene::{Instance, Layer, Viewer, instance, worn};
+use crate::{
+    scene::{Instance, Layer, Viewer, instance, worn},
+    street_decor,
+};
 
 /// How many decorations to show. Each has all of those before it, so nothing moves when it changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +46,9 @@ impl Detail {
 const THICKEST: f32 = 0.14;
 /// The top of walls as players see them, see `BlockKind::shown_height`.
 const WALL_TOP: f32 = 1.3;
+/// Of streets, only those close to the player are shown. It is worked out again whenever they get to another square of this
+/// size.
+const PART: f32 = 8.0;
 /// Tries for each square metre of floor.
 const FLOOR_TRIES: f32 = 0.35;
 
@@ -109,6 +117,22 @@ struct Side<'a> {
     number: usize,
     segment: &'a Segment,
     left: bool,
+}
+
+/// The same for streets, which are all on one deck.
+fn make_all(structure: &Structure) -> Vec<Vec<Decoration>> {
+    if structure.tunnels.is_none() {
+        return make(&structure.layout);
+    }
+    let made = street_decor::make(structure).into_iter().map(|(detail, shape)| Decoration {
+        detail,
+        segment: None,
+        on_top: false,
+        outside: false,
+        closed: false,
+        shape,
+    });
+    vec![made.collect()]
 }
 
 /// All decorations of a ship, by deck.
@@ -372,6 +396,8 @@ struct Key {
     detail: Detail,
     hull: Option<Layer>,
     conditions: Vec<Condition>,
+    /// In streets, which part of them the player is in.
+    part: Option<IVec2>,
 }
 
 /// Remembers the decorations, as they are the same in almost every frame.
@@ -387,7 +413,8 @@ impl Decorator {
     pub fn get(&mut self, world: &World, shown: &[Shown], detail: Detail) -> Arc<[Instance]> {
         let decorated = |shown: &&Shown| {
             detail != Detail::Off
-                && shown.structure.layout.decks.iter().any(|d| !d.rooms.is_empty())
+                && (shown.structure.layout.decks.iter().any(|d| !d.rooms.is_empty())
+                    || shown.structure.tunnels.is_some())
         };
         let shown: Vec<&Shown> = shown.iter().filter(decorated).collect();
         let keys = shown.iter().map(|Shown { on, frame, viewer, structure, hull }| Key {
@@ -398,6 +425,10 @@ impl Decorator {
             detail,
             hull: *hull,
             conditions: world.entities.walls[*on].conditions(&structure.layout).collect(),
+            part: structure
+                .tunnels
+                .is_some()
+                .then(|| (viewer.eye.truncate() / PART).floor().as_ivec2()),
         });
         let keys: Vec<Key> = keys.collect();
         let known = self.made.len();
@@ -405,7 +436,7 @@ impl Decorator {
         let mut changed = self.made.len() != known || keys != self.keys;
         for shown in &shown {
             if !self.made.iter().any(|(structure, _)| structure == shown.structure) {
-                self.made.push((shown.structure.clone(), make(&shown.structure.layout)));
+                self.made.push((shown.structure.clone(), make_all(shown.structure)));
                 changed = true;
             }
         }
@@ -425,7 +456,14 @@ impl Decorator {
 
 fn add(out: &mut Vec<Instance>, decks: &[Vec<Decoration>], layout: &Layout, key: &Key) {
     for (deck, decorations) in decks.iter().enumerate() {
-        let here = deck == key.deck || key.hull.is_some();
+        let here = deck == key.deck || key.hull.is_some() || key.part.is_some();
+        let is_near = |decoration: &Decoration| {
+            key.part.is_none_or(|part| {
+                let middle = (part.as_vec2() + 0.5) * PART;
+                let range = street_decor::range(decoration.detail);
+                decoration.shape.pos.truncate().distance_squared(middle) < range * range
+            })
+        };
         let opacity = if key.hull.is_some() { 1.0 } else { key.opacity[deck] };
         // Those below are far away and dim.
         let detail = if here { key.detail } else { key.detail.min(Detail::Low) };
@@ -438,6 +476,7 @@ fn add(out: &mut Vec<Instance>, decks: &[Vec<Decoration>], layout: &Layout, key:
                 && (key.hull.is_none() || decoration.outside)
                 && (key.hull.is_some() || !decoration.closed)
                 && decoration.segment.is_none_or(whole)
+                && is_near(decoration)
         });
         out.extend(shown.map(|Decoration { shape, .. }| {
             let mut shape = Instance { frame: key.frame as f32, opacity, ..*shape };

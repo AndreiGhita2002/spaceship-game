@@ -63,6 +63,9 @@ pub enum Layer {
     StreetWall = 17,
     /// Seen as a whole by whoever is in front of it. Only its lowest part stays where it would cover what the player sees.
     StreetDoor = 18,
+    /// Hangs on a `StreetWall`, and is drawn wherever that is. Its +Y points away from the wall, and `torn` starts with how
+    /// far it is from it.
+    StreetDetail = 19,
 }
 
 /// Instead of `Instance::wear`, for `Layer::Creature`, `Glow` and `Heard`: they are on another level, where the player sees
