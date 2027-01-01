@@ -19,7 +19,7 @@ use sim::{
 
 use crate::displays::{self, PanelId};
 use crate::feeds::Feed;
-use crate::passages;
+use crate::passages::{self, DoorsInSight, Uncovered};
 
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
 #[derive(Clone, Copy, PartialEq)]
@@ -165,6 +165,8 @@ pub struct Scene {
     pub material_wedges: Vec<Instance>,
     /// On the megastructure.
     pub lamps: Vec<Light>,
+    /// The closest doors in sight, at most `MAX_UNCOVERED`.
+    pub uncovered: Vec<Uncovered>,
     /// On the ship's ceilings, in the same order as `vision::light_maps`.
     pub ceiling_lights: Vec<Light>,
 }
@@ -430,18 +432,30 @@ impl Scene {
     }
 
     /// A surface outside, in its own frame. It also dissolves for those who fall past it.
-    pub fn add_platform(&mut self, world: &World, platform: Entity, viewer: Viewer) {
+    pub fn add_platform(
+        &mut self,
+        world: &World,
+        platform: Entity,
+        viewer: Viewer,
+        doors: &DoorsInSight,
+    ) {
         let opacity = viewer.deck_opacity(0);
         if opacity > 0.0 {
-            self.fading(opacity, |scene| scene.add_surface(world, platform, viewer));
+            self.fading(opacity, |scene| scene.add_surface(world, platform, viewer, doors));
         }
     }
 
-    fn add_surface(&mut self, world: &World, platform: Entity, viewer: Viewer) {
+    fn add_surface(
+        &mut self,
+        world: &World,
+        platform: Entity,
+        viewer: Viewer,
+        doors: &DoorsInSight,
+    ) {
         let layout = &world.entities.structures[platform].layout;
         if layout.burrow.is_some() {
             self.add_streets(&world.entities.structures[platform], viewer);
-            return self.add_street_doors(world, platform, viewer);
+            return self.add_street_doors(world, platform, doors);
         }
         const DEPTH: f32 = 1.0;
         let layer = Layer::Platform;

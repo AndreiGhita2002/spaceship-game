@@ -57,6 +57,18 @@ struct Globals {
     lamps: array<Light, MAX_LIGHTS>,
     ceiling_lights: array<Light, MAX_LIGHTS>,
     frames: array<Frame, MAX_FRAMES>,
+    doors: array<Door, MAX_UNCOVERED>,
+}
+
+// Matches renderer.rs.
+const MAX_UNCOVERED: i32 = 16;
+
+// The closest doors in sight, as boxes on the floors of streets, closest first. See `Uncovered` in passages.rs.
+struct Door {
+    // xy: the direction along it, zw: half of its size along that and across
+    shape: vec4<f32>,
+    // xy: its middle, z: how high it is, or 0 without one, w: 0..1, how much of it is drawn
+    at: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;

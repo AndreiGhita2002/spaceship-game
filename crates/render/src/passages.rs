@@ -1,7 +1,7 @@
 //! Maintenance Access: lights along the edges of the void, and where its streets will be. Everything is
 //! worked out again from the sector, as it never changes and isn't in the world.
 
-use std::f32::consts::FRAC_PI_2;
+use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
 use glam::{Quat, Vec2, Vec3, vec3};
 use sim::{
@@ -41,6 +41,10 @@ const SPECIAL: Vec3 = vec3(0.98, 0.75, 0.16);
 const RESOURCE: Vec3 = vec3(0.59, 1.0, 0.51);
 const EXIT: Vec3 = vec3(0.92, 0.29, 0.29);
 
+/// Of the posts beside doors: half of how far they reach along the street.
+const POST_DEPTH: f32 = 0.2;
+/// How far heavy doors are above the floor.
+const SILL: f32 = 0.1;
 /// Where the lower one of the locks of split doors ends.
 const LOW: f32 = 0.36;
 /// Of the posts beside doors.
@@ -90,11 +94,78 @@ impl PassageLook {
     }
 }
 
+/// How much of each door close to the player is drawn, from 0 to 1, so that they fade when they get into or out of sight.
+#[derive(Default)]
+pub struct DoorsInSight(BTreeMap<Entity, f32>);
+
+/// A box around a door or a part of one, standing on the floor of a street. Where it would hide one of them, what covers
+/// the streets is left out (`is_before_door` in scene.wgsl).
+#[derive(Clone, Copy, Debug)]
+pub struct Uncovered {
+    /// Relative to `Picture::base`.
+    pub shape: Slat,
+    pub height: f32,
+    /// 0..1, as the door.
+    pub shown: f32,
+}
+
+impl DoorsInSight {
+    /// Seconds to appear or disappear.
+    const TIME: f32 = 0.25;
+
+    /// For one network of streets. `dt` is how long the last frame took.
+    pub fn update(&mut self, world: &World, on: Entity, viewer: Viewer, dt: f32) {
+        self.0.retain(|door, _| world.entities.doors.has(*door));
+        let space = world.space(&world.entities.frames[on]);
+        let eye = viewer.eye.truncate();
+        for (entity, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
+            let DoorKind::Street(door) = door.kind else { continue };
+            if place.on != on {
+                continue;
+            }
+            if door.shape.distance(eye) >= NEAR {
+                self.0.remove(&entity);
+                continue;
+            }
+            let goal = f32::from(is_in_sight(&space, &door, eye));
+            // Those that weren't there before are as they should be.
+            let shown = self.0.entry(entity).or_insert(goal);
+            *shown += (goal - *shown).clamp(-dt / Self::TIME, dt / Self::TIME);
+        }
+    }
+
+    /// Those on a network that is there.
+    pub fn uncovered(&self, world: &World, on: Entity, frame: &Frame) -> Vec<Uncovered> {
+        let entities = &world.entities;
+        let mut all = Vec::new();
+        for (entity, shown) in self.0.iter().filter(|(_, shown)| **shown > 0.0) {
+            let (door, place) = (&entities.doors[*entity], entities.places[*entity]);
+            let DoorKind::Street(StreetDoor { shape, .. }) = door.kind else { continue };
+            if place.on != on {
+                continue;
+            }
+            let mut add = |shape: Slat, height: f32| {
+                let middle = frame.to_world(shape.middle.extend(0.0)).truncate();
+                let along = Vec2::from_angle(frame.heading).rotate(shape.along);
+                let shape = Slat { middle, along, ..shape };
+                all.push(Uncovered { shape, height, shown: *shown });
+            };
+            // As deep as the posts.
+            add(Slat { half: Vec2::new(shape.half.x, POST_DEPTH), ..shape }, TOP - STREETS + 0.14);
+            // Heavy ones swing away from there.
+            if let Some(leaf) = door.leaf() {
+                add(leaf, leaf.half.x * 2.0 + SILL);
+            }
+        }
+        all
+    }
+}
+
 /// Could someone in the streets see a door from here, if they looked there? They see all of it or nothing, so that both of
 /// its lights always show. It ends what they see, so this is about places in front of it.
 fn is_in_sight(space: &Space, door: &StreetDoor, eye: Vec2) -> bool {
     /// Further than any door sticks out while it is shut.
-    const IN_FRONT: f32 = 0.6;
+    const IN_FRONT: f32 = 0.42;
     let Slat { middle, along, half } = door.shape;
     let out = along.perp();
     let side = if (eye - middle).dot(out) < 0.0 { -out } else { out };
@@ -138,19 +209,17 @@ impl Scene {
     }
 
     /// Doors with their posts. What they look like is up to their style.
-    pub fn add_street_doors(&mut self, world: &World, on: Entity, viewer: Viewer) {
-        let space = world.space(&world.entities.frames[on]);
-        for (_, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
+    pub fn add_street_doors(&mut self, world: &World, on: Entity, in_sight: &DoorsInSight) {
+        for (entity, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
             if let DoorKind::Street(street_door) = door.kind
                 && place.on == on
-                && street_door.shape.distance(viewer.eye.truncate()) < NEAR
+                && let Some(wear) = in_sight.0.get(&entity)
             {
                 let firsts = [self.solid_cubes.len(), self.cylinders.len()];
                 self.add_street_door(door, &street_door);
-                let wear = f32::from(is_in_sight(&space, &street_door, viewer.eye.truncate()));
                 let cubes = self.solid_cubes[firsts[0]..].iter_mut();
                 let parts = cubes.chain(&mut self.cylinders[firsts[1]..]);
-                parts.for_each(|part| part.wear = wear);
+                parts.for_each(|part| part.wear = *wear);
             }
         }
     }
@@ -218,13 +287,10 @@ impl Scene {
         const DISK: Vec3 = vec3(0.2, 0.25, 0.22);
         const BAR: Vec3 = vec3(0.55, 0.55, 0.52);
         const ARM: Vec3 = vec3(0.24, 0.25, 0.28);
-        /// Above the floor.
-        const SILL: f32 = 0.1;
         /// Half of how thick the beam above it is.
         const BEAM: f32 = 0.03;
         let Some(leaf) = door.leaf() else { return };
         // Where the posts end, it starts.
-        const POST_DEPTH: f32 = 0.2;
         let [width, thick] = (leaf.half * 2.0).to_array();
         // What is above and below the hole that it closes. Right behind it, as nobody sees further.
         let sill = Slat { half: Vec2::new(shape.half.x, 0.15), ..*shape };
@@ -372,6 +438,37 @@ mod tests {
         world.change_biome(Biome::Towers);
         PassageLook::update(&mut look, &world);
         assert!(look.is_none());
+    }
+
+    #[test]
+    fn doors_fade_when_they_get_out_of_sight() {
+        let mut world = World::demo(2);
+        world.change_biome(Biome::MaintenanceAccess);
+        let on = world.surfaces().nth(1).unwrap();
+        let doors = (&world.entities.doors, &world.entities.places).join();
+        let (door, shape) = doors
+            .filter(|(_, (_, place))| place.on == on)
+            .find_map(|(entity, (door, _))| match door.kind {
+                DoorKind::Street(door) => Some((entity, door.shape)),
+                DoorKind::Hatch(_) => None,
+            })
+            .unwrap();
+        let viewer = |eye: Vec2| {
+            let eye = eye.extend(0.7);
+            Viewer { deck: 0, floor_z: 0.0, eye, camera: eye + Vec3::Z, yaw: 0.0 }
+        };
+        // In front of it, and in something solid, from where nothing is seen.
+        let near = viewer(shape.middle + shape.along.perp());
+        let hidden = viewer(shape.middle + shape.along * 3.0);
+        let mut seen = DoorsInSight::default();
+        seen.update(&world, on, near, 0.0);
+        assert_eq!(seen.0[&door], 1.0, "there at once");
+        seen.update(&world, on, hidden, DoorsInSight::TIME * 0.5);
+        assert!((seen.0[&door] - 0.5).abs() < 1e-3, "{}", seen.0[&door]);
+        seen.update(&world, on, hidden, 1.0);
+        assert_eq!(seen.0[&door], 0.0);
+        seen.update(&world, on, viewer(shape.middle + NEAR * 3.0), 0.0);
+        assert!(seen.0.is_empty());
     }
 
     #[test]

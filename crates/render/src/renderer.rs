@@ -13,6 +13,7 @@ use crate::{
     look::{Dither, Grid, Pattern},
     mesh::{self, Vertex},
     msaa, noise,
+    passages::Uncovered,
     picture::{Picture, Unseen},
     scene::{Instance, Light, MAX_FRAMES, MAX_LIGHTS, VIEW_DISTANCE},
     vision,
@@ -52,6 +53,27 @@ struct Globals {
     lamps: [GpuLight; MAX_LIGHTS],
     ceiling_lights: [GpuLight; MAX_LIGHTS],
     frames: [GpuFrame; MAX_FRAMES],
+    doors: [GpuDoor; MAX_UNCOVERED],
+}
+
+/// How many doors in sight the shaders know. Those further away can be partly covered. Must match `common.wgsl`.
+const MAX_UNCOVERED: usize = 16;
+
+/// Unused ones have no height.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct GpuDoor {
+    shape: Vec4,
+    at: Vec4,
+}
+
+fn gpu_doors(doors: &[Uncovered]) -> [GpuDoor; MAX_UNCOVERED] {
+    let mut all = [GpuDoor::default(); MAX_UNCOVERED];
+    for (slot, Uncovered { shape, height, shown }) in all.iter_mut().zip(doors) {
+        slot.shape = vec4(shape.along.x, shape.along.y, shape.half.x, shape.half.y);
+        slot.at = vec4(shape.middle.x, shape.middle.y, *height, *shown);
+    }
+    all
 }
 
 #[repr(C)]
@@ -962,6 +984,7 @@ impl Renderer {
             }),
             lamps: gpu_lights(&frame.scene.lamps),
             ceiling_lights: gpu_lights(&frame.scene.ceiling_lights),
+            doors: gpu_doors(&frame.scene.uncovered),
             frames: {
                 let mut frames = [GpuFrame::default(); MAX_FRAMES];
                 for (slot, frame) in frames.iter_mut().zip(&frame.frames) {

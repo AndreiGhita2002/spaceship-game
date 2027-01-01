@@ -437,6 +437,38 @@ fn is_opened(p: vec3<f32>) -> bool {
     return false;
 }
 
+// Doors in sight are never covered, no matter what else is there.
+fn is_before_door(p: vec3<f32>, pixel: vec2<f32>) -> bool {
+    if !in_streets() || p.z < STREETS || globals.feed.y >= 0.0 {
+        return false;
+    }
+    let away = p - globals.camera.xyz;
+    for (var i = 0; i < MAX_UNCOVERED; i++) {
+        let door = globals.doors[i];
+        if door.at.z <= 0.0 {
+            return false;
+        }
+        // Into the space of the box.
+        let along = door.shape.xy;
+        let across = vec2<f32>(-along.y, along.x);
+        let offset = p.xy - door.at.xy;
+        let start = vec3<f32>(dot(offset, along), dot(offset, across), p.z - STREETS - door.at.z * 0.5);
+        let dir = vec3<f32>(dot(away.xy, along), dot(away.xy, across), away.z);
+        let half = vec3<f32>(door.shape.zw, door.at.z * 0.5);
+        // Nothing is exactly parallel to it.
+        let step = 1.0 / select(dir, vec3<f32>(1e-5), abs(dir) < vec3<f32>(1e-5));
+        let middle = -start * step;
+        let size = abs(step) * half;
+        let enters = middle - size;
+        let leaves = middle + size;
+        let near = max(max(enters.x, enters.y), max(enters.z, 0.0));
+        if near < min(leaves.x, min(leaves.y, leaves.z)) && door.at.w > dither(pixel) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Floors come before the walls of streets: where someone sees a floor behind a wall, it is left out. Otherwise
 // the ends of walls would stand on the floor at every corner.
 // `skipped` is further than the wall is thick, as the floor in front of it doesn't count.
@@ -469,12 +501,13 @@ fn in_streets() -> bool {
 }
 
 // Doors are a bit higher than what covers the streets, so they have to go where nobody sees them. Those in sight
-// (`wear`, see `is_in_sight` in passages.rs) are always whole, even in front of floors, so that their lights show.
-fn is_door_left_out(p: vec3<f32>, wear: f32) -> bool {
+// are always whole, even in front of floors, so that their lights show. `wear` is how far they have faded in, see
+// `DoorsInSight` in passages.rs.
+fn is_door_left_out(p: vec3<f32>, wear: f32, pixel: vec2<f32>) -> bool {
     if !in_streets() {
         return p.z > STREETS + 1.3;
     }
-    return globals.output.w < 0.5 && wear < 0.5;
+    return globals.output.w < 0.5 && wear <= dither(pixel);
 }
 
 // Is something else drawn here? Behind screens that is the outside instead of the ship. When drawing that,
@@ -714,9 +747,9 @@ fn cut_out(in: VsOut) -> f32 {
     if in.layer != HEARD {
         edge = tear(in.torn, in.on_wall);
     }
-    if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && is_opened(in.world))
+    if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && (is_opened(in.world) || is_before_door(in.world, floor(in.clip.xy))))
         || (in.layer == STREET_WALL && is_in_front(in.world, 0.06))
-        || (in.layer == STREET_DOOR && is_door_left_out(in.world, in.material.y)) {
+        || (in.layer == STREET_DOOR && is_door_left_out(in.world, in.material.y, floor(in.clip.xy))) {
         discard;
     }
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {

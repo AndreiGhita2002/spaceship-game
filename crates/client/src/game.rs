@@ -24,7 +24,7 @@ use crate::{
     input::Input,
     keybinds::Action,
     orbit::Orbit,
-    passages::{self, PassageLook},
+    passages::{self, DoorsInSight, PassageLook, Uncovered},
     picture::{Picture, clock, room_lights},
     ropes,
     scene::{Camera, EYE_HEIGHT, Instance, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
@@ -187,6 +187,7 @@ pub struct Game {
     decorator: Decorator,
     /// How much of the roof of each ship is there, 0..1.
     roofs: BTreeMap<Entity, f32>,
+    doors_in_sight: DoorsInSight,
     effects: Effects,
     heard: Heard,
     held: Held,
@@ -248,6 +249,7 @@ impl Game {
             appeared: BTreeMap::new(),
             decorator: Decorator::default(),
             roofs: BTreeMap::new(),
+            doors_in_sight: DoorsInSight::default(),
             effects: Effects::default(),
             heard: Heard::default(),
             held: Held::default(),
@@ -740,9 +742,13 @@ impl Game {
                 structure: &entities.structures[*on],
                 hull: (roof == 1.0).then_some(hull),
             });
+            if entities.structures[*on].tunnels.is_some() {
+                self.doors_in_sight.update(view, *on, viewer, dt);
+                scene.uncovered.extend(self.doors_in_sight.uncovered(view, *on, frame));
+            }
             scene.within(i + 1, |scene| {
                 if !is_ship {
-                    return scene.add_platform(view, *on, viewer);
+                    return scene.add_platform(view, *on, viewer, &self.doors_in_sight);
                 }
                 if roof < 1.0 {
                     scene.add_ship(view, *on, viewer);
@@ -753,6 +759,8 @@ impl Game {
             });
         }
         self.roofs.retain(|on, _| structures.iter().any(|(other, _)| other == on));
+        let distance = |door: &Uncovered| door.shape.distance(eye.truncate());
+        scene.uncovered.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
         scene.decorations = self.decorator.get(view, &shown, settings.detail);
         scene.add_outside(view, &base, self.camera(eye, screen).eye);
         scene.add_columns(view, &base);
