@@ -375,6 +375,8 @@ fn thing_visibility(p: vec3<f32>) -> f32 {
 const STREETS: f32 = -2.6;
 // Nobody sees streets that are further away.
 const OPENED_RANGE: f32 = 70.0;
+// How bright whatever covers streets is for someone in them, compared to other things out of sight.
+const COVER_LIGHT: f32 = 0.25;
 
 // Whatever streets are dug into covers them, except where someone on the same level has a street in sight
 // behind it. Also behind them, but not around corners.
@@ -733,7 +735,12 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         if in.world.z < DUST_TOP {
             color = behind_dust(color, in.clip.xy, distance(in.world, camera));
         }
-        color = outside_color(color, visible);
+        if in.layer == SOLID && in.world.z > STREETS && abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5 {
+            // What covers the streets is darker than their floors, and never in sight from there.
+            color = outside_color(color, 0.0) * COVER_LIGHT;
+        } else {
+            color = outside_color(color, visible);
+        }
     } else if in.layer == CREATURE || in.layer == GLOW {
         alpha = select(thing_visibility(in.world), 1.0, shows_through(in.layer, in.material.y));
         visible = alpha;
