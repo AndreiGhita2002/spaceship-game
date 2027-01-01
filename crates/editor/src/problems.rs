@@ -43,9 +43,6 @@ pub fn problems(plan: &Floorplan) -> Vec<Problem> {
         for (room, plan) in floor.rooms.iter().enumerate() {
             let at = Some(Selection::Outline(OutlineId::Room { deck, room }));
             let name = format!("Room {room} on deck {deck}");
-            if plan.can_be.is_empty() {
-                add(format!("{name} can't be anything"), at);
-            }
             let shape = &shapes[room];
             if let Some(mistake) = mistake(&plan.outline, shape) {
                 add(format!("{name} {mistake}"), at);
@@ -211,12 +208,13 @@ fn mistake(outline: &[sim::Corner], polygon: &[Vec2]) -> Option<&'static str> {
 fn unmet_needs(plan: &Floorplan) -> Vec<RoomKind> {
     let rooms: Vec<&[Choice]> =
         plan.decks.iter().flat_map(|d| &d.rooms).map(|r| &r.can_be[..]).collect();
+    let needs = plan.needs_from_rooms();
     // Which need each room is for.
     let mut taken = vec![None; rooms.len()];
     let place = |need: usize, taken: &mut Vec<Option<usize>>| {
-        find_room(&plan.needs, &rooms, need, taken, &mut vec![false; rooms.len()])
+        find_room(&needs, &rooms, need, taken, &mut vec![false; rooms.len()])
     };
-    (0..plan.needs.len()).filter(|n| !place(*n, &mut taken)).map(|n| plan.needs[n]).collect()
+    (0..needs.len()).filter(|n| !place(*n, &mut taken)).map(|n| needs[n]).collect()
 }
 
 /// Gives a need a room, if necessary by moving others.
@@ -325,6 +323,7 @@ mod tests {
             p.decks[0].rooms[1].can_be = vec![Choice { kind: Cargo, weight: 1.0 }];
         };
         assert_eq!(after(more), "");
-        assert!(after(|p| p.decks[0].rooms[1].can_be.clear()).contains("can't be anything"));
+        // Then it is a corridor.
+        assert_eq!(after(|p| p.decks[0].rooms[1].can_be.clear()), "");
     }
 }

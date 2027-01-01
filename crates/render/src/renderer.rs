@@ -944,7 +944,7 @@ impl Renderer {
                 frame.background_light,
                 biomes::look(frame.biome).scenery as u8 as f32,
                 frame.hull_top,
-                0.0,
+                f32::from(u8::from(frame.full_bright)),
             ),
             unseen: {
                 let look = biomes::look(frame.biome);

@@ -99,7 +99,9 @@ pub fn triangles(outline: &[Vec2]) -> Vec<Shape> {
         let ear = (0..count).find(|i| {
             let around = [(i + count - 1) % count, *i, (i + 1) % count];
             let corners = around.map(|i| left[i]);
-            let blocked = (0..count).any(|j| !around.contains(&j) && contains(&corners, left[j]));
+            // Outlines that were cut open come by the same corner twice.
+            let other = |j: &usize| !around.contains(j) && !corners.contains(&left[*j]);
+            let blocked = (0..count).filter(other).any(|j| contains(&corners, left[j]));
             area(&corners) > SLIVER && !blocked
         });
         // Only if it crosses itself, or if what is left is a line.

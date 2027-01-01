@@ -14,7 +14,7 @@ pub fn draw(brush: &Brush, layout: &Layout, deck: usize) {
     brush.line(outline.chain(layout.outline.first().copied()), (1.0, Color32::from_gray(120)));
     let Some(floor) = layout.decks.get(deck) else { return };
     for room in &floor.rooms {
-        let color = room.floor.map_or(room_color(Some(room.kind)), material_color);
+        let color = room.floor.map_or(room_color(room.kind), material_color);
         brush.fill(&room.outline, color.gamma_multiply(0.45));
     }
     for display in &floor.displays {

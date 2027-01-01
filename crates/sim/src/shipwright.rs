@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Points closer than this are the same, in metres. People and editors aren't more precise.
-const SAME: f32 = 0.02;
+pub(crate) const SAME: f32 = 0.02;
 /// Openings can be this far from their wall.
 const NEAR_WALL: f32 = 0.5;
 /// How often to try again with other places when something doesn't fit, before giving up.
@@ -159,9 +159,6 @@ impl Floorplan {
                 if outline.len() < 3 || signed_area(&outline) <= 0.0 {
                     return fail("has to be counter-clockwise");
                 }
-                if room.can_be.is_empty() {
-                    return fail("can't be anything");
-                }
                 if !room.can_be.iter().all(|choice| choice.weight > 0.0 && choice.weight < 1e6) {
                     return fail("needs weights above 0");
                 }
@@ -239,7 +236,8 @@ impl Floorplan {
     pub fn walls(&self) -> Result<Vec<Vec<Segment>>, String> {
         self.check()?;
         let rooms = self.decks.iter().flat_map(|deck| &deck.rooms);
-        let kinds = rooms.map(|room| room.can_be[0].kind).collect();
+        let kinds =
+            rooms.map(|room| room.can_be.first().map_or(RoomKind::Corridor, |c| c.kind)).collect();
         Ok(self.decks(kinds)?.into_iter().map(|deck| deck.segments).collect())
     }
 
@@ -254,7 +252,7 @@ impl Floorplan {
             return Err("there are too many walls".into());
         }
         furnish(&mut layout, &mut rng)?;
-        is_reachable(&layout)?;
+        is_reachable(&layout, &self.decks.iter().map(|d| d.rooms.len()).collect::<Vec<_>>())?;
         Ok(layout)
     }
 
@@ -270,6 +268,11 @@ impl Floorplan {
                 let finish = room.finish.unwrap_or(kind.finish());
                 let outline = points(&trace(&room.outline));
                 deck.rooms.push(Room { kind, finish, floor: room.floor, outline });
+            }
+            // After those of the floorplan, which keep their numbers.
+            for outline in self.corridors(number) {
+                let kind = RoomKind::Corridor;
+                deck.rooms.push(Room { kind, finish: kind.finish(), floor: None, outline });
             }
             build_walls(&mut deck, plan, &hull, self.hull)?;
             for mount in plan.mounts.iter().chain(&automatic[number]) {
@@ -343,18 +346,18 @@ impl Floorplan {
         let mounts = self.decks.iter().flat_map(|deck| &deck.mounts);
         let turrets = mounts.filter(|m| matches!(m.kind, MachineKind::Turret(_))).count();
         let count = |kinds: &[RoomKind], kind| kinds.iter().filter(|k| **k == kind).count();
-        let needed = |kind| self.needs.iter().filter(|need| **need == kind).count();
+        let mut needs = self.needs_from_rooms();
+        let needed = |kind| needs.iter().filter(|need| **need == kind).count();
         // Trying until it fits keeps the chances as they were meant, apart from what is needed.
         for _ in 0..DRAWS {
             let kinds: Vec<RoomKind> = options.iter().map(|options| draw(options, rng)).collect();
             // Without a turret, gunners have nothing to do.
             let useful = count(&kinds, RoomKind::Gunnery) <= turrets;
-            if useful && self.needs.iter().all(|kind| count(&kinds, *kind) >= needed(*kind)) {
+            if useful && needs.iter().all(|kind| count(&kinds, *kind) >= needed(*kind)) {
                 return Ok(kinds);
             }
         }
         // Too unlikely, so what is needed goes first.
-        let mut needs = self.needs.clone();
         let fits = |kind: &RoomKind, options: &[Choice]| options.iter().any(|o| o.kind == *kind);
         needs.sort_by_key(|kind| options.iter().filter(|o| fits(kind, o)).count());
         let mut chosen = vec![None; options.len()];
@@ -367,6 +370,9 @@ impl Floorplan {
 }
 
 fn draw(options: &[Choice], rng: &mut Rng) -> RoomKind {
+    if options.is_empty() {
+        return RoomKind::Corridor;
+    }
     let mut left = rng.unit() * options.iter().map(|option| option.weight).sum::<f32>();
     let found = options.iter().find(|option| {
         left -= option.weight;
@@ -598,8 +604,8 @@ fn gap(opening: &Opening, wall: &Edge, from: f32, to: f32) -> Gap {
     }
 }
 
-/// Can people get to all stations, and into all rooms?
-fn is_reachable(layout: &Layout) -> Result<(), String> {
+/// Can people get to all stations, and into all rooms? `number_of_rooms` is how many were drawn on each deck.
+fn is_reachable(layout: &Layout, number_of_rooms: &[usize]) -> Result<(), String> {
     let nav = layout.nav_mesh();
     if !nav.is_connected() {
         // Say where, as seen from the first station.
@@ -614,6 +620,11 @@ fn is_reachable(layout: &Layout) -> Result<(), String> {
                 let to = NavPoint { deck, pos: *light };
                 if nav.path(nav.nearest(start), nav.nearest(to), Gates::CLOSED).is_none() {
                     let kind = room.kind;
+                    if number_of_rooms.get(deck).is_some_and(|count| i >= *count) {
+                        return Err(format!(
+                            "the corridor at {light} on deck {deck} can't be reached"
+                        ));
+                    }
                     return Err(format!("room {i} on deck {deck} ({kind:?}) can't be reached"));
                 }
             }

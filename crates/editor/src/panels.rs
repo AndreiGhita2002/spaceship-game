@@ -249,7 +249,11 @@ impl Editor {
                 ui.label("The seed picks one of these:");
                 let room = &mut self.document.plan.decks[deck].rooms[room];
                 choices(ui, &mut room.can_be);
-                ui.label("What the ship needs is more likely than this.");
+                ui.label(if room.can_be.is_empty() {
+                    "With none of them it is a corridor, and stays empty."
+                } else {
+                    "What the ship needs is more likely than this."
+                });
                 ui.separator();
                 finish(ui, &mut room.finish, &room.can_be);
                 ComboBox::from_label("Floor material")
@@ -588,7 +592,7 @@ fn finish(ui: &mut Ui, finish: &mut Option<Finish>, can_be: &[Choice]) {
     let mut usual = finish.is_none();
     let hint = "What the kind of room that it becomes is usually made of";
     if ui.checkbox(&mut usual, "The usual walls and floor").on_hover_text(hint).changed() {
-        let first = can_be.first().map(|c| c.kind.finish()).unwrap_or_default();
+        let first = can_be.first().map_or(RoomKind::Corridor, |c| c.kind).finish();
         *finish = (!usual).then_some(first);
     }
     if let Some(finish) = finish {

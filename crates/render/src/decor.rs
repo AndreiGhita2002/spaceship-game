@@ -90,6 +90,8 @@ fn recipe(kind: RoomKind) -> Recipe {
         RoomKind::Medbay => (&[(1.1, 0.05, STEEL)], 0.35, 0.2, 0.1),
         RoomKind::Quarters => (&[(1.12, 0.05, COPPER)], 0.2, 0.1, 0.0),
         RoomKind::Cargo => (&[(1.05, 0.1, PAINTED), (0.12, 0.08, STEEL)], 0.15, 0.2, 0.5),
+        // Connections for whatever will be there.
+        RoomKind::EmptySystem => (&[(0.3, 0.1, COPPER), (1.05, 0.06, STEEL)], 0.1, 0.6, 0.2),
     };
     Recipe { pipes, vents, boxes, plates }
 }

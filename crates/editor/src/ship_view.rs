@@ -126,6 +126,8 @@ pub struct ShipView {
     eye: Option<Eye>,
     /// Shows it closed, as from outside.
     pub roof: bool,
+    /// Without shadows and dark corners.
+    pub full_bright: bool,
     decorator: Decorator,
     light_maps: LightMaps,
 }
@@ -288,6 +290,7 @@ impl ShipView {
             render_scale: 1.0,
             // Its lamps are all inside.
             background_light: if self.roof { 1.2 } else { 0.1 },
+            full_bright: self.full_bright,
             base,
             frames: vec![Frame::default(), place],
             hull: layout.hull,

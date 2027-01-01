@@ -447,6 +447,8 @@ impl Editor {
             }
             if self.mode == Mode::Game {
                 ui.checkbox(&mut self.ship_view.roof, "Roof");
+                ui.checkbox(&mut self.ship_view.full_bright, "Full brightness")
+                    .on_hover_text("Lights everything the same, unlike in the game");
             }
             if self.mode != Mode::Plan {
                 let seed = &mut self.evaluation.seed;

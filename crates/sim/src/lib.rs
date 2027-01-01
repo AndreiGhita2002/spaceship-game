@@ -5,6 +5,7 @@ mod body;
 mod burrow;
 mod cells;
 mod climb;
+mod corridors;
 pub mod creatures;
 mod damage;
 mod debris;

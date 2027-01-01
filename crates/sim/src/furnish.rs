@@ -95,7 +95,7 @@ fn fill(
     let station = |kind, pos| StationSpot { kind, pos };
     let display = |kind, rect| Display { kind, rect };
     match kind {
-        RoomKind::Corridor => {}
+        RoomKind::Corridor | RoomKind::EmptySystem => {}
         RoomKind::Bridge => {
             // The pilot in the middle, with the display ahead.
             let area = room.area(vec2(3.4, 3.0), true)?;

@@ -24,10 +24,12 @@ pub enum RoomKind {
     /// Bunks and a locker.
     Quarters,
     Cargo,
+    /// Stays empty. Players will install new systems here while they play. TODO: so far it is only a name.
+    EmptySystem,
 }
 
 impl RoomKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Corridor,
         Self::Bridge,
         Self::Engineering,
@@ -36,6 +38,7 @@ impl RoomKind {
         Self::Medbay,
         Self::Quarters,
         Self::Cargo,
+        Self::EmptySystem,
     ];
 }
 
@@ -182,6 +185,7 @@ impl RoomKind {
             Self::Medbay => (Standard, Tiles, White, 0.2),
             Self::Quarters => (Partition, Carpet, Warm, 0.45),
             Self::Cargo => (Standard, Plates, Dim, 0.8),
+            Self::EmptySystem => (Standard, Grating, Dim, 0.75),
         };
         Finish { wall, floor, light, wear }
     }
@@ -232,7 +236,8 @@ pub struct Floorplan {
     pub needs: Vec<RoomKind>,
 }
 
-/// There are walls along the hull and around all rooms. Rooms next to each other share a wall.
+/// There are walls along the hull and around all rooms. Rooms next to each other share a wall. What is left
+/// between them becomes corridors by itself, see `Floorplan::corridors`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeckPlan {
@@ -253,7 +258,7 @@ pub struct DeckPlan {
 pub struct RoomPlan {
     /// Doesn't have to be convex. Along the hull it has the same edges, with the same `bend`.
     pub outline: Vec<Corner>,
-    /// The seed picks one of these. With only one, the room is always that.
+    /// The seed picks one of these. With only one, the room is always that, and without any it is a corridor.
     pub can_be: Vec<Choice>,
     /// `None` is what is usual for the kind of room that it becomes.
     pub finish: Option<Finish>,

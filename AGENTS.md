@@ -175,7 +175,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
   the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
 - `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.
+  `RoomKind::EmptySystem` is for systems that players will install while they play. So far it is only a name for an empty room.
   A new kind of room needs an entry there, in `RoomKind::finish` and in `recipe` in `decor.rs`.
+- Whatever is enclosed by walls and isn't a room is a corridor (`corridors.rs`), and so are rooms without any choice. The first ones are worked
+  out from the walls and never saved. In a `Deck` they come after the rooms of the floorplan, which keep their numbers. The editor shows them fainter.
 - `Finish` is what a room is made of. Where rooms share a wall, the stronger `WallKind` wins. Those change health, but not armour.
 - Later, players will change what is in rooms, but not the walls. So each room is filled with random numbers of its own.
 - Any side of any segment of wall, and the floor of any room, can have a `Material` (`DeckPlan::materials`, `RoomPlan::floor`). That is only how it
@@ -375,7 +378,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - A new field needs a widget in `panels.rs`. A new kind of thing on decks needs an `ObjectId`, and the compiler then says where.
 - Screens are bound to cameras by number. Change numbers only with `document::renumber`, so that screens stay with their camera.
 - "In game" (`ship_view.rs`) shows the ship with the renderer of the game, in a world where nothing happens. It sees everything, like the debug
-  setting. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
+  setting. "Full brightness" there is `Picture::full_bright`, which the game never uses. The eye must be above whatever should be drawn over the ship, like the roof, or the shader leaves it out (`outside_visibility`).
 - The game and the editor only share `sim` and `render`. `PICTURES=folder cargo test -p editor -- --ignored pictures` saves pictures of both.
 - `files.rs` is the interface for files: `desktop.rs` has folders, and `browser.rs` picking, downloads, and a copy of unsaved work in `localStorage`.
 - `materials.rs` paints segments of walls, which come from `Floorplan::walls`. After every

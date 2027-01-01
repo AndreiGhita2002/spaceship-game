@@ -41,6 +41,8 @@ pub struct Picture {
     /// 0..1, see `Look::grid`.
     pub render_scale: f32,
     pub background_light: f32,
+    /// Lights everything in the same way, without shadows, to see ships better while making them.
+    pub full_bright: bool,
     /// What the player stands on, but at height 0. Everything is drawn relative to it.
     pub base: Frame,
     /// Relative to `base`. The first one is `base` itself. See `Scene::within`.

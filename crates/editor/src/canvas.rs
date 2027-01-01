@@ -224,6 +224,10 @@ impl Editor {
                 let bend = document::wall_bend(plan, self.deck, a, b);
                 brush.edge(&Edge { a, b, bend }, (2.0, Color32::WHITE));
             }
+            if let (Tool::Room | Tool::Cut, [.., a, b]) = (self.tool, &points[..]) {
+                let bend = document::wall_bend(plan, self.deck, *a, *b);
+                brush.length(&Edge { a: *a, b: *b, bend });
+            }
         }
         for at in &self.drawing {
             painter.circle_filled(self.view.to_screen(*at), 4.0, Color32::WHITE);

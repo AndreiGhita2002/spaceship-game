@@ -84,17 +84,17 @@ impl View {
     }
 }
 
-pub fn room_color(kind: Option<RoomKind>) -> Color32 {
+pub fn room_color(kind: RoomKind) -> Color32 {
     let [r, g, b] = match kind {
-        None => [110, 60, 60],
-        Some(RoomKind::Corridor) => [80, 84, 92],
-        Some(RoomKind::Bridge) => [60, 100, 160],
-        Some(RoomKind::Engineering) => [160, 100, 45],
-        Some(RoomKind::LifeSupport) => [60, 135, 125],
-        Some(RoomKind::Gunnery) => [150, 60, 60],
-        Some(RoomKind::Medbay) => [70, 140, 80],
-        Some(RoomKind::Quarters) => [120, 85, 145],
-        Some(RoomKind::Cargo) => [125, 115, 70],
+        RoomKind::Corridor => [80, 84, 92],
+        RoomKind::Bridge => [60, 100, 160],
+        RoomKind::Engineering => [160, 100, 45],
+        RoomKind::LifeSupport => [60, 135, 125],
+        RoomKind::Gunnery => [150, 60, 60],
+        RoomKind::Medbay => [70, 140, 80],
+        RoomKind::Quarters => [120, 85, 145],
+        RoomKind::Cargo => [125, 115, 70],
+        RoomKind::EmptySystem => [165, 95, 130],
     };
     Color32::from_rgb(r, g, b)
 }
@@ -260,6 +260,22 @@ impl Brush<'_> {
         self.painter.text(at, Align2::CENTER_CENTER, text, FontId::proportional(size), color);
     }
 
+    /// How long a wall is, next to its middle.
+    pub fn length(&self, edge: &Edge) {
+        if edge.chord() < geometry::SAME {
+            return;
+        }
+        // Always above it, or to the left of those that go straight up.
+        let out = edge.direction(0.5).perp();
+        let out = if out.y > 1e-3 || (out.y > -1e-3 && out.x < 0.0) { out } else { -out };
+        let at = self.view.to_screen(edge.point(0.5)) + vec2(out.x * 32.0, -out.y * 16.0);
+        let (text, font) = (format!("{:.2} m", edge.length()), FontId::proportional(14.0));
+        let galley = self.painter.layout_no_wrap(text, font, Color32::WHITE);
+        let rect = Align2::CENTER_CENTER.anchor_size(at, galley.size());
+        self.painter.rect_filled(rect.expand(3.0), 3.0, Color32::from_black_alpha(190));
+        self.painter.galley(rect.min, galley, Color32::WHITE);
+    }
+
     pub fn shape(&self, corners: &[Vec2], fill: Color32, stroke: impl Into<Stroke>) {
         let points = corners.iter().map(|p| self.view.to_screen(*p)).collect();
         self.painter.add(Shape::convex_polygon(points, fill, stroke.into()));
@@ -311,9 +327,16 @@ impl Brush<'_> {
             let color = match r.floor.filter(|_| painting) {
                 Some(material) => material_color(material),
                 None if painting => Color32::from_gray(60),
-                None => room_color(likely.map(|c| c.kind)),
+                None => room_color(likely.map_or(RoomKind::Corridor, |c| c.kind)),
             };
             self.fill(&polygon, color.gamma_multiply(if on { 0.75 } else { 0.45 }));
+        }
+        // Nobody drew those, so they are fainter.
+        let corridors = plan.corridors(deck);
+        for outline in &corridors {
+            let corridor = room_color(RoomKind::Corridor);
+            let color = if painting { Color32::from_gray(60) } else { corridor };
+            self.fill(outline, color.gamma_multiply(0.3));
         }
         for s in plan.stairs.iter().filter(|s| s.upper_deck == deck || s.upper_deck + 1 == deck) {
             self.stairs(s, s.upper_deck == deck);
@@ -380,7 +403,7 @@ impl Brush<'_> {
             let sum: f32 = room.can_be.iter().map(|c| c.weight).sum();
             let name = |c: &Choice| format!("{:?} {:.0}%", c.kind, c.weight / sum * 100.0);
             let text = match &room.can_be[..] {
-                [] => "nothing yet".into(),
+                [] => "Corridor".into(),
                 [only] => format!("{:?}", only.kind),
                 several => several.iter().map(name).collect::<Vec<_>>().join("\n"),
             };
@@ -389,6 +412,10 @@ impl Brush<'_> {
                 None => text,
             };
             self.text(at, text, 12.0, Color32::from_gray(230));
+        }
+        for outline in &corridors {
+            let at = geometry::label_spot(outline);
+            self.text(at, "Corridor", 12.0, Color32::from_gray(150));
         }
         match selection {
             Some(Selection::Edge(id)) => {

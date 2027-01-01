@@ -127,6 +127,38 @@ fn mistakes_in_floorplans_are_found() {
 }
 
 #[test]
+fn corridors_and_rooms_for_later_systems_are_empty() {
+    for kind in [None, Some(RoomKind::EmptySystem)] {
+        stays_empty(kind);
+    }
+}
+
+/// Without any choice, it has to become a corridor.
+fn stays_empty(kind: Option<RoomKind>) {
+    let mut plan = Floorplan::demo();
+    let cargo = plan.decks[0].rooms.iter().position(|room| {
+        room.can_be.len() > 1 && !room.can_be.iter().any(|c| c.kind == RoomKind::Corridor)
+    });
+    let number = cargo.unwrap();
+    plan.decks[0].rooms[number].can_be =
+        kind.into_iter().map(|kind| sim::Choice { kind, weight: 1.0 }).collect();
+    assert_eq!(plan.problem(), None);
+    #[cfg(feature = "files")]
+    assert_eq!(Floorplan::from_file(&plan.to_file()).as_ref(), Ok(&plan));
+    assert!(plan.walls().is_ok());
+    for seed in 0..5 {
+        let ship = plan.build(seed).unwrap();
+        let deck = &ship.decks[0];
+        let room = &deck.rooms[number];
+        assert_eq!(room.kind, kind.unwrap_or(RoomKind::Corridor));
+        let inside = |at| deck.room_at(at) == Some(room);
+        assert!(deck.lights.iter().any(|light| inside(*light)));
+        assert!(!deck.stations.iter().any(|station| inside(station.pos)));
+        assert!(!deck.props.iter().any(|prop| inside(prop.shape.middle)));
+    }
+}
+
+#[test]
 fn people_can_walk_through_the_whole_ship() {
     let ship = Floorplan::demo().build(3).unwrap();
     let nav = ship.nav_mesh();
