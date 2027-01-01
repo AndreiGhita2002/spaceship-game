@@ -370,7 +370,7 @@ impl Editor {
     }
 
     fn edge_properties(&mut self, ui: &mut Ui, id: CornerId) {
-        ui.heading("Edge");
+        ui.heading("Wall");
         if let OutlineId::RoofPart(_) = id.outline {
             return self.part_edge_properties(ui, id);
         }

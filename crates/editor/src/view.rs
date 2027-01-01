@@ -410,24 +410,25 @@ impl Brush<'_> {
             let at = geometry::label_spot(outline);
             self.text(at, "Corridor", 12.0, Color32::from_gray(150));
         }
-        match selection {
-            Some(Selection::Edge(id)) => {
-                if let Some(edge) = edge(plan, id) {
-                    self.edge(&edge, (3.0, SELECTED));
-                }
-            }
-            Some(Selection::Object(ObjectId::Stairs(index))) => {
-                if let Some(s) = plan.stairs.get(index) {
-                    let corners = s.rect.corners();
-                    self.shape(&corners, Color32::TRANSPARENT, (2.0, SELECTED));
-                }
-            }
-            _ => {}
+        if let Some(Selection::Object(ObjectId::Stairs(index))) = selection
+            && let Some(s) = plan.stairs.get(index)
+        {
+            self.shape(&s.rect.corners(), Color32::TRANSPARENT, (2.0, SELECTED));
         }
         if let Some((id, selection)) = selection.and_then(|s| Some((s.outline()?, s))) {
             let outline = outlines(plan, deck).find(|(other, _)| *other == id);
+            // With a single wall selected, the others only show which room it belongs to.
+            let wall = match selection {
+                Selection::Edge(id) => edge(plan, id),
+                _ => None,
+            };
+            let color = if wall.is_some() { Color32::from_gray(90) } else { SELECTED };
             for edge in outline.iter().flat_map(|(_, o)| geometry::edges(o)) {
-                self.edge(&edge, (1.5, SELECTED));
+                self.edge(&edge, (1.5, color));
+            }
+            if let Some(wall) = wall {
+                // What is in it has to stay visible.
+                self.edge(&wall, (thick(6.0) * 0.5, SELECTED));
             }
             self.handles(plan, id, selection);
         }

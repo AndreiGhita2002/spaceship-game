@@ -609,6 +609,30 @@ fn rooms_can_be_next_to_each_other_without_a_wall() {
 }
 
 #[test]
+fn walls_of_the_selected_room_are_selected_with_a_click() {
+    for zoom in [1.0, 20.0] {
+        let mut stage = Stage::small();
+        // Both rooms have this wall, so it is the one of the room that was selected.
+        for (room, inside) in [(1, vec2(0.0, -4.4)), (2, vec2(2.0, -4.4))] {
+            stage.editor.view.center = vec2(1.0, -4.5);
+            stage.editor.view.scale = 20.0 * zoom;
+            stage.editor.selection = None;
+            stage.click(inside);
+            let outline = OutlineId::Room { deck: 0, room };
+            assert_eq!(stage.editor.selection, Some(Selection::Outline(outline)));
+            // Not only in the middle of it.
+            for x in [0.94, 1.0, 1.06] {
+                stage.click(vec2(x, -4.6));
+                let Some(Selection::Edge(id)) = stage.editor.selection else {
+                    panic!("{zoom} {room} {x}: {:?}", stage.editor.selection);
+                };
+                assert_eq!(id.outline, outline);
+            }
+        }
+    }
+}
+
+#[test]
 fn paint_survives_walls_that_do_not_work_for_a_while() {
     let mut stage = Stage::small();
     stage.editor.tool = Tool::Paint;
@@ -946,6 +970,8 @@ fn pictures() {
     };
     stage.click(vec2(3.0, 8.0));
     take(&mut stage, "room.png");
+    stage.click(vec2(3.0, 6.0));
+    take(&mut stage, "wall.png");
     stage.editor.select(Selection::Object(ObjectId::Prop { deck: 0, index: 0 }));
     take(&mut stage, "prop.png");
     stage.editor.tool = Tool::Wall(None);
