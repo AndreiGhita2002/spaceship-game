@@ -1,7 +1,10 @@
 //! Maintenance Access: lights along the edges of the void, and where its streets will be. Everything is
 //! worked out again from the sector, as it never changes and isn't in the world.
 
-use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
+use std::{
+    collections::BTreeMap,
+    f32::consts::{FRAC_PI_2, FRAC_PI_4},
+};
 
 use glam::{Quat, Vec2, Vec3, vec3};
 use sim::{
@@ -299,6 +302,20 @@ impl Scene {
         let beam =
             Slat { middle: shape.middle + behind, half: Vec2::new(shape.half.x, BEAM), ..*shape };
         self.add_door_box(beam, [(SILL + width - 0.06).min(height - 0.1), height + 0.04], FRAME);
+
+        // It is round, so there are plates in the lower corners. They end a bit behind it, and in the posts and the floor.
+        const OVERLAP: f32 = 0.06;
+        for side in [-1.0, 1.0] {
+            let corner = Vec2::new(width * 0.5 * side, 0.0);
+            let center = Vec2::new(0.0, SILL + width * 0.5);
+            let up = Vec2::new(-side, 1.0).normalize();
+            let reach = (center - corner).dot(up) - width * 0.5 + OVERLAP;
+            let turned =
+                Quat::from_rotation_z(shape.along.to_angle()) * Quat::from_rotation_y(FRAC_PI_4);
+            let at = (shape.middle + behind + shape.along * corner.x).extend(corner.y);
+            let plate = vec3(reach * 2.0, BEAM * 2.0, reach * 2.0);
+            self.solid_cubes.push(tumbling(at, plate, turned, FRAME, Layer::StreetDoor));
+        }
 
         // Along the door, out of it and up.
         let swung = Quat::from_rotation_z(leaf.along.to_angle());
