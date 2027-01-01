@@ -1,5 +1,5 @@
-//! Doors in the streets of Maintenance Access: heavy ones where streets reach docks, light ones at rooms, split ones
-//! where side streets leave main streets, and a few heavy ones between blocks.
+//! Doors in the streets of Maintenance Access: heavy ones between sections and where streets reach the void, light ones
+//! at rooms, and split ones where side streets leave main streets.
 
 use std::collections::BTreeSet;
 
@@ -10,15 +10,14 @@ use super::{
     rooms::{WALL, overlap},
     streets::MAIN,
 };
-use crate::{DoorStyle, Rng, Slat, StreetDoor, burrow::around, doors::POST, grid::Grid};
+use crate::{
+    Cell, Cells, DoorStyle, Rng, Slat, StreetDoor, burrow::around, doors::POST, grid::Grid,
+};
 
-/// How likely there is a door: where a street reaches a dock, at a room, and where a side street leaves a main one.
+/// How likely there is a door: at a room, and where a side street leaves a main one.
 /// Special rooms always have one.
-const AT_DOCKS: f32 = 0.95;
 const AT_ROOMS: f32 = 0.8;
 const AT_MAIN: f32 = 0.5;
-/// How likely there is a heavy one at any other side street.
-const BETWEEN_BLOCKS: f32 = 0.012;
 
 /// How thick doors are.
 const THICKNESS: f32 = 0.2;
@@ -30,29 +29,24 @@ const FROM_CORNER: f32 = 0.8;
 const SPACE: f32 = 0.4;
 /// Between doors in streets.
 const APART: f32 = 4.0;
-/// How much further from the end of a street they can be if they don't fit there, and at docks, where the platform
-/// reaches into the street.
+/// How much further from the end of a street they can be if they don't fit there, and at the void, where platforms reach
+/// into the street.
 const FURTHER: f32 = 2.0;
-const FURTHER_AT_DOCKS: f32 = 10.0;
+const FURTHER_AT_VOID: f32 = 10.0;
+/// From the void to doors without a platform, so that people can stand in front of them.
+const TO_VOID: f32 = 1.5;
+/// How much there is to both sides of doors at the void, so that nobody sees or gets around them.
+const BESIDE: f32 = 0.6;
 const STEP: f32 = 0.25;
 
 /// Those of one network. The ones that matter most come first, in case there are too many.
 pub(super) fn place(map: &Passages, network: &Network, rng: &mut Rng) -> Vec<StreetDoor> {
     let floors: Vec<Slat> = map.burrow(network).all_floors().copied().collect();
-    let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
-    let mut plan = Plan { floors, grid, doors: Vec::new() };
+    let mut plan = Plan::new(floors);
     let streets: Vec<&Street> = network.streets.iter().map(|i| &map.streets.streets[*i]).collect();
+    let heavy = map.streets.crossings.iter().chain(&map.streets.at_void);
+    plan.doors.extend(heavy.filter(|(i, _)| network.streets.contains(i)).map(|(_, door)| door));
     let key = |pos: Vec2| pos.to_array().map(f32::to_bits);
-
-    let docks: BTreeSet<_> =
-        network.docks.iter().map(|i| key(map.streets.docks[*i].opening)).collect();
-    for street in &streets {
-        for (end, pos) in street.ends.into_iter().enumerate() {
-            if docks.contains(&key(pos)) && rng.unit() < AT_DOCKS {
-                plan.add(street, end, 0.0, FURTHER_AT_DOCKS, DoorStyle::Heavy);
-            }
-        }
-    }
 
     for room in network.rooms.iter().map(|i| &map.rooms[*i]) {
         let style = if room.special { DoorStyle::Split } else { DoorStyle::Light };
@@ -69,13 +63,10 @@ pub(super) fn place(map: &Passages, network: &Network, rng: &mut Rng) -> Vec<Str
         .collect();
     for street in streets.iter().filter(|street| street.width < MAIN) {
         for (end, pos) in street.ends.into_iter().enumerate() {
-            let (likely, style) = match main.contains(&key(pos)) {
-                true => (AT_MAIN, DoorStyle::Split),
-                false => (BETWEEN_BLOCKS, DoorStyle::Heavy),
-            };
             // Always asked, so that one door doesn't change where others are.
-            if rng.unit() < likely {
-                plan.add(street, end, MAIN * 0.5 + FROM_CORNER, FURTHER, style);
+            if rng.unit() < AT_MAIN && main.contains(&key(pos)) {
+                let from = MAIN * 0.5 + FROM_CORNER;
+                plan.doors.extend(plan.find(street, end, from, FURTHER, DoorStyle::Split));
             }
         }
     }
@@ -91,27 +82,68 @@ fn across(street: &Street, end: usize, at: f32, style: DoorStyle) -> StreetDoor 
     StreetDoor { shape, style }
 }
 
-struct Plan {
-    /// All of the network.
+#[derive(Clone)]
+pub(super) struct Plan {
+    /// All that people walk on.
     floors: Vec<Slat>,
     grid: Grid,
-    doors: Vec<StreetDoor>,
+    pub doors: Vec<StreetDoor>,
 }
 
 impl Plan {
-    /// As close to an end of a street as it fits, if it does.
-    fn add(&mut self, street: &Street, end: usize, from: f32, further: f32, style: DoorStyle) {
-        let steps = 0..=(further / STEP) as usize;
-        let mut doors = steps.map(|i| (from + i as f32 * STEP, style));
-        let door = doors.find_map(|(at, style)| {
-            let door = across(street, end, at, style);
-            self.fits(&door, street.length() - at).then_some(door)
-        });
-        self.doors.extend(door);
+    pub fn new(floors: Vec<Slat>) -> Self {
+        let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
+        Self { floors, grid, doors: Vec::new() }
     }
 
-    /// Is there only the street itself, and that for long enough?
-    fn fits(&self, door: &StreetDoor, left: f32) -> bool {
+    /// A heavy door anywhere in a street, if it fits.
+    pub fn crossing(&self, street: &Street) -> Option<StreetDoor> {
+        let heavy = DoorStyle::Heavy;
+        [1, 0]
+            .into_iter()
+            .find_map(|end| self.find(street, end, FROM_CORNER, street.length(), heavy))
+    }
+
+    /// A heavy door in a street that isn't a part of the plan yet and leads to the void, as close to that as possible.
+    pub fn at_void(
+        &self,
+        street: &Street,
+        platform: Option<Slat>,
+        cells: &Cells,
+    ) -> Option<StreetDoor> {
+        let from = if platform.is_some() { 0.0 } else { TO_VOID };
+        (0..=(FURTHER_AT_VOID / STEP) as usize).map(|i| from + i as f32 * STEP).find_map(|at| {
+            let door = across(street, 1, at, DoorStyle::Heavy);
+            let Slat { middle, along, half } = door.shape;
+            // The sides of the void are crooked.
+            let side = along * (half.x + BESIDE);
+            let walls = [middle - side, middle + side];
+            let fits = platform.is_none_or(|floor| !overlap(&door.shape.grow(SPACE), &floor))
+                && walls.iter().all(|pos| cells.at(*pos) == Cell::Solid)
+                && self.fits(&door, street.length() - at, 0);
+            fits.then_some(door)
+        })
+    }
+
+    /// As close to an end of a street as it fits, if it does.
+    fn find(
+        &self,
+        street: &Street,
+        end: usize,
+        from: f32,
+        further: f32,
+        style: DoorStyle,
+    ) -> Option<StreetDoor> {
+        let mut steps = 0..=(further / STEP) as usize;
+        steps.find_map(|i| {
+            let at = from + i as f32 * STEP;
+            let door = across(street, end, at, style);
+            self.fits(&door, street.length() - at, 1).then_some(door)
+        })
+    }
+
+    /// Is there nothing but the street itself, and that for long enough? `own` is 1 if the plan knows the street.
+    fn fits(&self, door: &StreetDoor, left: f32, own: usize) -> bool {
         let Slat { middle, along, half } = door.shape;
         // All that it needs, also to swing.
         let (back, front) = (THICKNESS * 0.5 + SPACE, POST.x + door.swing() + SPACE);
@@ -125,7 +157,7 @@ impl Plan {
                 .into_iter()
                 .filter(|i| overlap(&needs, &self.floors[*i]))
                 .count()
-                == 1
+                == own
     }
 }
 
@@ -135,29 +167,25 @@ mod tests {
     use crate::{Biome, SectorNode};
 
     #[test]
-    fn most_docks_have_heavy_doors_and_few_other_places() {
-        let (mut docks, mut with_door, mut elsewhere, mut streets) = (0, 0, 0, 0);
+    fn openings_to_the_void_have_heavy_doors() {
+        let (mut openings, mut with_door) = (0, 0);
         for seed in 0..60 {
             let map = Passages::new(SectorNode { seed, biome: Biome::MaintenanceAccess, depth: 2 });
-            let networks = map.networks();
-            assert_eq!(networks.len(), map.doors.len());
-            for (network, doors) in networks.iter().zip(&map.doors) {
-                let openings: Vec<Vec2> =
-                    network.docks.iter().map(|i| map.streets.docks[*i].opening).collect();
-                let heavy = || doors.iter().filter(|door| door.style == DoorStyle::Heavy);
-                let is_at = |door: &StreetDoor, pos: &Vec2| {
-                    door.shape.middle.distance(*pos) < FURTHER_AT_DOCKS + 0.1
-                };
-                docks += openings.len();
-                with_door +=
-                    openings.iter().filter(|pos| heavy().any(|door| is_at(door, pos))).count();
-                elsewhere +=
-                    heavy().filter(|door| !openings.iter().any(|pos| is_at(door, pos))).count();
-                streets += network.streets.len();
+            assert_eq!(map.networks().len(), map.doors.len());
+            let heavy = || map.doors.iter().flatten().filter(|door| door.style == DoorStyle::Heavy);
+            for street in &map.streets.streets {
+                if map.streets.openings.contains(&street.ends[1]) {
+                    openings += 1;
+                    let floor = street.floor();
+                    let closed = heavy().any(|door| {
+                        let straight = door.shape.along.dot(floor.along).abs() < 1e-3;
+                        straight && floor.contains(door.shape.middle)
+                    });
+                    with_door += usize::from(closed);
+                }
             }
         }
-        println!("{with_door} of {docks} docks, {elsewhere} between blocks in {streets} streets");
-        assert!(with_door * 10 > docks * 8, "{with_door} of {docks}");
-        assert!(elsewhere > 0 && elsewhere * 12 < streets, "{elsewhere} in {streets}");
+        println!("{with_door} of {openings} openings");
+        assert!(with_door * 200 > openings * 199, "{with_door} of {openings}");
     }
 }

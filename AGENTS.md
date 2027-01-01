@@ -548,6 +548,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   streets close to the void, in districts with their own angles, at multiples of how wide people are (`PERSON`). They are lines with a width, as
   they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: ruins.
   What is between streets are blocks that nobody can enter, and will be indestructible.
+- `sections.rs` divides streets into sections, about one for each district. They are sealed: people only get from one to another through heavy doors, in 1 to 3
+  streets (`Streets::crossings`), and all others that crossed are taken away. Where no door fits, two sections become one. Openings to the void are only where a heavy door fits
+  (`Streets::at_void`), apart from a few docks. Look at them with `mapgen -- --stage 8`.
 - `docks.rs` turns some openings into a `Dock`: a platform where a ship fits with its hatch, and can turn around. Every street can be reached from one. None are at the entrance or
   at exits (`Dock::is_at`).
   Its numbers for the hatch are those of the ship (`Deck::lower`), so change both together.
@@ -566,10 +569,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   heavy ones turn and then swing. What swings is solid all the time (`Door::leaf`), and waits for people who are in its way (`World::swings_into_someone`).
   Their lights are amber while they are shut and green when people fit through. Red is for locked or broken ones, which don't exist yet.
   They stay the way people leave them. `World::in_reach` ignores those behind walls.
-  `biomes/doors.rs` decides where they are: heavy ones at most docks and rarely between blocks, light ones at most rooms, split ones at special
+  `biomes/doors.rs` decides where they are: heavy ones between sections and wherever streets reach the void, light ones at most rooms, split ones at special
   rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. Try them with
-  `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.02,1.03` for a heavy one, `--network 0 --pos -12.64,48.81`
-  for a split one, and `--network 1 --pos -38.9,-29.45` for a light one.
+  `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.02,1.03` for a heavy one, `--network 0 --pos -17.72,76.25`
+  for one to another section, `--network 0 --pos -4.99,5.05` for a split one, and `--network 0 --pos -23.49,6.61` for a light one.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask `Space` (see Lines).
