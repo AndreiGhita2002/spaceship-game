@@ -43,7 +43,7 @@ const LOW: f32 = 0.36;
 const FRAME: Vec3 = vec3(0.3, 0.31, 0.34);
 /// Of the lights of doors: people can open it, or get through. Red is for doors that are locked or broken, which
 /// don't exist yet.
-const SHUT: Vec3 = vec3(0.95, 0.4, 0.02);
+const SHUT: Vec3 = vec3(1.0, 0.68, 0.08);
 const OPEN: Vec3 = vec3(0.3, 0.85, 0.35);
 
 pub struct PassageLook {
