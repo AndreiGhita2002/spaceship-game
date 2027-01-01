@@ -380,7 +380,7 @@ impl Scene {
         let layout = &world.entities.structures[platform].layout;
         if layout.burrow.is_some() {
             self.add_streets(&world.entities.structures[platform], viewer);
-            return self.add_split_doors(world, platform, viewer);
+            return self.add_street_doors(world, platform, viewer);
         }
         const DEPTH: f32 = 1.0;
         let layer = Layer::Platform;

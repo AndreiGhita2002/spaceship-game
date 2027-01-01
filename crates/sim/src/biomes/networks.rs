@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec2;
 
-use super::{Passages, doors::first_door, rooms::overlap};
+use super::{Passages, doors::first_doors, rooms::overlap};
 use crate::{
     AGENT_RADIUS, Biome, Burrow, Cell, Deck, Frame, Layout, Rect, SectorNode, Slat, Street,
     burrow::{around, without},
@@ -171,7 +171,7 @@ impl Passages {
             }
         }
         burrow.shut = self.solid_edges(&burrow);
-        burrow.doors.extend(first_door(&streets, &docks, &burrow.floors));
+        burrow.doors.extend(first_doors(&streets, &docks, &burrow.floors));
         burrow
     }
 
@@ -231,8 +231,8 @@ impl Passages {
             }
         }
 
-        let slats =
-            [&mut burrow.floors, &mut burrow.platforms, &mut burrow.open, &mut burrow.doors];
+        let slats = [&mut burrow.floors, &mut burrow.platforms, &mut burrow.open];
+        burrow.doors.iter_mut().for_each(|door| door.shape.middle -= origin);
         slats.into_iter().flatten().for_each(|slat| slat.middle -= origin);
         burrow.cliffs.iter_mut().chain(&mut burrow.shut).flatten().for_each(|end| *end -= origin);
         lights.iter_mut().for_each(|light| *light -= origin);

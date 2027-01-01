@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, DoorKind, Entities,
     EntitiesPatch, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind,
-    NavPoint, Npc, Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind,
-    Structure, TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
+    NavPoint, Npc, Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Slat, Station,
+    StationKind, Structure, TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
+    doors::IN_THE_WAY,
     input::{Event, PlayerInput},
     layout::raycast,
     maze::Maze,
@@ -169,10 +170,11 @@ impl World {
             let floor = self.entities.spawn();
             self.entities.insert(floor, frame);
             self.entities.insert(floor, Walls::whole(&layout));
-            for (gate, shape) in layout.burrow.iter().flat_map(|b| &b.doors).enumerate() {
+            for (gate, door) in layout.burrow.iter().flat_map(|b| &b.doors).enumerate() {
+                let kind = DoorKind::Street(*door);
                 let door = self.entities.spawn();
-                self.entities.insert(door, Place { on: floor, deck: 0, pos: shape.middle });
-                self.entities.insert(door, Door::new(DoorKind::Split(*shape), gate as u16));
+                self.entities.insert(door, Place { on: floor, deck: 0, pos: kind.shape().middle });
+                self.entities.insert(door, Door::new(kind, gate as u16));
             }
             self.entities.insert(floor, Structure::new(layout));
         }
@@ -270,7 +272,11 @@ impl World {
     /// there is one, for example from a ramp onto a surface. From then on they move with that one.
     pub fn walk(&self, from: Place, step: Vec2) -> Place {
         let structure = &self.entities.structures[from.on];
-        let to = from.at(structure.nav.walk(from.point(), step, self.gates(from.on)));
+        let doors = (&self.entities.doors, &self.entities.places).join();
+        let there = doors.filter(|(_, (_, place))| place.on == from.on);
+        let leaves: Vec<Slat> = there.filter_map(|(_, (door, _))| door.leaf()).collect();
+        let to =
+            from.at(structure.nav.walk_around(from.point(), step, self.gates(from.on), &leaves));
         let goal = from.pos + step;
         if to.pos.distance(goal) < 1e-3 {
             return to;
@@ -398,6 +404,26 @@ impl World {
         let passage = door.passage();
         (&self.entities.bodies, &self.entities.places).join().any(|(_, (_, place))| {
             place.on == at.on && place.deck == at.deck && passage.contains(place.pos)
+        })
+    }
+
+    /// Would a heavy door hit someone if it swung on a bit, to this far open? The dead don't stop it, as nobody
+    /// could get past them.
+    pub fn swings_into_someone(&self, door: Entity, open: f32) -> bool {
+        let (Some(now), Some(at)) = (self.entities.doors.get(door), self.entities.places.get(door))
+        else {
+            return false;
+        };
+        let (Some(before), Some(after)) = (now.leaf(), Door { open, ..now.clone() }.leaf()) else {
+            return false;
+        };
+        let mut people = (&self.entities.bodies, &self.entities.places).join();
+        people.any(|(person, (_, place))| {
+            let distance = after.distance(place.pos);
+            (place.on, place.deck) == (at.on, at.deck)
+                && distance < IN_THE_WAY
+                && distance < before.distance(place.pos)
+                && self.alive(person)
         })
     }
 

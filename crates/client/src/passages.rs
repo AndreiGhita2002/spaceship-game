@@ -3,13 +3,13 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use glam::{Vec2, Vec3, vec3};
+use glam::{Quat, Vec2, Vec3, vec3};
 use sim::{
-    Biome, BlockKind, DoorKind, Entity, Frame, Join, Layout, Passages, SOLID_TOP, SectorNode, Slat,
-    Street, Structure, World, megastructure::LANDING_Z,
+    Biome, BlockKind, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Passages, SOLID_TOP,
+    SectorNode, Slat, Street, StreetDoor, Structure, World, megastructure::LANDING_Z,
 };
 
-use crate::scene::{LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance};
+use crate::scene::{LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling};
 
 /// Between lamps, in metres.
 const LAMPS_APART: f32 = 42.0;
@@ -37,6 +37,8 @@ const SPECIAL: Vec3 = vec3(0.98, 0.75, 0.16);
 const RESOURCE: Vec3 = vec3(0.59, 1.0, 0.51);
 const EXIT: Vec3 = vec3(0.92, 0.29, 0.29);
 
+/// How high the part of doors is that always stays. Matches scene.wgsl.
+const LOW: f32 = 0.36;
 /// Of the posts beside doors.
 const FRAME: Vec3 = vec3(0.3, 0.31, 0.34);
 /// Of the locks of doors.
@@ -115,49 +117,118 @@ impl Scene {
         }
     }
 
-    /// Two halves with a lock across the gap between them. It turns first, and then goes along with one of them.
-    pub fn add_split_doors(&mut self, world: &World, on: Entity, viewer: Viewer) {
-        /// How high the part with its own lock is that always stays. Matches scene.wgsl.
-        const LOW: f32 = 0.36;
-        const LOCK: Vec3 = vec3(0.5, 0.12, 0.06);
-        let color = vec3(0.45, 0.3, 0.13);
-        // Higher than what covers the streets, or nobody would see the top.
-        let height = TOP - STREETS + 0.02;
-        let posts = world.entities.structures[on].layout.burrow.iter().flat_map(|b| b.posts());
-        for post in posts.filter(|post| post.distance(viewer.eye.truncate()) < NEAR) {
-            // The frame is a bit higher than the door.
-            for [from, to] in [[0.0, LOW], [LOW, height + 0.08]] {
-                let (at, size) = (post.middle.extend(from), (post.half * 2.0).extend(to - from));
-                let yaw = post.along.to_angle();
-                self.solid_cubes.push(instance(at, size, yaw, FRAME, Layer::StreetDoor));
+    /// Doors with their posts. What they look like is up to their style.
+    pub fn add_street_doors(&mut self, world: &World, on: Entity, viewer: Viewer) {
+        for (_, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
+            if let DoorKind::Street(street_door) = door.kind
+                && place.on == on
+                && street_door.shape.distance(viewer.eye.truncate()) < NEAR
+            {
+                self.add_street_door(door, &street_door);
             }
         }
-        for (_, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
-            let DoorKind::Split(shape) = door.kind else { continue };
-            if place.on != on || shape.distance(viewer.eye.truncate()) > NEAR {
-                continue;
+    }
+
+    /// A box between two heights. Its lowest part stays where the rest would cover what someone sees.
+    fn add_door_box(&mut self, shape: Slat, [from, to]: [f32; 2], color: Vec3) {
+        for [from, to] in [[from, to.min(LOW)], [from.max(LOW), to]] {
+            if from < to {
+                let (at, size) = (shape.middle.extend(from), (shape.half * 2.0).extend(to - from));
+                let yaw = shape.along.to_angle();
+                self.solid_cubes.push(instance(at, size, yaw, color, Layer::StreetDoor));
             }
-            let yaw = shape.along.to_angle();
-            let mut add = |middle: Vec2, half: Vec2, [from, to]: [f32; 2], color, layer| {
-                let size = (half * 2.0).extend(to - from);
-                self.solid_cubes.push(instance(middle.extend(from), size, yaw, color, layer));
+        }
+    }
+
+    fn add_street_door(&mut self, door: &Door, street_door: &StreetDoor) {
+        let StreetDoor { shape, style } = street_door;
+        // Higher than what covers the streets, or nobody would see the top.
+        let height = TOP - STREETS + 0.02;
+        for post in street_door.posts() {
+            // The frame is a bit higher than the door.
+            self.add_door_box(post, [0.0, height + 0.08], FRAME);
+        }
+        let threshold = (shape.half * Vec2::new(2.0, 3.6)).extend(0.02);
+        let (at, yaw) = (shape.middle.extend(0.0), shape.along.to_angle());
+        self.solid_cubes.push(instance(at, threshold, yaw, FRAME * 0.6, Layer::Platform));
+        let lit = if door.unlocked() > 0.0 { UNLOCKED } else { LOCKED };
+        match style {
+            DoorStyle::Light => self.add_panels(door, street_door.posts()[1], height, lit),
+            DoorStyle::Split => self.add_halves(door, shape, height, lit),
+            DoorStyle::Heavy => self.add_disk(door, shape, height, lit),
+        }
+    }
+
+    /// Two thin panels with a window each, and a light above where they end up.
+    fn add_panels(&mut self, door: &Door, post: Slat, height: f32, lit: Vec3) {
+        const PANEL: Vec3 = vec3(0.5, 0.56, 0.58);
+        const WINDOW: Vec3 = vec3(0.1, 0.17, 0.2);
+        for panel in door.solid() {
+            self.add_door_box(panel, [0.0, height], PANEL);
+            let window = panel.half * Vec2::new(0.6, 1.0) + Vec2::new(0.0, 0.008);
+            self.add_door_box(Slat { half: window, ..panel }, [0.62, 1.12], WINDOW);
+        }
+        let light = Slat { half: post.half * Vec2::new(0.5, 0.6), ..post };
+        self.add_door_box(light, [height + 0.08, height + 0.12], lit);
+    }
+
+    /// Two halves with a lock across the gap between them. It turns first, and then goes along with one of them.
+    fn add_halves(&mut self, door: &Door, shape: &Slat, height: f32, lit: Vec3) {
+        const LOCK: Vec3 = vec3(0.5, 0.12, 0.06);
+        const HALF: Vec3 = vec3(0.45, 0.3, 0.13);
+        for half in door.solid() {
+            self.add_door_box(half, [0.0, LOW - LOCK.z], HALF);
+            self.add_door_box(half, [LOW, height], HALF);
+        }
+        let turn = shape.along.to_angle() + door.unlocked() * FRAC_PI_2;
+        let pos = shape.middle + shape.along * shape.half.x * door.apart();
+        if door.apart() < 0.9 {
+            for z in [LOW - LOCK.z, height] {
+                let lock = instance(pos.extend(z), LOCK, turn, lit, Layer::StreetDoor);
+                self.solid_cubes.push(lock);
+            }
+        }
+    }
+
+    /// Like in the bulkhead of a ship. Bars hold it behind the posts until it has turned.
+    fn add_disk(&mut self, door: &Door, shape: &Slat, height: f32, lit: Vec3) {
+        const DISK: Vec3 = vec3(0.36, 0.2, 0.15);
+        const BAR: Vec3 = vec3(0.55, 0.55, 0.52);
+        /// Above the floor.
+        const SILL: f32 = 0.1;
+        /// Half of how thick the beam above it is.
+        const BEAM: f32 = 0.03;
+        let Some(leaf) = door.leaf() else { return };
+        // Where the posts end, it starts.
+        const POST_DEPTH: f32 = 0.2;
+        let [width, thick] = (leaf.half * 2.0).to_array();
+        // What is above and below the hole that it closes. Right behind it, as nobody sees further.
+        let sill = Slat { half: Vec2::new(shape.half.x, 0.15), ..*shape };
+        self.add_door_box(sill, [0.0, SILL], FRAME);
+        let behind = shape.along.perp() * (POST_DEPTH - BEAM);
+        let beam =
+            Slat { middle: shape.middle + behind, half: Vec2::new(shape.half.x, BEAM), ..*shape };
+        self.add_door_box(beam, [(SILL + width - 0.06).min(height - 0.1), height + 0.04], FRAME);
+
+        // Along the door, out of it and up.
+        let swung = Quat::from_rotation_z(leaf.along.to_angle());
+        let turned = swung * Quat::from_rotation_y(door.unlocked() * FRAC_PI_2);
+        let middle = leaf.middle.extend(SILL + width * 0.5);
+        for side in [-1.0, 1.0] {
+            // Cylinders are open at the bottom, so there is one for each side.
+            let facing = swung * Quat::from_rotation_x(-FRAC_PI_2 * side);
+            let out = swung * Vec3::Y * side;
+            let mut round = |size: f32, from: f32, to: f32, color: Vec3| {
+                let size = vec3(size, size, to - from);
+                let at = middle + out * (from + to) * 0.5;
+                self.cylinders.push(tumbling(at, size, facing, color, Layer::StreetDoor));
             };
-            // What they slide along.
-            let rail = shape.half * Vec2::new(1.0, 1.8);
-            add(shape.middle, rail, [0.0, 0.02], FRAME * 0.6, Layer::Platform);
-            for half in door.solid() {
-                add(half.middle, half.half, [0.0, LOW - LOCK.z], color, Layer::StreetDoor);
-                add(half.middle, half.half, [LOW, height], color, Layer::StreetDoor);
-            }
-            let turn = door.unlocked() * FRAC_PI_2;
-            let pos = shape.middle + shape.along * shape.half.x * door.apart();
-            if door.apart() < 0.9 {
-                let lit = if door.unlocked() > 0.0 { UNLOCKED } else { LOCKED };
-                for z in [LOW - LOCK.z, height] {
-                    let lock = instance(pos.extend(z), LOCK, yaw + turn, lit, Layer::StreetDoor);
-                    self.solid_cubes.push(lock);
-                }
-            }
+            round(width, 0.0, thick * 0.5, DISK);
+            round(width * 0.78, thick * 0.5, thick * 0.5 + 0.015, DISK * 1.35);
+            round(0.2, thick * 0.5, thick * 0.5 + 0.09, lit);
+            let bar = vec3(width + 0.14, 0.05, 0.12);
+            let at = middle + out * (thick * 0.5 + 0.035);
+            self.solid_cubes.push(tumbling(at, bar, turned, BAR, Layer::StreetDoor));
         }
     }
 

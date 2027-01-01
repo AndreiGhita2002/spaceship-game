@@ -428,15 +428,18 @@ fn prompt(world: &World, me: Entity, using: Option<(Entity, StationKind)>) -> Op
             StationKind::Locker => "[E] Open locker",
         }),
         (None, Some((door, Usable::Door))) => {
-            let Door { kind, opening, .. } = world.entities.doors[door];
+            let Door { kind, opening, open, .. } = world.entities.doors[door];
+            // Heavy doors stop before they hit someone.
+            let waits = world.swings_into_someone(door, (open + 0.02).min(1.0));
             let blocked = world.is_blocked(door);
             Some(match (kind, opening) {
                 (DoorKind::Hatch(_), true) if blocked => "Someone is in the way of the hatch",
                 (DoorKind::Hatch(_), true) => "[E] Close hatch",
                 (DoorKind::Hatch(_), false) => "[E] Open hatch",
-                (DoorKind::Split(_), true) if blocked => "Someone is in the way of the door",
-                (DoorKind::Split(_), true) => "[E] Close door",
-                (DoorKind::Split(_), false) => "[E] Open door",
+                (DoorKind::Street(_), true) if waits => "Step back from the door",
+                (DoorKind::Street(_), true) if blocked => "Someone is in the way of the door",
+                (DoorKind::Street(_), true) => "[E] Close door",
+                (DoorKind::Street(_), false) => "[E] Open door",
             })
         }
         (None, Some((_, Usable::Piece))) if stuck => {

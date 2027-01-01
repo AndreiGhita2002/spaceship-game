@@ -22,7 +22,7 @@ fn at_dock(seed: u64) -> (World, Entity, Entity) {
 /// All of them, for tests of something else.
 fn open_doors(world: &mut World) {
     for door in world.entities.doors.values_mut() {
-        if let DoorKind::Split(_) = door.kind {
+        if let DoorKind::Street(_) = door.kind {
             (door.opening, door.open) = (true, 1.0);
         }
     }
@@ -316,11 +316,18 @@ fn people_can_walk_in_every_network() {
 }
 
 /// Someone in front of a door that is shut, looking at it. Also which way is through, and what is on the other side.
-fn at_door(seed: u64, network: usize) -> Option<(World, Entity, Entity, Vec2, Place)> {
+fn at_door(
+    seed: u64,
+    network: usize,
+    style: DoorStyle,
+) -> Option<(World, Entity, Entity, Vec2, Place)> {
     let (mut world, me, _) = at_dock(seed);
     let on = world.surfaces().nth(network)?;
-    let door =
-        world.entities.doors.entities().find(|door| world.entities.places[*door].on == on)?;
+    let door = world.entities.doors.entities().find(|door| {
+        let kind = world.entities.doors[*door].kind;
+        world.entities.places[*door].on == on
+            && matches!(kind, DoorKind::Street(StreetDoor { style: found, .. }) if found == style)
+    })?;
     let place = world.entities.places[door];
     (world.entities.doors[door].opening, world.entities.doors[door].open) = (false, 0.0);
     let through = world.entities.doors[door].kind.shape().along.perp();
@@ -335,9 +342,19 @@ fn sees(world: &World, from: Place, to: Place) -> bool {
 
 #[test]
 fn doors_stop_people_sight_and_ways_until_someone_opens_them() {
+    std::thread::scope(|scope| {
+        for style in DoorStyle::ALL {
+            scope.spawn(move || try_doors(style));
+        }
+    });
+}
+
+fn try_doors(style: DoorStyle) {
     let mut slanted = 0;
     for (seed, network) in (1..=6).flat_map(|seed| (0..4).map(move |network| (seed, network))) {
-        let Some((mut world, me, door, through, behind)) = at_door(seed, network) else { continue };
+        let Some((mut world, me, door, through, behind)) = at_door(seed, network, style) else {
+            continue;
+        };
         // In the middle, where no post is in the way.
         let front = world.entities.places[me];
         slanted += usize::from(through.abs().min_element() > 0.1);
@@ -362,7 +379,7 @@ fn doors_stop_people_sight_and_ways_until_someone_opens_them() {
 
         assert_eq!(world.in_reach(me), Some((door, Usable::Door)));
         run(&mut world, 1, PlayerInput { interact: true, ..Default::default() });
-        run(&mut world, TICK_RATE as usize * 2, PlayerInput::default());
+        run(&mut world, TICK_RATE as usize * 3, PlayerInput::default());
         assert!(sees(&world, here, behind), "{seed}/{network}");
         assert!(direct(&world), "{seed}/{network}");
         run(&mut world, 40, forwards);
@@ -373,7 +390,11 @@ fn doors_stop_people_sight_and_ways_until_someone_opens_them() {
 
 #[test]
 fn doors_do_not_close_on_people_and_stay_the_way_they_are() {
-    let (mut world, me, door, _, _) = at_door(2, 0).unwrap();
+    DoorStyle::ALL.into_iter().for_each(close_on_someone);
+}
+
+fn close_on_someone(style: DoorStyle) {
+    let (mut world, me, door, _, _) = at_door(2, 0, style).unwrap();
     let use_it = PlayerInput { interact: true, ..Default::default() };
     run(&mut world, 1, use_it);
     run(&mut world, 600, PlayerInput::default());
@@ -384,13 +405,17 @@ fn doors_do_not_close_on_people_and_stay_the_way_they_are() {
     run(&mut world, 120, PlayerInput::default());
     assert!(world.entities.doors[door].lets_through(), "it closed on someone");
     world.entities.places[me] = before;
-    run(&mut world, 120, PlayerInput::default());
+    run(&mut world, 200, PlayerInput::default());
     assert_eq!(world.entities.doors[door].open, 0.0);
 }
 
 #[test]
 fn doors_have_solid_posts_on_both_sides() {
-    let (mut world, me, door, through, _) = at_door(2, 0).unwrap();
+    DoorStyle::ALL.into_iter().for_each(walk_past_posts);
+}
+
+fn walk_past_posts(style: DoorStyle) {
+    let (mut world, me, door, through, _) = at_door(2, 0, style).unwrap();
     let Door { kind, .. } = world.entities.doors[door];
     let shape = kind.shape();
     (world.entities.doors[door].opening, world.entities.doors[door].open) = (true, 1.0);
@@ -410,5 +435,75 @@ fn doors_have_solid_posts_on_both_sides() {
             posts.for_each(|post| assert!(post.distance(pos) > 0.24, "inside a post at {pos}"));
         }
         assert!((world.entities.places[me].pos - shape.middle).dot(through) > 0.3, "stuck");
+    }
+}
+
+#[test]
+fn heavy_doors_wait_for_people_and_never_go_through_them() {
+    let (mut world, me, door, through, behind) = at_door(2, 0, DoorStyle::Heavy).unwrap();
+    let close = |world: &World| {
+        world.entities.doors[door].leaf().unwrap().distance(world.entities.places[me].pos)
+    };
+    // Where it swings to.
+    world.entities.places[me] = behind;
+    run(&mut world, 1, PlayerInput { interact: true, ..Default::default() });
+    for _ in 0..300 {
+        run(&mut world, 1, PlayerInput::default());
+        assert!(close(&world) > 0.2, "it hit someone");
+    }
+    assert!(!world.entities.doors[door].lets_through(), "nothing stopped it");
+    // It goes on as soon as there is space, also if they walk into it again.
+    for (movement, ticks) in [(through, 40), (-through, 20), (through, 60), (Vec2::ZERO, 200)] {
+        for _ in 0..ticks {
+            run(&mut world, 1, PlayerInput { movement, ..Default::default() });
+            assert!(close(&world) > 0.2, "someone got into it");
+        }
+    }
+    assert_eq!(world.entities.doors[door].open, 1.0);
+    // Open, it is still there, but nobody gets stuck at it on the way through.
+    let hinge = -world.entities.doors[door].kind.shape().along;
+    for _ in 0..240 {
+        let movement = (-through + hinge * 0.4).normalize();
+        run(&mut world, 1, PlayerInput { movement, ..Default::default() });
+        assert!(close(&world) > 0.2, "someone walked into it");
+    }
+    let passed = (world.entities.places[me].pos - world.entities.places[door].pos).dot(through);
+    assert!(passed < -0.3, "stuck at {passed}");
+}
+
+#[test]
+fn the_dead_do_not_block_heavy_doors() {
+    let (mut world, me, door, _, behind) = at_door(2, 0, DoorStyle::Heavy).unwrap();
+    world.entities.places[me] = behind;
+    world.entities.doors[door].opening = true;
+    world.entities.parts[me].0.fill(Some(0.0));
+    assert!(!world.alive(me));
+    for _ in 0..300 {
+        world.step(&BTreeMap::new());
+    }
+    assert_eq!(world.entities.doors[door].open, 1.0);
+}
+
+#[test]
+fn nobody_sees_past_doors_that_are_shut() {
+    for style in DoorStyle::ALL {
+        let (mut world, me, door, through, _) = at_door(2, 0, style).unwrap();
+        let shape = world.entities.doors[door].kind.shape();
+        let on = world.entities.places[me].on;
+        world.entities.doors[door].open = 0.0;
+        let level = world.deck_level(on, 0);
+        for side in [-1.0, 1.0] {
+            for (off, back) in [(-0.3, 0.6), (0.0, 0.6), (0.3, 0.6), (-0.3, 1.0), (0.3, 1.0)] {
+                let from = shape.middle + shape.along * off + through * back * side;
+                // Everywhere across it, closely.
+                for i in 0..2000 {
+                    let to = shape.middle + shape.along * shape.half.x * (i as f32 / 1000.0 - 1.0)
+                        - through * 0.4 * side;
+                    let (dir, far) = (to - from).normalize_and_length();
+                    let reach = level.raycast(from, dir, far, BlockKind::blocks_sight);
+                    assert!(reach < far, "{style:?}: from {from} to {to}");
+                }
+            }
+        }
     }
 }

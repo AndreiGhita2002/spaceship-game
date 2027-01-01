@@ -360,12 +360,15 @@ fn doors(world: &mut World) {
     let all: Vec<Entity> = world.entities.doors.entities().collect();
     for entity in all {
         let blocked = world.is_blocked(entity);
-        let door = &mut world.entities.doors[entity];
+        let door = &world.entities.doors[entity];
         let step = DT / door.kind.time();
-        door.open = match door.opening || (blocked && door.lets_through()) {
+        let open = match door.opening || (blocked && door.lets_through()) {
             true => (door.open + step).min(1.0),
             false => (door.open - step).max(0.0),
         };
+        if !world.swings_into_someone(entity, open) {
+            world.entities.doors[entity].open = open;
+        }
     }
 }
 

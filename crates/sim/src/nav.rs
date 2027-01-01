@@ -9,7 +9,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
-use crate::{Rect, burrow::Grounds, grid::Grid};
+use crate::{Rect, Slat, burrow::Grounds, grid::Grid};
 
 /// The widest body that fits everywhere on the mesh.
 pub const AGENT_RADIUS: f32 = 0.4;
@@ -237,8 +237,19 @@ impl NavMesh {
 
     /// Moves along the floor, sliding along its edges. Anyone not on the floor is first put back.
     pub fn walk(&self, from: NavPoint, step: Vec2, gates: Gates) -> NavPoint {
+        self.walk_around(from, step, gates, &[])
+    }
+
+    /// The same, but not through these either. They only matter in a `Burrow`.
+    pub(crate) fn walk_around(
+        &self,
+        from: NavPoint,
+        step: Vec2,
+        gates: Gates,
+        leaves: &[Slat],
+    ) -> NavPoint {
         if let Some(grounds) = &self.grounds {
-            return NavPoint { pos: grounds.walk(from.pos, step, gates), ..from };
+            return NavPoint { pos: grounds.walk(from.pos, step, gates, leaves), ..from };
         }
         let Some((mut current, mut pos)) = self.locate(from, gates) else { return from };
         let mut left = step;

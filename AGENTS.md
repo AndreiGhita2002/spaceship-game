@@ -385,8 +385,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - Streets can have doors (`Burrow::doors`), at any angle. Each is an entity with a `Door`, like hatches, whose `DoorKind` says how it opens, and a
   gate in the navmesh. People can't walk through until it is nearly open, but see and shoot through the gap as soon as there is one (`Door::solid`).
   The posts beside them (`Burrow::posts`) are solid too, and belong to the walls.
-  They stay the way people leave them. So far there is only one in each network, to try them (`doors.rs`):
-  `cargo run -- --biome maintenance_access --seed 2 --network 0 --pos -6.33,6.4`
+  There are three styles (`DoorStyle` in `sim/src/doors.rs`, looks in `passages.rs` of the client): light ones slide to one side, split ones to both, and
+  heavy ones turn and then swing. What swings is solid all the time (`Door::leaf`), and waits for people who are in its way (`World::swings_into_someone`).
+  They stay the way people leave them. So far there is only one of each in a network, to try them (`biomes/doors.rs`). With
+  `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -14.15,14.31` it is a light one, with `--network 0 --pos -5.34,5.4`
+  a split one, and with `--network 1 --pos 185.65,119.78` a heavy one.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask the `Level`.
