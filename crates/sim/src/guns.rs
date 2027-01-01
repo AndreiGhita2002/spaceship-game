@@ -82,7 +82,8 @@ const PISTOL: Gun = Gun {
     reload: 1.3,
     shells: false,
     spread: [0.013, 0.13],
-    walking: 0.5,
+    // Accurate on the move, which is what it has over the other guns.
+    walking: 0.04,
     kick: 0.2,
     recovery: 0.8,
     push: 3.0,

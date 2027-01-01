@@ -1420,7 +1420,7 @@ fn everyone_gets_up_after_being_knocked_down() {
 fn walking_spoils_aim_at_once_and_standing_brings_it_back_slowly() {
     let still = PlayerInput::default();
     let crouched = PlayerInput { crouch: true, ..still.clone() };
-    for item in [Item::Pistol, Item::Rifle, Item::Shotgun] {
+    for item in [Item::Rifle, Item::Shotgun] {
         let (mut world, me) = world();
         world.entities.places[me].pos = vec2(-3.0, 6.0);
         run(&mut world, 1, pick(item));
@@ -1454,6 +1454,23 @@ fn walking_spoils_aim_at_once_and_standing_brings_it_back_slowly() {
         assert!(!world.in_control(me), "still lying there after a lunge");
         assert_eq!(world.spread(me), jumping);
     }
+}
+
+#[test]
+fn the_pistol_stays_accurate_while_walking() {
+    let (mut world, me) = world();
+    world.entities.places[me].pos = vec2(-3.0, 6.0);
+    run(&mut world, 1, pick(Item::Pistol));
+    run(&mut world, 60, PlayerInput::default());
+    let best = world.spread(me);
+    run(&mut world, 20, walk(1.0, 0.0));
+    assert!(world.entities.bodies[me].vel.length() > 1.0, "not walking");
+    let walking = world.spread(me);
+    assert!(walking > best && walking < best * 1.5, "{best} {walking}");
+
+    run(&mut world, 1, PlayerInput { jump: true, ..Default::default() });
+    run(&mut world, 5, PlayerInput::default());
+    assert!(world.spread(me) > walking * 3.0, "jumping still spoils it");
 }
 
 #[test]
