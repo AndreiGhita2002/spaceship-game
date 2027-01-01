@@ -129,6 +129,10 @@ impl ApplicationHandler<Gpu> for App {
         if pressed && self.speaker.is_none() && !self.no_speaker {
             self.speaker = Speaker::new();
             self.no_speaker = self.speaker.is_none();
+            // On Windows, opening it can swallow the request for the next frame, and then there are no more.
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
