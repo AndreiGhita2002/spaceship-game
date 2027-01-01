@@ -12,8 +12,10 @@ pub(crate) const POST: Vec2 = Vec2::new(0.2, 0.14);
 /// Of light doors: half of how thick each panel is, and how far they are from the middle, to slide past each other.
 const PANEL: f32 = 0.03;
 const PANELS_APART: f32 = 0.035;
-/// How thick heavy doors are. Not more than posts stick out, so that open ones are out of the way.
-const DISK: f32 = 0.13;
+/// How thick heavy doors are, and how much of that is between the posts. When open, that much sticks out further than
+/// the posts, and the rest is beside the wall.
+const DISK: f32 = 0.22;
+const SUNK: f32 = 0.08;
 /// How much wider heavy doors are than the gap between the posts.
 const RIM: f32 = 0.04;
 /// In front of doors, people closer than this are in the way. A bit less than how close they get.
@@ -32,12 +34,13 @@ pub enum DoorStyle {
 impl DoorStyle {
     pub const ALL: [Self; 3] = [Self::Light, Self::Split, Self::Heavy];
 
-    /// The part of the time that it takes to unlock, before anything else moves.
-    fn unlocking(self) -> f32 {
+    /// The part of the time that it takes to unlock, and when anything else starts to move.
+    fn unlocking(self) -> [f32; 2] {
         match self {
-            Self::Light => 0.0,
-            Self::Split => 0.3,
-            Self::Heavy => 0.35,
+            Self::Light => [0.0, 0.0],
+            Self::Split => [0.3, 0.3],
+            // It takes a moment until something so heavy moves.
+            Self::Heavy => [0.29, 0.39],
         }
     }
 
@@ -80,6 +83,11 @@ impl StreetDoor {
         if self.style == DoorStyle::Heavy { self.disk() } else { 0.0 }
     }
 
+    /// How far it or its posts are in the way on each side while it is open, from the walls.
+    pub(crate) fn beside(&self) -> f32 {
+        if self.style == DoorStyle::Heavy { POST.y + SUNK } else { POST.y }
+    }
+
     /// Its parts, when it is this far open.
     fn parts(&self, apart: f32) -> [Option<Slat>; 2] {
         let Self { shape, style } = *self;
@@ -105,7 +113,7 @@ impl StreetDoor {
                 let width = self.disk();
                 let hinge = shape.middle - shape.along * width * 0.5 + shape.along.perp() * POST.x;
                 let along = Vec2::from_angle(apart * FRAC_PI_2).rotate(shape.along);
-                let middle = hinge + along * width * 0.5 + along.perp() * DISK * 0.5;
+                let middle = hinge + along * width * 0.5 + along.perp() * (DISK * 0.5 - SUNK);
                 [Some(Slat { middle, along, half: Vec2::new(width, DISK) * 0.5 }), None]
             }
         }
@@ -135,7 +143,7 @@ impl DoorKind {
             Self::Street(door) => match door.style {
                 DoorStyle::Light => 0.6,
                 DoorStyle::Split => 1.0,
-                DoorStyle::Heavy => 2.8,
+                DoorStyle::Heavy => 3.8,
             },
         }
     }
@@ -166,23 +174,23 @@ impl Door {
         Self { kind, gate, opening: false, open: 0.0 }
     }
 
-    fn unlocking(&self) -> f32 {
+    fn unlocking(&self) -> [f32; 2] {
         match self.kind {
-            DoorKind::Hatch(_) => 0.0,
+            DoorKind::Hatch(_) => [0.0, 0.0],
             DoorKind::Street(door) => door.style.unlocking(),
         }
     }
 
     /// 0..1: how far its lock has turned.
     pub fn unlocked(&self) -> f32 {
-        let time = self.unlocking();
+        let [time, _] = self.unlocking();
         if time > 0.0 { (self.open / time).min(1.0) } else { f32::from(self.open > 0.0) }
     }
 
     /// 0..1: how far it has moved, after it is unlocked.
     pub fn apart(&self) -> f32 {
-        let time = self.unlocking();
-        let moved = ((self.open - time) / (1.0 - time)).clamp(0.0, 1.0);
+        let [_, start] = self.unlocking();
+        let moved = ((self.open - start) / (1.0 - start)).clamp(0.0, 1.0);
         moved * moved * (3.0 - 2.0 * moved)
     }
 

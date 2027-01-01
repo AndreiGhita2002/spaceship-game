@@ -387,6 +387,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   The posts beside them (`Burrow::posts`) are solid too, and belong to the walls.
   There are three styles (`DoorStyle` in `sim/src/doors.rs`, looks in `passages.rs` of the client): light ones slide to one side, split ones to both, and
   heavy ones turn and then swing. What swings is solid all the time (`Door::leaf`), and waits for people who are in its way (`World::swings_into_someone`).
+  Their lights are amber while they are shut and green when people fit through. Red is for locked or broken ones, which don't exist yet.
   They stay the way people leave them. So far there is only one of each in a network, to try them (`biomes/doors.rs`). With
   `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -14.15,14.31` it is a light one, with `--network 0 --pos -5.34,5.4`
   a split one, and with `--network 1 --pos 185.65,119.78` a heavy one.

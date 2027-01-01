@@ -41,9 +41,10 @@ const EXIT: Vec3 = vec3(0.92, 0.29, 0.29);
 const LOW: f32 = 0.36;
 /// Of the posts beside doors.
 const FRAME: Vec3 = vec3(0.3, 0.31, 0.34);
-/// Of the locks of doors.
-const LOCKED: Vec3 = vec3(0.85, 0.2, 0.1);
-const UNLOCKED: Vec3 = vec3(0.3, 0.85, 0.35);
+/// Of the lights of doors: people can open it, or get through. Red is for doors that are locked or broken, which
+/// don't exist yet.
+const SHUT: Vec3 = vec3(0.95, 0.4, 0.02);
+const OPEN: Vec3 = vec3(0.3, 0.85, 0.35);
 
 pub struct PassageLook {
     node: SectorNode,
@@ -144,23 +145,26 @@ impl Scene {
         let StreetDoor { shape, style } = street_door;
         // Higher than what covers the streets, or nobody would see the top.
         let height = TOP - STREETS + 0.02;
+        let lit = if door.lets_through() { OPEN } else { SHUT };
         for post in street_door.posts() {
             // The frame is a bit higher than the door.
-            self.add_door_box(post, [0.0, height + 0.08], FRAME);
+            let top = height + 0.08;
+            self.add_door_box(post, [0.0, top], FRAME);
+            let light = Slat { half: post.half * Vec2::new(0.5, 0.6), ..post };
+            self.add_door_box(light, [top, top + 0.04], lit);
         }
         let threshold = (shape.half * Vec2::new(2.0, 3.6)).extend(0.02);
         let (at, yaw) = (shape.middle.extend(0.0), shape.along.to_angle());
         self.solid_cubes.push(instance(at, threshold, yaw, FRAME * 0.6, Layer::Platform));
-        let lit = if door.unlocked() > 0.0 { UNLOCKED } else { LOCKED };
         match style {
-            DoorStyle::Light => self.add_panels(door, street_door.posts()[1], height, lit),
+            DoorStyle::Light => self.add_panels(door, height),
             DoorStyle::Split => self.add_halves(door, shape, height, lit),
             DoorStyle::Heavy => self.add_disk(door, shape, height, lit),
         }
     }
 
-    /// Two thin panels with a window each, and a light above where they end up.
-    fn add_panels(&mut self, door: &Door, post: Slat, height: f32, lit: Vec3) {
+    /// Two thin panels with a window each.
+    fn add_panels(&mut self, door: &Door, height: f32) {
         const PANEL: Vec3 = vec3(0.5, 0.56, 0.58);
         const WINDOW: Vec3 = vec3(0.1, 0.17, 0.2);
         for panel in door.solid() {
@@ -168,8 +172,6 @@ impl Scene {
             let window = panel.half * Vec2::new(0.6, 1.0) + Vec2::new(0.0, 0.008);
             self.add_door_box(Slat { half: window, ..panel }, [0.62, 1.12], WINDOW);
         }
-        let light = Slat { half: post.half * Vec2::new(0.5, 0.6), ..post };
-        self.add_door_box(light, [height + 0.08, height + 0.12], lit);
     }
 
     /// Two halves with a lock across the gap between them. It turns first, and then goes along with one of them.
@@ -190,10 +192,12 @@ impl Scene {
         }
     }
 
-    /// Like in the bulkhead of a ship. Bars hold it behind the posts until it has turned.
+    /// Like in the bulkhead of a ship. Bars hold it behind the posts until it has turned. It hangs on an
+    /// arm on each side, which don't turn with it.
     fn add_disk(&mut self, door: &Door, shape: &Slat, height: f32, lit: Vec3) {
         const DISK: Vec3 = vec3(0.36, 0.2, 0.15);
         const BAR: Vec3 = vec3(0.55, 0.55, 0.52);
+        const ARM: Vec3 = vec3(0.24, 0.25, 0.28);
         /// Above the floor.
         const SILL: f32 = 0.1;
         /// Half of how thick the beam above it is.
@@ -214,6 +218,10 @@ impl Scene {
         let swung = Quat::from_rotation_z(leaf.along.to_angle());
         let turned = swung * Quat::from_rotation_y(door.unlocked() * FRAC_PI_2);
         let middle = leaf.middle.extend(SILL + width * 0.5);
+        // What the arms turn around. As deep as they are apart, so that both reach it.
+        let hinge = (leaf.middle - leaf.along * width * 0.5).extend(middle.z);
+        let knuckle = vec3(0.1, thick + 0.22, 0.34);
+        self.solid_cubes.push(tumbling(hinge, knuckle, swung, ARM, Layer::StreetDoor));
         for side in [-1.0, 1.0] {
             // Cylinders are open at the bottom, so there is one for each side.
             let facing = swung * Quat::from_rotation_x(-FRAC_PI_2 * side);
@@ -224,11 +232,17 @@ impl Scene {
                 self.cylinders.push(tumbling(at, size, facing, color, Layer::StreetDoor));
             };
             round(width, 0.0, thick * 0.5, DISK);
-            round(width * 0.78, thick * 0.5, thick * 0.5 + 0.015, DISK * 1.35);
-            round(0.2, thick * 0.5, thick * 0.5 + 0.09, lit);
+            let face = thick * 0.5;
+            round(width * 0.78, face, face + 0.025, DISK * 1.35);
+            round(0.24, face, face + 0.11, ARM);
+            round(0.14, face, face + 0.14, lit);
             let bar = vec3(width + 0.14, 0.05, 0.12);
-            let at = middle + out * (thick * 0.5 + 0.035);
+            let at = middle + out * (face + 0.035);
             self.solid_cubes.push(tumbling(at, bar, turned, BAR, Layer::StreetDoor));
+            let to_hinge = swung * Vec3::NEG_X * width * 0.25;
+            let arm = vec3(width * 0.5, 0.05, 0.16);
+            let at = middle + out * (face + 0.085) + to_hinge;
+            self.solid_cubes.push(tumbling(at, arm, swung, ARM, Layer::StreetDoor));
         }
     }
 

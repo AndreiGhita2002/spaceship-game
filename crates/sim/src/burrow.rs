@@ -159,18 +159,19 @@ impl Burrow {
         let floors = self.floors.iter().map(|floor| floor.grow(-CLOSEST));
         // They come first, so that the floors they are on are cut in two.
         // Also where heavy ones swing, which is as narrow as between the posts.
-        let doors = self.doors.iter().enumerate().flat_map(|(i, StreetDoor { shape, .. })| {
+        let doors = self.doors.iter().enumerate().flat_map(|(i, door)| {
+            let (shape, beside) = (door.shape, door.beside());
             let reach = POST.x + CLOSEST;
-            let swing = self.doors[i].swing() * 0.5;
+            let swing = door.swing() * 0.5;
             let part = |off: f32, half: f32| Slat {
                 middle: shape.middle + shape.along.perp() * off,
                 half: Vec2::new(shape.half.x - CLOSEST, half),
-                ..*shape
+                ..shape
             };
-            let swings = (swing > 0.0).then(|| (part(reach + swing, swing), Vec::new()));
-            [(part(0.0, reach), vec![i as u16])].into_iter().chain(swings)
+            let swings = (swing > 0.0).then(|| (part(reach + swing, swing), Vec::new(), beside));
+            [(part(0.0, reach), vec![i as u16], beside)].into_iter().chain(swings)
         });
-        let doors: Vec<(Slat, Vec<u16>)> = doors.collect();
+        let doors: Vec<(Slat, Vec<u16>, f32)> = doors.collect();
         let all: Vec<Slat> =
             doors.iter().map(|door| door.0).chain(platforms).chain(floors).collect();
         let grid = Grid::new(&Vec::from_iter(all.iter().map(around)));
@@ -180,9 +181,9 @@ impl Burrow {
             // They must not overlap, so each only gets what is left of it.
             let near = grid.near(around(&all[i]));
             let before = near.iter().take_while(|other| **other < i).map(|other| &shapes[*other]);
-            if let Some((_, gates)) = doors.get(i) {
+            if let Some((_, gates, beside)) = doors.get(i) {
                 // Only between the posts, but nothing else gets what is beside them.
-                let between = all[i].half - Vec2::new(POST.y, 0.0);
+                let between = all[i].half - Vec2::new(*beside, 0.0);
                 let corners = Slat { half: between, ..all[i] }.corners();
                 polygons.push(NavPolygon { gates: gates.clone(), ..polygon(&corners) });
                 continue;

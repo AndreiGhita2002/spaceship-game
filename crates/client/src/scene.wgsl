@@ -400,9 +400,8 @@ fn is_opened(p: vec3<f32>) -> bool {
 
 // Floors come before the walls of streets: where someone sees a floor behind a wall, it is left out. Otherwise
 // the ends of walls would stand on the floor at every corner.
-fn is_in_front(p: vec3<f32>) -> bool {
-    // Further than the wall is thick, as the floor in front of it doesn't count.
-    let skipped = 0.06;
+// `skipped` is further than the wall is thick, as the floor in front of it doesn't count.
+fn is_in_front(p: vec3<f32>, skipped: f32) -> bool {
     if !is_opened(p) {
         return false;
     }
@@ -447,7 +446,7 @@ fn is_door_left_out(p: vec3<f32>) -> bool {
         return false;
     }
     let offset = door_front(p.xy) - globals.viewer.xy;
-    return length(offset) > sight_reach(offset, 0, 0.0) + 0.02 || (p.z > STREETS + low && is_in_front(p));
+    return length(offset) > sight_reach(offset, 0, 0.0) + 0.02 || (p.z > STREETS + low && is_in_front(p, 0.35));
 }
 
 // Is something else drawn here? Behind screens that is the outside instead of the ship. When drawing that,
@@ -649,7 +648,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         edge = tear(in.torn, in.on_wall);
     }
     if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && is_opened(in.world))
-        || (in.layer == STREET_WALL && is_in_front(in.world))
+        || (in.layer == STREET_WALL && is_in_front(in.world, 0.06))
         || (in.layer == STREET_DOOR && is_door_left_out(in.world)) {
         discard;
     }

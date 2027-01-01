@@ -379,7 +379,7 @@ fn try_doors(style: DoorStyle) {
 
         assert_eq!(world.in_reach(me), Some((door, Usable::Door)));
         run(&mut world, 1, PlayerInput { interact: true, ..Default::default() });
-        run(&mut world, TICK_RATE as usize * 3, PlayerInput::default());
+        run(&mut world, TICK_RATE as usize * 4, PlayerInput::default());
         assert!(sees(&world, here, behind), "{seed}/{network}");
         assert!(direct(&world), "{seed}/{network}");
         run(&mut world, 40, forwards);
@@ -405,7 +405,7 @@ fn close_on_someone(style: DoorStyle) {
     run(&mut world, 120, PlayerInput::default());
     assert!(world.entities.doors[door].lets_through(), "it closed on someone");
     world.entities.places[me] = before;
-    run(&mut world, 200, PlayerInput::default());
+    run(&mut world, 260, PlayerInput::default());
     assert_eq!(world.entities.doors[door].open, 0.0);
 }
 
@@ -453,7 +453,7 @@ fn heavy_doors_wait_for_people_and_never_go_through_them() {
     }
     assert!(!world.entities.doors[door].lets_through(), "nothing stopped it");
     // It goes on as soon as there is space, also if they walk into it again.
-    for (movement, ticks) in [(through, 40), (-through, 20), (through, 60), (Vec2::ZERO, 200)] {
+    for (movement, ticks) in [(through, 40), (-through, 20), (through, 60), (Vec2::ZERO, 260)] {
         for _ in 0..ticks {
             run(&mut world, 1, PlayerInput { movement, ..Default::default() });
             assert!(close(&world) > 0.2, "someone got into it");
@@ -469,6 +469,22 @@ fn heavy_doors_wait_for_people_and_never_go_through_them() {
     }
     let passed = (world.entities.places[me].pos - world.entities.places[door].pos).dot(through);
     assert!(passed < -0.3, "stuck at {passed}");
+}
+
+#[test]
+fn heavy_doors_rest_between_unlocking_and_swinging() {
+    let (mut world, _, door, _, _) = at_door(2, 0, DoorStyle::Heavy).unwrap();
+    world.entities.doors[door].opening = true;
+    let mut resting = 0;
+    let mut ticks = 0;
+    while world.entities.doors[door].open < 1.0 {
+        run(&mut world, 1, PlayerInput::default());
+        let door = &world.entities.doors[door];
+        resting += u32::from(door.unlocked() == 1.0 && door.apart() == 0.0);
+        ticks += 1;
+    }
+    assert!((ticks as f32 / TICK_RATE as f32 - 3.8).abs() < 0.05, "{ticks}");
+    assert!((15..30).contains(&resting), "{resting}");
 }
 
 #[test]
