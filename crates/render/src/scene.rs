@@ -10,16 +10,16 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use sim::{
-    Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Finish, FloorKind, Frame, Hatch, Join,
-    Layout, LightKind, Machine, MachineKind, Material, Mood, NavMesh, NavPoint, OUTER_RUN,
-    OUTER_WIDTH, OuterKind, OuterShape, RUNG_WIDTH, Rect, Rng, Segment, Ship, Slat, SlidingDoor,
-    Stairs, StairsKind, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, WallKind, World,
+    Biome, BlockKind, Condition, DECK_HEIGHT, DoorKind, Entity, Finish, FloorKind, Frame, Hatch,
+    Join, Layout, LightKind, Machine, MachineKind, Material, Mood, NavMesh, NavPoint, OUTER_RUN,
+    OUTER_WIDTH, OuterKind, OuterShape, RUNG_WIDTH, Rect, Rng, Segment, Ship, Slat, Stairs,
+    StairsKind, StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, WallKind, World,
     megastructure,
 };
 
 use crate::displays::{self, PanelId};
 use crate::feeds::Feed;
-use crate::passages;
+use crate::passages::{self, DoorsInSight, Uncovered};
 
 /// What happens to an instance when the player can't see it. Values match `scene.wgsl`.
 #[derive(Clone, Copy, PartialEq)]
@@ -61,6 +61,8 @@ pub enum Layer {
     Solid = 16,
     /// Like `Platform`, but left out where the player only sees what is behind it.
     StreetWall = 17,
+    /// Seen as a whole by whoever is in front of it. Only its lowest part stays where it would cover what the player sees.
+    StreetDoor = 18,
 }
 
 /// Instead of `Instance::wear`, for `Layer::Creature`, `Glow` and `Heard`: they are on another level, where the player sees
@@ -163,6 +165,8 @@ pub struct Scene {
     pub material_wedges: Vec<Instance>,
     /// On the megastructure.
     pub lamps: Vec<Light>,
+    /// The closest doors in sight, at most `MAX_UNCOVERED`.
+    pub uncovered: Vec<Uncovered>,
     /// On the ship's ceilings, in the same order as `vision::light_maps`.
     pub ceiling_lights: Vec<Light>,
 }
@@ -398,8 +402,10 @@ impl Scene {
                 }
             }
             for (_, (door, place)) in (&entities.doors, &entities.places).join() {
-                if place.on == ship && place.deck == index {
-                    self.add_hatch(door, z, layer);
+                if let DoorKind::Hatch(hatch) = door.kind
+                    && (place.on, place.deck) == (ship, index)
+                {
+                    self.add_hatch(hatch, door.open, z, layer);
                 }
             }
             for hatch in &deck.hatches {
@@ -426,17 +432,30 @@ impl Scene {
     }
 
     /// A surface outside, in its own frame. It also dissolves for those who fall past it.
-    pub fn add_platform(&mut self, world: &World, platform: Entity, viewer: Viewer) {
+    pub fn add_platform(
+        &mut self,
+        world: &World,
+        platform: Entity,
+        viewer: Viewer,
+        doors: &DoorsInSight,
+    ) {
         let opacity = viewer.deck_opacity(0);
         if opacity > 0.0 {
-            self.fading(opacity, |scene| scene.add_surface(world, platform, viewer));
+            self.fading(opacity, |scene| scene.add_surface(world, platform, viewer, doors));
         }
     }
 
-    fn add_surface(&mut self, world: &World, platform: Entity, viewer: Viewer) {
+    fn add_surface(
+        &mut self,
+        world: &World,
+        platform: Entity,
+        viewer: Viewer,
+        doors: &DoorsInSight,
+    ) {
         let layout = &world.entities.structures[platform].layout;
         if layout.burrow.is_some() {
-            return self.add_streets(&world.entities.structures[platform], viewer);
+            self.add_streets(&world.entities.structures[platform], viewer);
+            return self.add_street_doors(world, platform, doors);
         }
         const DEPTH: f32 = 1.0;
         let layer = Layer::Platform;
@@ -460,11 +479,11 @@ impl Scene {
     }
 
     /// It is hinged at the bottom, and folds outwards.
-    fn add_hatch(&mut self, door: &Door, z: f32, layer: Layer) {
+    fn add_hatch(&mut self, hatch: Hatch, open: f32, z: f32, layer: Layer) {
         const THICKNESS: f32 = 0.12;
-        let Hatch { rect, outwards } = door.hatch;
-        let open = door.open * door.open * (3.0 - 2.0 * door.open);
-        let ramp = door.hatch.ramp();
+        let Hatch { rect, outwards } = hatch;
+        let open = open * open * (3.0 - 2.0 * open);
+        let ramp = hatch.ramp();
         // From the inside of the wall, so that there is no gap to step over.
         let full_length = ((ramp.size() + rect.size()) * outwards.abs()).element_sum();
         let height = BlockKind::Hatch.shown_height();
@@ -509,19 +528,22 @@ impl Scene {
         }
         let entities = &world.entities;
         for (_, (door, place)) in (&entities.doors, &entities.places).join() {
-            if place.on == ship && place.deck == index {
-                self.add_hatch(door, z, layer);
+            if (place.on, place.deck) != (ship, index) {
+                continue;
             }
-        }
-        for (_, (door, place)) in (&entities.sliding_doors, &entities.places).join() {
-            if place.on == ship && place.deck == index {
-                let height = closed.unwrap_or(BlockKind::Hatch.shown_height());
-                for panel in SlidingDoor::panels(&door.shape, door.open) {
-                    let size = (panel.half * 2.0).extend(height);
-                    let (at, turn) = (panel.middle.extend(z), panel.along.to_angle());
-                    let color = vec3(0.3, 0.5, 0.52);
-                    self.solid_cubes.push(worn(0.4, instance(at, size, turn, color, layer)));
+            match door.kind {
+                DoorKind::Hatch(hatch) => self.add_hatch(hatch, door.open, z, layer),
+                DoorKind::Automatic(_) => {
+                    let height = closed.unwrap_or(BlockKind::Hatch.shown_height());
+                    for panel in door.solid() {
+                        let size = (panel.half * 2.0).extend(height);
+                        let (at, turn) = (panel.middle.extend(z), panel.along.to_angle());
+                        let color = vec3(0.3, 0.5, 0.52);
+                        self.solid_cubes.push(worn(0.4, instance(at, size, turn, color, layer)));
+                    }
                 }
+                // Only outside of ships, see `passages.rs`.
+                DoorKind::Street(_) => {}
             }
         }
         for (entity, (station, place)) in (&entities.stations, &entities.places).join() {

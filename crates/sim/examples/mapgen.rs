@@ -3,7 +3,7 @@
 use std::{error::Error, fs::File, io::BufWriter, ops::RangeInclusive, path::PathBuf};
 
 use glam::{Vec2, vec2};
-use sim::{Biome, Cell, Passages, Rect, SectorNode, SectorPlan, Slat};
+use sim::{Biome, Cell, DoorStyle, Passages, Rect, SectorNode, SectorPlan, Slat};
 
 const HELP: &str = "\
 Draws maps of sectors, many next to each other, and checks them.
@@ -13,7 +13,7 @@ Draws maps of sectors, many next to each other, and checks them.
   --seeds 1-16      which ones, or only one like 7
   --biome NAME      maintenance_access unless told otherwise
   --stages          one row for each seed: 1 hollows, 2 links, 3 lines, 4 dead ends, 5 void,
-                    6 districts, 7 streets and docks, 8 rooms
+                    6 districts, 7 streets and docks, 8 rooms, 9 doors
   --at 0,100        looks closer at a place, in metres from the entrance. Or at the first
                     opening, dock, room or special
   --span 80         and how much of it to show
@@ -26,6 +26,7 @@ Green: the entrance, with the ship. Red: exits. Yellow: hollows. Grey: links. Bl
 Orange: dead ends. White: main streets. Cyan: other streets. Pink: where they open to the void.
 Purple: docks, and from close how a ship stops there, with a green dot at its bow. Brown: rooms.
 Gold: special rooms, with a star. Light green: where resources could be.
+Doors: yellow light ones, orange split ones, red heavy ones.
 Light areas are solid, and dark ones are void. North is where ships face at first.
 From close, streets are as wide as they are, and the yellow dots at openings are as large as people.
 Maps with a red frame have a problem, which is in the list.";
@@ -44,7 +45,7 @@ const GAP: usize = 10;
 /// Half of how wide and long the ship is, in metres.
 const SHIP_HALF: Vec2 = vec2(6.0, 10.0);
 /// How many there are. The last one is what other maps show too.
-const STAGES: usize = 8;
+const STAGES: usize = 9;
 const MAIN_STREET: Color = [235, 235, 240];
 const STREET: Color = [95, 185, 190];
 const OPENING: Color = [255, 90, 200];
@@ -53,6 +54,9 @@ const DOCK: Color = [170, 110, 255];
 const ROOM: Color = [176, 128, 88];
 const SPECIAL: Color = [250, 190, 40];
 const RESOURCE: Color = [150, 255, 130];
+const LIGHT_DOOR: Color = [255, 240, 110];
+const SPLIT_DOOR: Color = [255, 130, 30];
+const HEAVY_DOOR: Color = [255, 40, 60];
 /// Districts at an angle are tinted, and messy ones are red.
 const DISTRICTS: [Color; 3] = [[74, 78, 88], [70, 92, 120], [120, 76, 72]];
 
@@ -215,9 +219,10 @@ fn check(seed: u64, map: &Passages) -> bool {
     let narrowest = ways.iter().copied().fold(f32::INFINITY, f32::min);
     let ways = map.cells.ways_for_ship(map.entrance, SHIP_HALF + 0.5, &goals);
     let fine = ways.iter().all(|way| *way);
+    let doors = |style| map.doors.iter().flatten().filter(|door| door.style == style).count();
     println!(
         "seed {seed:3}: {} exits, {} hollows, {} dead ends, {} islands, {:2.0}% void, at least {:.0} m wide, \
-         {:4.1} km of streets, {} openings, {} docks, {} rooms ({} special), {} resources{}",
+         {:4.1} km of streets, {} openings, {} docks, {} rooms ({} special), {} resources, doors: {} light, {} split, {} heavy, at most {} in one network{}",
         map.exits.len(),
         map.hollows.len(),
         map.dead_ends.len(),
@@ -230,6 +235,10 @@ fn check(seed: u64, map: &Passages) -> bool {
         map.rooms.len(),
         map.rooms.iter().filter(|room| room.special).count(),
         map.rooms.iter().map(|room| room.resources.len()).sum::<usize>(),
+        doors(DoorStyle::Light),
+        doors(DoorStyle::Split),
+        doors(DoorStyle::Heavy),
+        map.doors.iter().map(Vec::len).max().unwrap_or(0),
         if fine { "" } else { "   PROBLEM: ships don't get everywhere" },
     );
     fine
@@ -281,6 +290,17 @@ fn draw_passages(map: &mut Map, passages: &Passages, stage: usize) {
         }
         for room in passages.rooms.iter().filter(|room| room.special) {
             map.star(room.shape.middle);
+        }
+    }
+    if stage >= 9 {
+        for door in passages.doors.iter().flatten() {
+            let color = match door.style {
+                DoorStyle::Light => LIGHT_DOOR,
+                DoorStyle::Split => SPLIT_DOOR,
+                DoorStyle::Heavy => HEAVY_DOOR,
+            };
+            map.dot(door.shape.middle, 2.2 * map.scale, color);
+            map.slat(&door.shape, color);
         }
     }
     for exit in &passages.exits {

@@ -8,7 +8,7 @@ use sim::{Biome, DT, Entity, Frame, Layout, Rect, World};
 use crate::{
     look::Look,
     scene::{CEILING_LIGHT_HEIGHT, Camera, Light, MAX_LIGHTS, Scene, light_color, room_light},
-    vision::{DeckLight, LightMaps},
+    vision::{DeckLight, LIGHT_RANGE, LightMaps},
 };
 
 /// How to draw the parts of the outside that the player can't see. The colours depend on the biome.
@@ -81,7 +81,7 @@ pub fn room_lights(
                 let pos = frame.to_world(light.extend(height));
                 let kind = floor.room_at(*light).map(|room| room.finish.light);
                 let color = light_color(kind.unwrap_or_default()) * power;
-                let light = Light { pos, range: 8.5, color, turn: frame.heading };
+                let light = Light { pos, range: LIGHT_RANGE, color, turn: frame.heading };
                 lights.push((DeckLight { on: *on, deck, index }, light));
             }
         }

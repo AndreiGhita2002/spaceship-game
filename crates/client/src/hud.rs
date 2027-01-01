@@ -4,8 +4,8 @@ use std::f32::consts::PI;
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
 use sim::{
-    Biome, BlockKind, Crew, Entity, FlightMode, Item, Layout, Locker, MachineKind, StationKind,
-    Target, Usable, World,
+    Biome, BlockKind, Crew, Door, DoorKind, Entity, FlightMode, Item, Layout, Locker, MachineKind,
+    StationKind, Target, Usable, World,
 };
 
 use crate::{
@@ -476,13 +476,28 @@ fn prompt(
             StationKind::Printer => "Use clone printer",
             StationKind::Locker => "Open locker",
         },
-        (None, Some((hatch, Usable::Hatch))) => match world.entities.doors[hatch].opening {
-            true if world.is_blocked(hatch) => {
-                return Some("Someone is in the way of the hatch".into());
+        (None, Some((door, Usable::Door))) => {
+            let Door { kind, opening, open, .. } = world.entities.doors[door];
+            // Heavy doors stop before they hit someone.
+            let waits = world.swings_into_someone(door, (open + 0.02).min(1.0));
+            let blocked = world.is_blocked(door);
+            match (kind, opening) {
+                (DoorKind::Hatch(_), true) if blocked => {
+                    return Some("Someone is in the way of the hatch".into());
+                }
+                (DoorKind::Automatic(_), _) => return None,
+                (DoorKind::Hatch(_), true) => "Close hatch",
+                (DoorKind::Hatch(_), false) => "Open hatch",
+                (DoorKind::Street(_), true) if waits => {
+                    return Some("Step back from the door".into());
+                }
+                (DoorKind::Street(_), true) if blocked => {
+                    return Some("Someone is in the way of the door".into());
+                }
+                (DoorKind::Street(_), true) => "Close door",
+                (DoorKind::Street(_), false) => "Open door",
             }
-            true => "Close hatch",
-            false => "Open hatch",
-        },
+        }
         (None, Some((_, Usable::Piece))) if stuck => {
             let pick_up = keybinds.prompt(Action::Interact, "Pick up");
             return Some(format!("{pick_up}\n{}", hands_full()));

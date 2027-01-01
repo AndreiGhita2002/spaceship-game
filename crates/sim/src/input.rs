@@ -128,7 +128,7 @@ pub enum Event {
         at: Vec3,
         by: Option<Entity>,
     },
-    /// A sliding door started to open or to close. Someone made it open.
+    /// An automatic door started to open or to close. Someone made it open.
     Door {
         on: Entity,
         deck: usize,

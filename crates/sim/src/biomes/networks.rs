@@ -91,6 +91,9 @@ impl Passages {
         let networks = self.networks();
         let mut burrows: Vec<Burrow> =
             networks.iter().map(|network| self.burrow(network)).collect();
+        for (burrow, doors) in burrows.iter_mut().zip(&self.doors) {
+            burrow.doors.clone_from(doors);
+        }
         self.share_cliffs(&mut burrows);
         networks.iter().zip(burrows).map(|(network, burrow)| self.place(network, burrow)).collect()
     }
@@ -125,8 +128,8 @@ impl Passages {
         }
     }
 
-    /// Its floors in the space of the world, without the cliffs around them.
-    fn burrow(&self, network: &Network) -> Burrow {
+    /// Its floors in the space of the world, without doors, and the cliffs around them.
+    pub(super) fn burrow(&self, network: &Network) -> Burrow {
         let docks: Vec<_> = network.docks.iter().map(|i| self.streets.docks[*i]).collect();
         let streets: Vec<Street> =
             network.streets.iter().map(|i| self.streets.streets[*i]).collect();
@@ -141,6 +144,7 @@ impl Passages {
             cliffs: Vec::new(),
             open: Vec::new(),
             shut: Vec::new(),
+            doors: Vec::new(),
         };
         burrow.floors.extend(widest.iter().map(Street::floor));
         burrow.floors.extend(rooms.iter().map(|room| {
@@ -230,6 +234,7 @@ impl Passages {
         }
 
         let slats = [&mut burrow.floors, &mut burrow.platforms, &mut burrow.open];
+        burrow.doors.iter_mut().for_each(|door| door.shape.middle -= origin);
         slats.into_iter().flatten().for_each(|slat| slat.middle -= origin);
         burrow.cliffs.iter_mut().chain(&mut burrow.shut).flatten().for_each(|end| *end -= origin);
         lights.iter_mut().for_each(|light| *light -= origin);
@@ -248,7 +253,7 @@ fn line_distance(street: &Street, pos: Vec2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Gates, NavPoint, Structure};
+    use crate::{Gates, Structure};
 
     fn all() -> impl Iterator<Item = (u64, Passages)> {
         let node = |seed| SectorNode { seed, biome: Biome::MaintenanceAccess, depth: 0 };
@@ -266,11 +271,14 @@ mod tests {
             for (network, (frame, layout)) in networks.iter().zip(map.floors()) {
                 let nav = Structure::new(layout).nav.clone();
                 let mut reached = vec![false; nav.polygons.len()];
-                let start = nav.floor_at(glam::Vec3::ZERO, 0.1, &Gates::CLOSED).expect("a dock");
+                let start = nav.floor_at(glam::Vec3::ZERO, 0.1, &Gates::OPEN).expect("a dock");
+                // Right between two polygons, rounding can leave a place in neither of them.
+                let around = [Vec2::ZERO, Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y].map(|to| to * 1e-3);
                 let number = |at: Vec2| {
-                    let there = nav.floor_at(at.extend(0.0), 0.1, &Gates::CLOSED);
-                    there.unwrap_or_else(|| panic!("{seed}: no floor at {at}"));
-                    nav.polygon_at(NavPoint { deck: 0, pos: at }).unwrap()
+                    let mut near = around.iter().map(|off| at + off);
+                    let there = near.find_map(|at| nav.floor_at(at.extend(0.0), 0.1, &Gates::OPEN));
+                    nav.polygon_at(there.unwrap_or_else(|| panic!("{seed}: no floor at {at}")))
+                        .unwrap()
                 };
                 let mut next = vec![number(start.pos)];
                 while let Some(i) = next.pop() {

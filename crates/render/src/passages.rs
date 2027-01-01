@@ -1,13 +1,22 @@
 //! Maintenance Access: lights along the edges of the void, and where its streets will be. Everything is
 //! worked out again from the sector, as it never changes and isn't in the world.
 
-use glam::{Vec2, Vec3, vec3};
-use sim::{
-    Biome, BlockKind, Frame, Layout, Passages, SOLID_TOP, SectorNode, Slat, Street, Structure,
-    World, megastructure::LANDING_Z,
+use std::{
+    collections::BTreeMap,
+    f32::consts::{FRAC_PI_2, FRAC_PI_4},
 };
 
-use crate::scene::{LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance};
+use glam::{Quat, Vec2, Vec3, vec3};
+use sim::{
+    Biome, BlockKind, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
+    Passages, SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
+    megastructure::LANDING_Z,
+};
+
+use crate::{
+    scene::{LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
+    vision::LIGHT_HEIGHT,
+};
 
 /// Between lamps, in metres.
 const LAMPS_APART: f32 = 42.0;
@@ -34,6 +43,19 @@ const ROOM: Vec3 = vec3(0.69, 0.5, 0.35);
 const SPECIAL: Vec3 = vec3(0.98, 0.75, 0.16);
 const RESOURCE: Vec3 = vec3(0.59, 1.0, 0.51);
 const EXIT: Vec3 = vec3(0.92, 0.29, 0.29);
+
+/// Of the posts beside doors: half of how far they reach along the street.
+const POST_DEPTH: f32 = 0.2;
+/// How far heavy doors are above the floor.
+const SILL: f32 = 0.1;
+/// Where the lower one of the locks of split doors ends.
+const LOW: f32 = 0.36;
+/// Of the posts beside doors.
+const FRAME: Vec3 = vec3(0.3, 0.31, 0.34);
+/// Of the lights of doors: people can open it, or get through. Red is for doors that are locked or broken, which
+/// don't exist yet.
+const SHUT: Vec3 = vec3(1.0, 0.68, 0.08);
+const OPEN: Vec3 = vec3(0.3, 0.85, 0.35);
 
 pub struct PassageLook {
     node: SectorNode,
@@ -75,6 +97,88 @@ impl PassageLook {
     }
 }
 
+/// How much of each door close to the player is drawn, from 0 to 1, so that they fade when they get into or out of sight.
+#[derive(Default)]
+pub struct DoorsInSight(BTreeMap<Entity, f32>);
+
+/// A box around a door or a part of one, standing on the floor of a street. Where it would hide one of them, what covers
+/// the streets is left out (`is_before_door` in scene.wgsl).
+#[derive(Clone, Copy, Debug)]
+pub struct Uncovered {
+    /// Relative to `Picture::base`.
+    pub shape: Slat,
+    pub height: f32,
+    /// 0..1, as the door.
+    pub shown: f32,
+}
+
+impl DoorsInSight {
+    /// Seconds to appear or disappear.
+    const TIME: f32 = 0.5;
+
+    /// For one network of streets. `dt` is how long the last frame took.
+    pub fn update(&mut self, world: &World, on: Entity, viewer: Viewer, dt: f32) {
+        self.0.retain(|door, _| world.entities.doors.has(*door));
+        let space = world.space(&world.entities.frames[on]);
+        let eye = viewer.eye.truncate();
+        for (entity, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
+            let DoorKind::Street(door) = door.kind else { continue };
+            if place.on != on {
+                continue;
+            }
+            if door.shape.distance(eye) >= NEAR {
+                self.0.remove(&entity);
+                continue;
+            }
+            let goal = f32::from(is_in_sight(&space, &door, eye));
+            // Those that weren't there before are as they should be.
+            let shown = self.0.entry(entity).or_insert(goal);
+            *shown += (goal - *shown).clamp(-dt / Self::TIME, dt / Self::TIME);
+        }
+    }
+
+    /// Those on a network that is there.
+    pub fn uncovered(&self, world: &World, on: Entity, frame: &Frame) -> Vec<Uncovered> {
+        let entities = &world.entities;
+        let mut all = Vec::new();
+        for (entity, shown) in self.0.iter().filter(|(_, shown)| **shown > 0.0) {
+            let (door, place) = (&entities.doors[*entity], entities.places[*entity]);
+            let DoorKind::Street(StreetDoor { shape, .. }) = door.kind else { continue };
+            if place.on != on {
+                continue;
+            }
+            let mut add = |shape: Slat, height: f32| {
+                let middle = frame.to_world(shape.middle.extend(0.0)).truncate();
+                let along = Vec2::from_angle(frame.heading).rotate(shape.along);
+                let shape = Slat { middle, along, ..shape };
+                all.push(Uncovered { shape, height, shown: *shown });
+            };
+            // As deep as the posts.
+            add(Slat { half: Vec2::new(shape.half.x, POST_DEPTH), ..shape }, TOP - STREETS + 0.14);
+            // Heavy ones swing away from there.
+            if let Some(leaf) = door.leaf() {
+                add(leaf, leaf.half.x * 2.0 + SILL);
+            }
+        }
+        all
+    }
+}
+
+/// Could someone in the streets see a door from here, if they looked there? They see all of it or nothing, so that both of
+/// its lights always show. It ends what they see, so this is about places in front of it.
+fn is_in_sight(space: &Space, door: &StreetDoor, eye: Vec2) -> bool {
+    /// Further than any door sticks out while it is shut.
+    const IN_FRONT: f32 = 0.42;
+    let Slat { middle, along, half } = door.shape;
+    let out = along.perp();
+    let side = if (eye - middle).dot(out) < 0.0 { -out } else { out };
+    [0.0, -0.3, 0.3, -0.6, 0.6].iter().any(|off| {
+        let at = middle + along * half.x * off + side * IN_FRONT;
+        let line = Line::Sight(Cover::Low);
+        space.is_clear(eye.extend(LIGHT_HEIGHT), at.extend(LIGHT_HEIGHT), line)
+    })
+}
+
 impl Scene {
     /// Floors dug into something solid, with their walls.
     pub fn add_streets(&mut self, structure: &Structure, viewer: Viewer) {
@@ -104,6 +208,144 @@ impl Scene {
             if wall.along.perp().dot(viewer.camera.truncate() - wall.middle) > 0.0 {
                 add(*wall, 0.0, height, color * 0.8, Layer::StreetWall);
             }
+        }
+    }
+
+    /// Doors with their posts. What they look like is up to their style.
+    pub fn add_street_doors(&mut self, world: &World, on: Entity, in_sight: &DoorsInSight) {
+        for (entity, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
+            if let DoorKind::Street(street_door) = door.kind
+                && place.on == on
+                && let Some(wear) = in_sight.0.get(&entity)
+            {
+                let firsts = [self.solid_cubes.len(), self.cylinders.len()];
+                self.add_street_door(door, &street_door);
+                let cubes = self.solid_cubes[firsts[0]..].iter_mut();
+                let parts = cubes.chain(&mut self.cylinders[firsts[1]..]);
+                parts.for_each(|part| part.wear = *wear);
+            }
+        }
+    }
+
+    fn add_door_box(&mut self, shape: Slat, [from, to]: [f32; 2], color: Vec3) {
+        let (at, size) = (shape.middle.extend(from), (shape.half * 2.0).extend(to - from));
+        let yaw = shape.along.to_angle();
+        self.solid_cubes.push(instance(at, size, yaw, color, Layer::StreetDoor));
+    }
+
+    fn add_street_door(&mut self, door: &Door, street_door: &StreetDoor) {
+        let StreetDoor { shape, style } = street_door;
+        // Higher than what covers the streets, or nobody would see the top.
+        let height = TOP - STREETS + 0.02;
+        let lit = if door.lets_through() { OPEN } else { SHUT };
+        for post in street_door.posts() {
+            // The frame is a bit higher than the door.
+            let top = height + 0.08;
+            self.add_door_box(post, [0.0, top], FRAME);
+            let light = Slat { half: post.half * Vec2::new(0.5, 0.6), ..post };
+            self.add_door_box(light, [top, top + 0.04], lit);
+        }
+        let threshold = (shape.half * Vec2::new(2.0, 3.6)).extend(0.02);
+        let (at, yaw) = (shape.middle.extend(0.0), shape.along.to_angle());
+        self.solid_cubes.push(instance(at, threshold, yaw, FRAME * 0.6, Layer::Platform));
+        match style {
+            DoorStyle::Light => self.add_panels(door, height),
+            DoorStyle::Split => self.add_halves(door, shape, height, lit),
+            DoorStyle::Heavy => self.add_disk(door, shape, height, lit),
+        }
+    }
+
+    /// Two thin panels with a window each.
+    fn add_panels(&mut self, door: &Door, height: f32) {
+        const PANEL: Vec3 = vec3(0.5, 0.56, 0.58);
+        const WINDOW: Vec3 = vec3(0.1, 0.17, 0.2);
+        for panel in door.solid() {
+            self.add_door_box(panel, [0.0, height], PANEL);
+            let window = panel.half * Vec2::new(0.6, 1.0) + Vec2::new(0.0, 0.008);
+            self.add_door_box(Slat { half: window, ..panel }, [0.62, 1.12], WINDOW);
+        }
+    }
+
+    /// Two halves with a lock across the gap between them. It turns first, and then goes along with one of them.
+    fn add_halves(&mut self, door: &Door, shape: &Slat, height: f32, lit: Vec3) {
+        const LOCK: Vec3 = vec3(0.5, 0.12, 0.06);
+        const HALF: Vec3 = vec3(0.45, 0.3, 0.13);
+        for half in door.solid() {
+            self.add_door_box(half, [0.0, LOW - LOCK.z], HALF);
+            self.add_door_box(half, [LOW, height], HALF);
+        }
+        let turn = shape.along.to_angle() + door.unlocked() * FRAC_PI_2;
+        let pos = shape.middle + shape.along * shape.half.x * door.apart();
+        if door.apart() < 0.9 {
+            for z in [LOW - LOCK.z, height] {
+                let lock = instance(pos.extend(z), LOCK, turn, lit, Layer::StreetDoor);
+                self.solid_cubes.push(lock);
+            }
+        }
+    }
+
+    /// Like in the bulkhead of a ship. Bars hold it behind the posts until it has turned. It hangs on an
+    /// arm on each side, which don't turn with it.
+    fn add_disk(&mut self, door: &Door, shape: &Slat, height: f32, lit: Vec3) {
+        const DISK: Vec3 = vec3(0.2, 0.25, 0.22);
+        const BAR: Vec3 = vec3(0.55, 0.55, 0.52);
+        const ARM: Vec3 = vec3(0.24, 0.25, 0.28);
+        /// Half of how thick the beam above it is.
+        const BEAM: f32 = 0.03;
+        let Some(leaf) = door.leaf() else { return };
+        // Where the posts end, it starts.
+        let [width, thick] = (leaf.half * 2.0).to_array();
+        // What is above and below the hole that it closes. Right behind it, as nobody sees further.
+        let sill = Slat { half: Vec2::new(shape.half.x, 0.15), ..*shape };
+        self.add_door_box(sill, [0.0, SILL], FRAME);
+        let behind = shape.along.perp() * (POST_DEPTH - BEAM);
+        let beam =
+            Slat { middle: shape.middle + behind, half: Vec2::new(shape.half.x, BEAM), ..*shape };
+        self.add_door_box(beam, [(SILL + width - 0.06).min(height - 0.1), height + 0.04], FRAME);
+
+        // It is round, so there are plates in the lower corners. They end a bit behind it, and in the posts and the floor.
+        const OVERLAP: f32 = 0.06;
+        for side in [-1.0, 1.0] {
+            let corner = Vec2::new(width * 0.5 * side, 0.0);
+            let center = Vec2::new(0.0, SILL + width * 0.5);
+            let up = Vec2::new(-side, 1.0).normalize();
+            let reach = (center - corner).dot(up) - width * 0.5 + OVERLAP;
+            let turned =
+                Quat::from_rotation_z(shape.along.to_angle()) * Quat::from_rotation_y(FRAC_PI_4);
+            let at = (shape.middle + behind + shape.along * corner.x).extend(corner.y);
+            let plate = vec3(reach * 2.0, BEAM * 2.0, reach * 2.0);
+            self.solid_cubes.push(tumbling(at, plate, turned, FRAME, Layer::StreetDoor));
+        }
+
+        // Along the door, out of it and up.
+        let swung = Quat::from_rotation_z(leaf.along.to_angle());
+        let turned = swung * Quat::from_rotation_y(door.unlocked() * FRAC_PI_2);
+        let middle = leaf.middle.extend(SILL + width * 0.5);
+        // What the arms turn around. As deep as they are apart, so that both reach it.
+        let hinge = (leaf.middle - leaf.along * width * 0.5).extend(middle.z);
+        let knuckle = vec3(0.1, thick + 0.22, 0.34);
+        self.solid_cubes.push(tumbling(hinge, knuckle, swung, ARM, Layer::StreetDoor));
+        for side in [-1.0, 1.0] {
+            // Cylinders are open at the bottom, so there is one for each side.
+            let facing = swung * Quat::from_rotation_x(-FRAC_PI_2 * side);
+            let out = swung * Vec3::Y * side;
+            let mut round = |size: f32, from: f32, to: f32, color: Vec3| {
+                let size = vec3(size, size, to - from);
+                let at = middle + out * (from + to) * 0.5;
+                self.cylinders.push(tumbling(at, size, facing, color, Layer::StreetDoor));
+            };
+            round(width, 0.0, thick * 0.5, DISK);
+            let face = thick * 0.5;
+            round(width * 0.78, face, face + 0.025, DISK * 1.35);
+            round(0.24, face, face + 0.11, ARM);
+            round(0.14, face, face + 0.14, lit);
+            let bar = vec3(width + 0.14, 0.05, 0.12);
+            let at = middle + out * (face + 0.035);
+            self.solid_cubes.push(tumbling(at, bar, turned, BAR, Layer::StreetDoor));
+            let to_hinge = swung * Vec3::NEG_X * width * 0.25;
+            let arm = vec3(width * 0.5, 0.05, 0.16);
+            let at = middle + out * (face + 0.085) + to_hinge;
+            self.solid_cubes.push(tumbling(at, arm, swung, ARM, Layer::StreetDoor));
         }
     }
 
@@ -213,5 +455,66 @@ mod tests {
         world.change_biome(Biome::Towers);
         PassageLook::update(&mut look, &world);
         assert!(look.is_none());
+    }
+
+    #[test]
+    fn doors_fade_when_they_get_out_of_sight() {
+        let mut world = World::demo(2);
+        world.change_biome(Biome::MaintenanceAccess);
+        let on = world.surfaces().nth(1).unwrap();
+        let doors = (&world.entities.doors, &world.entities.places).join();
+        let (door, shape) = doors
+            .filter(|(_, (_, place))| place.on == on)
+            .find_map(|(entity, (door, _))| match door.kind {
+                DoorKind::Street(door) => Some((entity, door.shape)),
+                DoorKind::Hatch(_) | DoorKind::Automatic(_) => None,
+            })
+            .unwrap();
+        let viewer = |eye: Vec2| {
+            let eye = eye.extend(0.7);
+            Viewer { deck: 0, floor_z: 0.0, eye, camera: eye + Vec3::Z, yaw: 0.0 }
+        };
+        // In front of it, and in something solid, from where nothing is seen.
+        let near = viewer(shape.middle + shape.along.perp());
+        let hidden = viewer(shape.middle + shape.along * 3.0);
+        let mut seen = DoorsInSight::default();
+        seen.update(&world, on, near, 0.0);
+        assert_eq!(seen.0[&door], 1.0, "there at once");
+        seen.update(&world, on, hidden, DoorsInSight::TIME * 0.5);
+        assert!((seen.0[&door] - 0.5).abs() < 1e-3, "{}", seen.0[&door]);
+        seen.update(&world, on, hidden, 1.0);
+        assert_eq!(seen.0[&door], 0.0);
+        seen.update(&world, on, viewer(shape.middle + NEAR * 3.0), 0.0);
+        assert!(seen.0.is_empty());
+    }
+
+    #[test]
+    fn doors_are_seen_from_both_sides_but_not_from_behind_walls_and_other_doors() {
+        let mut world = World::demo(2);
+        world.change_biome(Biome::MaintenanceAccess);
+        let on = world.surfaces().nth(1).unwrap();
+        let space = world.space(&world.entities.frames[on]);
+        let doors = (&world.entities.doors, &world.entities.places).join();
+        let doors: Vec<StreetDoor> = doors
+            .filter(|(_, (_, place))| place.on == on)
+            .filter_map(|(_, (door, _))| match door.kind {
+                DoorKind::Street(door) => Some(door),
+                DoorKind::Hatch(_) | DoorKind::Automatic(_) => None,
+            })
+            .collect();
+        let mut rooms = 0;
+        for door in &doors {
+            let seen = [-1.0, 1.0].map(|side| {
+                let eye = door.shape.middle + door.shape.along.perp() * side;
+                assert!(is_in_sight(&space, door, eye), "{door:?} from {side}");
+                doors.iter().filter(|other| is_in_sight(&space, other, eye)).count()
+            });
+            if door.style == DoorStyle::Light {
+                // They are shut, so from inside of the room there is no other.
+                rooms += 1;
+                assert_eq!(seen[0].min(seen[1]), 1, "{door:?}: {seen:?}");
+            }
+        }
+        assert!(rooms > 5 && doors.len() > 20, "{rooms} of {}", doors.len());
     }
 }

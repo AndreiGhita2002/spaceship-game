@@ -7,6 +7,7 @@
 mod concrete;
 mod debug;
 mod docks;
+mod doors;
 mod maintenance_access;
 mod networks;
 mod outside;

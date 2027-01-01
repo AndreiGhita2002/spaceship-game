@@ -11,7 +11,7 @@ use crate::{AGENT_RADIUS, Cell, Cells, Rect, Rng, Slat};
 
 /// How wide people are.
 const PERSON: f32 = AGENT_RADIUS * 2.0;
-const MAIN: f32 = PERSON * 2.5;
+pub(super) const MAIN: f32 = PERSON * 2.5;
 const SIDE: f32 = PERSON * 1.5;
 const NARROW: f32 = PERSON * 1.3;
 

@@ -26,7 +26,7 @@ const AT_ENDS: f32 = 0.35;
 const CLOSE: f32 = 0.25;
 const FAR: f32 = 220.0;
 /// Between rooms, streets and each other.
-const WALL: f32 = 0.5;
+pub(super) const WALL: f32 = 0.5;
 const TO_VOID: f32 = 2.5;
 pub(super) const DOOR: f32 = 1.2;
 /// Between a door and the corners of its room.

@@ -9,7 +9,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
-use crate::{Layout, Rect, burrow::Grounds, grid::Grid};
+use crate::{Layout, Rect, Slat, burrow::Grounds, grid::Grid};
 
 /// The widest body that fits everywhere on the mesh.
 pub const AGENT_RADIUS: f32 = 0.4;
@@ -46,8 +46,8 @@ pub struct NavLink {
     pub ends: [Vec2; 2],
 }
 
-/// Which gates of a mesh are open. The mesh itself never changes. Gates are hatches, and pieces of
-/// wall that can be destroyed.
+/// Which gates of a mesh are open. The mesh itself never changes. Gates are hatches and doors, and
+/// pieces of wall that can be destroyed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Gates {
     all: bool,
@@ -67,11 +67,13 @@ impl Gates {
         self.open[place] |= 1 << (gate % 64);
     }
 
+    pub fn is_open(&self, gate: u32) -> bool {
+        self.all
+            || self.open.get(gate as usize / 64).is_some_and(|some| some >> (gate % 64) & 1 == 1)
+    }
+
     pub(crate) fn lets_into(&self, polygon: &NavPolygon) -> bool {
-        let is_open = |gate: &u32| {
-            self.open.get(*gate as usize / 64).is_some_and(|some| some >> (gate % 64) & 1 == 1)
-        };
-        self.all || polygon.gates.iter().all(is_open)
+        polygon.gates.iter().all(|gate| self.is_open(*gate))
     }
 }
 
@@ -375,8 +377,19 @@ impl NavMesh {
 
     /// Moves along the floor, sliding along its edges. Anyone not on the floor is first put back.
     pub fn walk(&self, from: NavPoint, step: Vec2, gates: &Gates) -> NavPoint {
+        self.walk_around(from, step, gates, &[])
+    }
+
+    /// The same, but not through these either. They only matter in a `Burrow`.
+    pub(crate) fn walk_around(
+        &self,
+        from: NavPoint,
+        step: Vec2,
+        gates: &Gates,
+        leaves: &[Slat],
+    ) -> NavPoint {
         if let Some(grounds) = &self.grounds {
-            return NavPoint { pos: grounds.walk(from.pos, step), ..from };
+            return NavPoint { pos: grounds.walk(from.pos, step, gates, leaves), ..from };
         }
         let Some((mut current, mut pos)) = self.locate(from, gates) else { return from };
         let mut left = step;

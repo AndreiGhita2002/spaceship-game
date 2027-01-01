@@ -57,6 +57,18 @@ struct Globals {
     lamps: array<Light, MAX_LIGHTS>,
     ceiling_lights: array<Light, MAX_LIGHTS>,
     frames: array<Frame, MAX_FRAMES>,
+    doors: array<Door, MAX_UNCOVERED>,
+}
+
+// Matches renderer.rs.
+const MAX_UNCOVERED: i32 = 16;
+
+// The closest doors in sight, as boxes on the floors of streets, closest first. See `Uncovered` in passages.rs.
+struct Door {
+    // xy: the direction along it, zw: half of its size along that and across
+    shape: vec4<f32>,
+    // xy: its middle, z: how high it is, or 0 without one, w: 0..1, how much of it is drawn
+    at: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -85,6 +97,7 @@ const SCREEN: i32 = 13;
 const HULL: i32 = 15;
 const SOLID: i32 = 16;
 const STREET_WALL: i32 = 17;
+const STREET_DOOR: i32 = 18;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
@@ -118,14 +131,19 @@ fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
-// How far it is to the first wall in the direction of `offset`. `row` and `turn` are as in `unblocked`.
-fn sight_reach(offset: vec2<f32>, row: i32, turn: f32) -> f32 {
+// How far it is to the first wall in the two known directions next to `offset`. `row` and `turn` are as in `unblocked`.
+fn sight_reaches(offset: vec2<f32>, row: i32, turn: f32) -> vec2<f32> {
     let rays = i32(textureDimensions(visibility).x);
     let angle = fract((atan2(offset.y, offset.x) - turn + PI) / (2.0 * PI));
     let first = i32(floor(angle * f32(rays) - 0.5));
     let a = textureLoad(visibility, vec2<i32>((first + rays) % rays, row), 0).r;
     let b = textureLoad(visibility, vec2<i32>((first + 1) % rays, row), 0).r;
-    return max(a, b);
+    return vec2<f32>(a, b);
+}
+
+fn sight_reach(offset: vec2<f32>, row: i32, turn: f32) -> f32 {
+    let reaches = sight_reaches(offset, row, turn);
+    return max(reaches.x, reaches.y);
 }
 
 // 0..1: is there nothing in the way between two points on a deck? `row` is the map of the first,

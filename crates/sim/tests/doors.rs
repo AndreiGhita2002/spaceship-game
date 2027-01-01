@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use engine::Simulation;
 use glam::{Vec2, vec2};
 use sim::{
-    Cover, Entity, Event, Floorplan, Layout, Line, OpeningKind, Place, PlayerId, PlayerInput,
+    Cover, Door, Entity, Event, Floorplan, Layout, Line, OpeningKind, Place, PlayerId, PlayerInput,
     TICK_RATE, World,
 };
 
@@ -29,9 +29,10 @@ fn walk(world: &mut World, y: f32) -> Vec<Event> {
 }
 
 fn door(world: &World) -> Entity {
-    let doors = world.entities.sliding_doors.iter();
+    let doors = world.entities.doors.iter();
     let mut doors = doors.filter(|(door, _)| world.entities.places[*door].deck == 1);
-    doors.find(|(_, door)| door.shape.middle.distance(DOOR) < 0.1).expect("there is one").0
+    let found = |door: &Door| door.is_automatic() && door.kind.shape().distance(DOOR) < 0.1;
+    doors.find(|(_, door)| found(door)).expect("there is one").0
 }
 
 #[test]
@@ -49,13 +50,13 @@ fn doors_are_open_before_anyone_gets_there_and_close_again() {
             }
         }
         let away = (world.entities.places[me].pos.y - DOOR.y).abs();
-        let open = world.entities.sliding_doors[door].open;
+        let open = world.entities.doors[door].open;
         assert!(away > 0.4 || open == 1.0, "{away} m away it is {open} open");
         assert!(away < 2.0 || open < 1.0 || opened > 0);
     }
     assert!(world.entities.places[me].pos.y > DOOR.y + 3.0, "{:?}", world.entities.places[me]);
     assert_eq!((opened, closed), (1, 1));
-    assert_eq!(world.entities.sliding_doors[door].open, 0.0);
+    assert_eq!(world.entities.doors[door].open, 0.0);
 }
 
 #[test]

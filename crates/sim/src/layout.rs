@@ -21,7 +21,7 @@ pub enum BlockKind {
     Furniture,
     /// See `Machine`. Like furniture.
     Machine,
-    /// A closed hatch. Only `World::level` makes these, as hatches can open.
+    /// A closed hatch or door. Only `World::level` makes these, as they can open.
     Hatch,
     /// What is left of a damaged wall below a hole.
     Breach,
@@ -344,7 +344,7 @@ pub struct Deck {
     pub screens: Vec<Screen>,
     pub stations: Vec<StationSpot>,
     pub hatches: Vec<Hatch>,
-    /// Doorways, along their wall. On ships, they have sliding doors in them: `SlidingDoor`.
+    /// Doorways, along their wall. On ships, they have doors that open by themselves: `DoorKind::Automatic`.
     pub doors: Vec<Slat>,
     pub displays: Vec<Display>,
     pub panels: Vec<Panel>,
@@ -442,7 +442,7 @@ const BREACH_HEIGHT: f32 = 0.4;
 const EDGE: f32 = 0.01;
 /// How far an open hatch reaches out of the hull.
 const RAMP_LENGTH: f32 = 2.0;
-/// Of sliding doors, so that they fit into walls.
+/// Of automatic doors, so that they fit into walls.
 const DOOR_THICKNESS: f32 = 0.08;
 
 #[derive(Clone, Copy)]

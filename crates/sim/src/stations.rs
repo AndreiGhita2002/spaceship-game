@@ -8,8 +8,9 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Bullet, Condition, DT, Debris, Frame, HANDS, INVENTORY_SLOTS, Item, Layout, MachineKind, Place,
-    PlayerInput, RadarMode, Sight, TICK_RATE, World, input::Event, surroundings::Surroundings,
+    Bullet, Condition, DT, Debris, DoorKind, Frame, HANDS, INVENTORY_SLOTS, Item, Layout,
+    MachineKind, Place, PlayerInput, RadarMode, Sight, TICK_RATE, World, input::Event,
+    surroundings::Surroundings,
 };
 
 /// Turrets are mounted this high above the floor of their deck, in metres. Shells have to pass over
@@ -285,7 +286,9 @@ pub(crate) fn air(world: &mut World) {
                     },
                 );
             let doors = (&entities.doors, &entities.places).join();
-            let open = doors.filter(|(_, (door, place))| place.on == ship && door.open > 0.0);
+            let open = doors.filter(|(_, (door, place))| {
+                place.on == ship && door.open > 0.0 && matches!(door.kind, DoorKind::Hatch(_))
+            });
             change -= (holes.sum::<f32>() + open.count() as f32) * AIR_LEAK;
         }
         let aboard = (&entities.bodies, &entities.places).join();

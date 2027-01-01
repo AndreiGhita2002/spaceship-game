@@ -251,7 +251,7 @@ fn the_dead_let_go() {
 fn climbers_reach_the_wall_but_not_what_is_behind_it() {
     let (mut world, me) = on_hull();
     let ship = world.entities.places[me].on;
-    let hatch = (world.in_reach(me)).filter(|(_, usable)| *usable != Usable::Hatch);
+    let hatch = (world.in_reach(me)).filter(|(_, usable)| *usable != Usable::Door);
     assert_eq!(hatch, None);
     // From outside too, all the way.
     let wall = world.repairable(me, vec2(6.0, 0.0));

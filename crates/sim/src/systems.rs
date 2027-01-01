@@ -6,8 +6,10 @@ use engine::{Entity, Join, PlayerId};
 use glam::Vec2;
 
 use crate::{
-    DT, Debris, FlightMode, INVENTORY_SLOTS, Layout, Mood, Place, RadarMode, StationKind, Usable,
-    World, climb, guns,
+    DT, Debris, DoorKind, FlightMode, INVENTORY_SLOTS, Layout, Mood, Place, RadarMode, StationKind,
+    Usable, World, climb,
+    doors::AUTOMATIC_BLOCKED,
+    guns,
     input::{Event, PlayerInput},
     limbs, minds, rope,
     ship::Hull,
@@ -24,14 +26,6 @@ const NPC_TURNING: f32 = 7.0;
 const NPC_LOOKING: f32 = 1.1;
 /// For debugging, like a blast close by.
 const KNOCK_SPEED: f32 = 4.0;
-/// Seconds for a hatch to open or close.
-const HATCH_TIME: f32 = 1.2;
-/// The same for sliding doors. They open for people this close, in metres, and stay open until they are further away. Even
-/// those who run must not get there before it is open.
-const DOOR_TIME: f32 = 0.3;
-const DOOR_RANGE: [f32; 2] = [1.5, 1.9];
-/// They don't close on anything this close.
-const DOOR_BLOCKED: f32 = 0.5;
 
 /// What the pilots want, for each ship with one.
 /// How far to the side those get at once who are thrown off something on a roof, in metres.
@@ -63,8 +57,8 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     limbs::steps(world);
     limbs::pieces(world);
     minds::listen(world, &events);
-    hatches(world);
-    sliding_doors(world, &mut events);
+    automatic_doors(world, &mut events);
+    doors(world);
     stations::printers(world);
     stations::air(world);
     let surroundings = world.surroundings();
@@ -185,7 +179,7 @@ fn interact(world: &mut World, person: Entity) {
         Some((entity, Usable::Station(_))) => {
             world.entities.stations[entity].user.get_or_insert(person);
         }
-        Some((entity, Usable::Hatch)) => {
+        Some((entity, Usable::Door)) => {
             let door = &mut world.entities.doors[entity];
             door.opening = !door.opening;
         }
@@ -441,20 +435,28 @@ fn npcs(world: &mut World, ways: &Ways) {
     }
 }
 
-fn hatches(world: &mut World) {
+fn doors(world: &mut World) {
     let all: Vec<Entity> = world.entities.doors.entities().collect();
     for entity in all {
+        let door = &world.entities.doors[entity];
+        if door.open == f32::from(door.opening) {
+            // Most of them, and there can be hundreds.
+            continue;
+        }
         let blocked = world.is_blocked(entity);
-        let door = &mut world.entities.doors[entity];
-        let step = DT / HATCH_TIME;
-        door.open = match door.opening || (blocked && door.lets_through()) {
+        let step = DT / door.kind.time();
+        let open = match door.opening || (blocked && door.lets_through()) {
             true => (door.open + step).min(1.0),
             false => (door.open - step).max(0.0),
         };
+        if !world.swings_into_someone(entity, open) {
+            world.entities.doors[entity].open = open;
+        }
     }
 }
 
-fn sliding_doors(world: &mut World, events: &mut Vec<Event>) {
+/// Opens them for everyone who is close, and closes them again. `doors` moves them like all others.
+fn automatic_doors(world: &mut World, events: &mut Vec<Event>) {
     let entities = &world.entities;
     let bodies = (&entities.bodies, &entities.places).join();
     // They are for everyone, but not for those on the outside of the hull.
@@ -464,27 +466,27 @@ fn sliding_doors(world: &mut World, events: &mut Vec<Event>) {
     let pieces = (&entities.pieces, &entities.places).join();
     let pieces: Vec<Place> = pieces.map(|(_, (_, place))| *place).collect();
     let entities = &mut world.entities;
-    for (_, (door, here)) in (&mut entities.sliding_doors, &entities.places).join() {
+    for (_, (door, here)) in (&mut entities.doors, &entities.places).join() {
+        let DoorKind::Automatic(shape) = door.kind else { continue };
         let away = |place: &Place| {
             let same = (place.on, place.deck) == (here.on, here.deck);
-            same.then(|| door.shape.distance(place.pos))
+            same.then(|| shape.distance(place.pos))
         };
-        let range = DOOR_RANGE[usize::from(door.opening)];
+        // Once open, they wait until people are further away.
+        let range = door.kind.range() + if door.opening { 0.4 } else { 0.0 };
         let people = bodies.iter().filter(|(.., alive)| *alive);
         let people = people.filter_map(|(who, place, _)| Some((*who, away(place)?)));
         let people = people.filter(|(_, away)| *away < range);
         let person = people.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(who, _)| who);
         let mut things = bodies.iter().map(|(_, place, _)| place).chain(&pieces);
         let blocked = door.open > 0.0
-            && things.any(|place| away(place).is_some_and(|away| away < DOOR_BLOCKED));
+            && things.any(|place| away(place).is_some_and(|away| away < AUTOMATIC_BLOCKED));
         let opens = person.is_some() || blocked;
         if opens != door.opening {
             door.opening = opens;
-            let at = door.shape.middle.extend(Layout::deck_z(here.deck) + 1.0);
+            let at = shape.middle.extend(Layout::deck_z(here.deck) + 1.0);
             events.push(Event::Door { on: here.on, deck: here.deck, at, opens, by: person });
         }
-        let step = if opens { DT } else { -DT } / DOOR_TIME;
-        door.open = (door.open + step).clamp(0.0, 1.0);
     }
 }
 

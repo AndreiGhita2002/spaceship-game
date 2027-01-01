@@ -5,8 +5,8 @@ use engine::{Entity, Join};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 
 use crate::{
-    BlockKind, Condition, DECK_HEIGHT, Door, Frame, Hatch, Layout, OUTER_RUN, OUTER_WIDTH,
-    OuterKind, OuterShape, Place, RoofShape, Slat, SlidingDoor, Stairs, StairsKind, Toughness,
+    BlockKind, Condition, DECK_HEIGHT, Door, DoorKind, Frame, Hatch, Layout, OUTER_RUN,
+    OUTER_WIDTH, OuterKind, OuterShape, Place, RoofShape, Slat, Stairs, StairsKind, Toughness,
     Tunnels, Walls, World, entities::Plan, geom::ray_circle, shapes,
 };
 
@@ -68,7 +68,7 @@ pub enum Thing {
     Segment(usize),
     /// A machine or clutter.
     Block(Slat),
-    /// Or a sliding door.
+    /// Or a door.
     Hatch,
     Floor,
     /// Where people can walk on it.
@@ -95,7 +95,7 @@ enum Item {
     /// Of the roof.
     Face(u32),
     Standing(u32),
-    /// The number of a sliding door.
+    /// The number of a door that opens by itself.
     Door(u32),
 }
 
@@ -236,8 +236,10 @@ struct Piece<'a> {
     plan: &'a Plan,
     walls: Option<&'a Walls>,
     doors: Vec<(usize, &'a Door)>,
-    /// How far open each sliding door is.
-    sliding: Vec<f32>,
+    /// Of streets, by their numbers. There can be hundreds, so `Tunnels` knows where they are.
+    street_doors: Vec<Option<&'a Door>>,
+    /// The same for those that open by themselves, which are in the grid.
+    automatic: Vec<Option<&'a Door>>,
 }
 
 impl World {
@@ -248,6 +250,7 @@ impl World {
         let mut pieces: Vec<Piece> = structures
             .map(|(on, (frame, structure))| {
                 let frame = frame.seen_from(base);
+                let burrow = structure.layout.burrow.as_ref();
                 Piece {
                     on,
                     is_ship: entities.ships.has(on),
@@ -256,19 +259,25 @@ impl World {
                     plan: structure,
                     walls: entities.walls.get(on),
                     doors: Vec::new(),
-                    // Doorways without a door are open.
-                    sliding: vec![1.0; structure.solids.doors.len()],
+                    street_doors: vec![None; burrow.map_or(0, |burrow| burrow.doors.len())],
+                    automatic: vec![None; structure.solids.doors.len()],
                 }
             })
             .collect();
         for (_, (door, place)) in (&entities.doors, &entities.places).join() {
-            if let Some(piece) = pieces.iter_mut().find(|piece| piece.on == place.on) {
-                piece.doors.push((place.deck, door));
-            }
-        }
-        for (_, (door, place)) in (&entities.sliding_doors, &entities.places).join() {
-            if let Some(piece) = pieces.iter_mut().find(|piece| piece.on == place.on) {
-                piece.sliding[door.number as usize] = door.open;
+            let Some(piece) = pieces.iter_mut().find(|piece| piece.on == place.on) else {
+                continue;
+            };
+            let doors = match door.kind {
+                DoorKind::Hatch(_) => {
+                    piece.doors.push((place.deck, door));
+                    continue;
+                }
+                DoorKind::Street(_) => &mut piece.street_doors,
+                DoorKind::Automatic(_) => &mut piece.automatic,
+            };
+            if let Some(there) = doors.get_mut(door.number as usize) {
+                *there = Some(door);
             }
         }
         Space { world: self, base: *base, pieces }
@@ -464,6 +473,15 @@ impl Piece<'_> {
             if let Some(far) = tunnels.raycast_box(ray.from, ray.dir, ray.reach, top) {
                 ray.meet(far, Thing::Surroundings, 0);
             }
+            let top = ray.height(BlockKind::Hatch, false);
+            let hit = |number: usize| {
+                let parts = self.street_doors[number]?.solid();
+                let hits = parts.filter_map(|part| part.raycast_box(ray.from, ray.dir, 0.0, top));
+                hits.reduce(f32::min)
+            };
+            if let Some(far) = tunnels.raycast_doors(ray.from, ray.dir, ray.reach, hit) {
+                ray.meet(far, Thing::Hatch, 0);
+            }
         }
         if !solids.items.is_empty() {
             self.cast_grid(&mut ray, open, near, far);
@@ -542,15 +560,15 @@ impl Piece<'_> {
             if open.is_some_and(|open| *deck < open) {
                 continue;
             }
+            let DoorKind::Hatch(hatch) = &door.kind else { continue };
             let floor = Layout::deck_z(*deck);
-            if door.blocks_sight() {
+            if let Some(shape) = door.solid().next() {
                 let top = floor + ray.height(BlockKind::Hatch, self.is_closed(open));
-                let shape = Slat::from(door.hatch.rect);
                 if let Some(far) = shape.raycast_box(ray.from, ray.dir, floor, top) {
                     ray.meet(far, Thing::Hatch, *deck);
                 }
             } else if door.lets_through() && ray.line != Line::Sound {
-                self.cast_ramp(ray, &door.hatch, *deck);
+                self.cast_ramp(ray, hatch, *deck);
             }
         }
         if !matches!(ray.line, Line::Shot { .. } | Line::Point { .. }) {
@@ -667,13 +685,15 @@ impl Piece<'_> {
                 }
             }
             Item::Door(index) => {
-                let (deck, shape) = &self.plan.solids.doors[index as usize];
+                // Doorways without a door are open.
+                let Some(door) = self.automatic[index as usize] else { return };
+                let (deck, _) = &self.plan.solids.doors[index as usize];
                 if open.is_some_and(|open| *deck < open) {
                     return;
                 }
                 let floor = Layout::deck_z(*deck);
                 let top = floor + ray.height(BlockKind::Hatch, self.is_closed(open));
-                for panel in SlidingDoor::panels(shape, self.sliding[index as usize]) {
+                for panel in door.solid() {
                     if let Some(far) = panel.raycast_box(ray.from, ray.dir, floor, top) {
                         ray.meet(far, Thing::Hatch, *deck);
                     }

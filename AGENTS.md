@@ -175,9 +175,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   should use it with a fixed seed. For now that is still `Layout::demo`. Try others with `--floorplan freighter --ship-seed 2`, or a file.
 - Ships are files in `res/ships`. The freighter (`Floorplan::demo`) is one of them.
 - Hatches and doors get narrower where their wall is too short, down to 1.5 m and 1.2 m (`Opening::fitted`). The file keeps how wide they should be.
-- Doorways on ships have sliding doors (`SlidingDoor`, from `Deck::doors`), which open by themselves for everyone alive who is close, enemies
-  too (`sliding_doors` in `systems.rs`). Closed ones stop sight, bullets, noises and light, but never anyone who walks: they aren't in the
-  navmesh. They open so early that nobody notices. They have no damage.
+- Doorways on ships have doors that slide open by themselves (`Deck::doors`), for everyone alive who is close, enemies too. See Doors.
 - `shipwright.rs` finds the walls: along the hull and around rooms, with shared ones only once. Curved edges have a `bend`, and rooms along
   the hull must have the same corners and bends there. `Floorplan::problem` finds mistakes.
 - `furnish.rs` fills rooms by their `RoomKind`. It must work in rooms of any shape. Ships where something can't be reached are tried again.
@@ -204,6 +202,13 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Layout::seed`, and shows as many as the `Detail` setting says (`--detail high`). Less detail is always a part of more. They must stay thin and never
   look like cover, so that nobody gets an advantage by switching them off. Those on damaged walls disappear.
   They have a buffer of their own, which is only sent when something changes, and are not drawn through screens.
+
+### Doors
+- Everything that opens is an entity with a `Door` (`doors.rs` in the sim), and its `DoorKind` says what it is: `Hatch`es and `Automatic` doors of ships, and
+  `Street` doors (see Sectors). They share how they move (`doors` in `systems.rs`), what is in the way of sight, bullets, noises and light meanwhile
+  (`Door::solid`), and who keeps them from closing (`Door::passage`). Put new kinds there as well.
+- People open hatches and street doors with F, and can't walk through before (`Door::gate`). Automatic ones open so early that nobody notices
+  (`automatic_doors`), and are never in the way of walking, so they aren't in the navmesh. Nothing damages doors yet.
 
 ### Climbing
 - `Body::climb` (`climb.rs`) is someone who holds on to the hull of what their `Place` is on. `Climb::z` is the height of their feet and the
@@ -300,6 +305,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   ladders nothing. Surfaces outside are solid, and floors and roofs thin.
 - Streets (`Burrow`) are dug into `Obstacle`s. Those don't stop lines where there is a street, which has walls, a floor and a ceiling of its own
   (`Piece::is_in_street`, `cast_ceiling`). The cursor ignores the ceiling, as it isn't drawn.
+- Doors in streets are looked up in a grid of their own (`Tunnels::raycast_doors`), by where they can get to while they open. What is in the
+  way right now comes from `Door::solid`.
 - What never changes is in a grid (`Solids`, in the `Plan` of each ship and surface), so nothing is built for it in a tick. Making a `Space` is
   cheap, but share it between many questions.
 - People are seen from the eyes to the head, chest and shins (`World::has_in_sight`). `World::could_see` is that for the client: players see
@@ -566,6 +573,17 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The edge of the void is shared between networks (`share_cliffs`), with holes for the docks and streets of all of them, because sight and bullets
   are stopped by the walls of every network. Where a floor ends beside something solid there must be a wall, also close to openings (`Burrow::shut`).
   The tests in `sim/tests/streets.rs` look for gaps.
+- Streets can have doors (`Burrow::doors`), at any angle. Each is an entity with a `Door`, like hatches, whose `DoorKind` says how it opens, and a
+  gate in the navmesh. People can't walk through until it is nearly open, but see and shoot through the gap as soon as there is one (`Door::solid`).
+  The posts beside them (`Burrow::posts`) are solid too, and belong to the walls.
+  There are three styles (`DoorStyle` in `sim/src/doors.rs`, looks in `passages.rs` of `render`): light ones slide to one side, split ones to both, and
+  heavy ones turn and then swing. What swings is solid all the time (`Door::leaf`), and waits for people who are in its way (`World::swings_into_someone`).
+  Their lights are amber while they are shut and green when people fit through. Red is for locked or broken ones, which don't exist yet.
+  They stay the way people leave them. `World::in_reach` ignores those behind walls.
+  `biomes/doors.rs` decides where they are: heavy ones at most docks and rarely between blocks, light ones at most rooms, split ones at special
+  rooms and at half of the side streets where they leave a main street. How likely each is, is at its start. Try them with
+  `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.02,1.03` for a heavy one, `--network 0 --pos -12.64,48.81`
+  for a split one, and `--network 1 --pos -38.9,-29.45` for a light one.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask `Space` (see Lines).
@@ -575,6 +593,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Ships bump into its platforms and the `Obstacle`s around it, but not into the area around all of it.
 - `Obstacle`s of this biome are drawn lower than they are (`TOP` in `passages.rs` of `render`), to look into streets from above. They cover all
   streets, and are only left out where someone at that height has one in sight (`is_opened` in `scene.wgsl`), so nobody sees around corners. Walls that hide what someone sees are left out too (`Layer::StreetWall`).
+  Doors aren't: they are drawn whole, also in front of floors, so that both lights show, or not at all (`is_in_sight` in `passages.rs`).
+  They fade quickly in between (`DoorsInSight`). The shader knows the closest of them as boxes (`Uncovered`), and leaves out what covers the
+  streets in front of those (`is_before_door`).
 - `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
   the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.

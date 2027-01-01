@@ -7,7 +7,7 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Bullet, Burrow, Debris, Feet, Frame, Hatch, Layout, Locker, Machine, Mind,
+    Anatomy, Body, Bullet, Burrow, Debris, Door, Feet, Frame, Layout, Locker, Machine, Mind,
     NavMesh, NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof, RoofShape, Rope, Route,
     Ship, Shooting, Slat, StationKind, Tunnels, Turret, Walls,
     megastructure::{Column, Obstacle},
@@ -24,8 +24,7 @@ components! {
     /// - enemy: like a person, with all of `Crew`, `Npc` and `Mind`
     /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
     /// - station: `Place`, `Station`, and `Printer` or `Locker` for those
-    /// - hatch: `Place`, `Door`
-    /// - door inside of a ship: `Place`, `SlidingDoor`
+    /// - hatch or door: `Place`, `Door`
     /// - engine, battery and so on: `Place`, `Machine`, and `Turret` and `Radar` for turrets
     /// - obstacle: `Column`, `Obstacle` or `Debris`
     /// - bullet: `Bullet`
@@ -47,7 +46,6 @@ components! {
         minds: Mind,
         stations: Station,
         doors: Door,
-        sliding_doors: SlidingDoor,
         machines: Machine,
         turrets: Turret,
         printers: Printer,
@@ -61,30 +59,8 @@ components! {
 
 // `Radar` and `Feet` have their own way.
 whole_components!(
-    Frame,
-    Structure,
-    Walls,
-    Ship,
-    Place,
-    Anatomy,
-    Parts,
-    Body,
-    Piece,
-    Crew,
-    Rope,
-    Npc,
-    Mind,
-    Station,
-    Door,
-    SlidingDoor,
-    Machine,
-    Turret,
-    Printer,
-    Locker,
-    Column,
-    Obstacle,
-    Debris,
-    Bullet,
+    Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Rope, Npc, Mind,
+    Station, Door, Machine, Turret, Printer, Locker, Column, Obstacle, Debris, Bullet,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.
@@ -266,53 +242,4 @@ pub struct Npc {
 pub struct Station {
     pub kind: StationKind,
     pub user: Option<Entity>,
-}
-
-/// A hatch that can be opened and closed.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Door {
-    pub hatch: Hatch,
-    /// Its number in the navmesh.
-    pub gate: u32,
-    /// Is it opening or open, or closing or closed?
-    pub opening: bool,
-    /// 0 is closed, 1 is open.
-    pub open: f32,
-}
-
-impl Door {
-    pub fn lets_through(&self) -> bool {
-        self.open >= 1.0
-    }
-
-    pub fn blocks_sight(&self) -> bool {
-        self.open < 0.35
-    }
-}
-
-/// Opens by itself for everyone who comes close. It is never in the way of walking, only of sight, bullets
-/// and noises, so that nobody gets stuck. It has no damage.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SlidingDoor {
-    /// The doorway.
-    pub shape: Slat,
-    /// Its number among those of all decks.
-    pub number: u32,
-    /// Is it opening or open, or closing or closed?
-    pub opening: bool,
-    /// 0 is closed, 1 is open.
-    pub open: f32,
-}
-
-impl SlidingDoor {
-    /// Its two halves, or what of them isn't in the walls.
-    pub fn panels(shape: &Slat, open: f32) -> impl Iterator<Item = Slat> + use<> {
-        let (shape, half) = (*shape, shape.half.x * 0.5 * (1.0 - open));
-        let panel = move |side: f32| Slat {
-            middle: shape.middle + shape.along * (shape.half.x - half) * side,
-            half: Vec2::new(half, shape.half.y),
-            ..shape
-        };
-        [-1.0, 1.0].into_iter().filter(move |_| half > 1e-3).map(panel)
-    }
 }

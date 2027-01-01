@@ -410,10 +410,11 @@ fn ship_map(canvas: &mut Canvas, world: &World, ship: Entity, display: &Display)
             }
         }
         for (_, (door, place)) in (&entities.doors, &entities.places).join() {
-            if place.on == ship && place.deck == i {
-                let size = (door.hatch.rect.size() * scale).max(Vec2::splat(0.05));
+            if place.on == ship && place.deck == i && !door.is_automatic() {
+                let shape = door.kind.shape();
+                let size = (shape.half * 2.0 * scale).max(Vec2::splat(0.05));
                 let color = if door.open > 0.0 { RED } else { AMBER };
-                canvas.rect(on_map(place.pos), size, 0.0, 1, color);
+                canvas.rect(on_map(place.pos), size, shape.along.to_angle(), 1, color);
             }
         }
     }

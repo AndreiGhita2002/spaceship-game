@@ -9,6 +9,7 @@ mod corridors;
 pub mod creatures;
 mod damage;
 mod debris;
+mod doors;
 mod entities;
 mod floorplan;
 #[cfg(feature = "files")]
@@ -61,6 +62,7 @@ pub use cells::{CELL, Cell, Cells};
 pub use climb::{Climb, HANGING};
 pub use damage::{Condition, Machine, Target, Toughness, Walls, after_armour};
 pub use debris::{Debris, DebrisPart};
+pub use doors::{Door, DoorKind, DoorStyle, StreetDoor};
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
 pub use floorplan::{

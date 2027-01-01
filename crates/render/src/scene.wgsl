@@ -414,6 +414,8 @@ fn hides_player(p: vec3<f32>, pixel: vec2<f32>) -> bool {
 const STREETS: f32 = -2.6;
 // Nobody sees streets that are further away.
 const OPENED_RANGE: f32 = 70.0;
+// How bright whatever covers streets is for someone in them, compared to other things out of sight.
+const COVER_LIGHT: f32 = 0.25;
 
 // Whatever streets are dug into covers them, except where someone on the same level has a street in sight
 // behind it. Also behind them, but not around corners.
@@ -435,14 +437,77 @@ fn is_opened(p: vec3<f32>) -> bool {
     return false;
 }
 
-// Walls of streets that nobody sees don't cover what someone sees behind them, like a room.
-fn is_in_front(p: vec3<f32>) -> bool {
-    return unblocked(p.xy - globals.viewer.xy, 0, 0.0, 0.06) < 0.5 && is_opened(p);
+// Doors in sight are never covered, no matter what else is there.
+fn is_before_door(p: vec3<f32>, pixel: vec2<f32>) -> bool {
+    if !in_streets() || p.z < STREETS || globals.feed.y >= 0.0 {
+        return false;
+    }
+    let away = p - globals.camera.xyz;
+    for (var i = 0; i < MAX_UNCOVERED; i++) {
+        let door = globals.doors[i];
+        if door.at.z <= 0.0 {
+            return false;
+        }
+        // Into the space of the box.
+        let along = door.shape.xy;
+        let across = vec2<f32>(-along.y, along.x);
+        let offset = p.xy - door.at.xy;
+        let start = vec3<f32>(dot(offset, along), dot(offset, across), p.z - STREETS - door.at.z * 0.5);
+        let dir = vec3<f32>(dot(away.xy, along), dot(away.xy, across), away.z);
+        let half = vec3<f32>(door.shape.zw, door.at.z * 0.5);
+        // Nothing is exactly parallel to it.
+        let step = 1.0 / select(dir, vec3<f32>(1e-5), abs(dir) < vec3<f32>(1e-5));
+        let middle = -start * step;
+        let size = abs(step) * half;
+        let enters = middle - size;
+        let leaves = middle + size;
+        let near = max(max(enters.x, enters.y), max(enters.z, 0.0));
+        if near < min(leaves.x, min(leaves.y, leaves.z)) && door.at.w > dither(pixel) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Floors come before the walls of streets: where someone sees a floor behind a wall, it is left out. Otherwise
+// the ends of walls would stand on the floor at every corner.
+// `skipped` is further than the wall is thick, as the floor in front of it doesn't count.
+fn is_in_front(p: vec3<f32>, skipped: f32) -> bool {
+    if !is_opened(p) {
+        return false;
+    }
+    let away = p - globals.camera.xyz;
+    let reach = away.xy * ((p.z - STREETS) / max(-away.z, 0.01));
+    let start = skipped / max(length(reach), 0.001);
+    for (var i = 0; i <= 12; i++) {
+        let offset = p.xy + reach * mix(start, 1.0, f32(i) / 12.0) - globals.viewer.xy;
+        // The shorter one, or else there would be holes in walls seen from a flat angle.
+        let reaches = sight_reaches(offset, 0, 0.0);
+        if start < 1.0 && length(offset) < min(reaches.x, reaches.y) - 0.02 {
+            return true;
+        }
+    }
+    return false;
 }
 
 // The camera can look at the far side of a wall that the player can't.
 fn is_hidden_side(p: vec3<f32>, normal: vec3<f32>) -> bool {
     return normal.z < 0.5 && dot(normal.xy, globals.viewer.xy - p.xy) < 0.0 && globals.output.w < 0.5;
+}
+
+// Is the player on the same level as the streets?
+fn in_streets() -> bool {
+    return abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5;
+}
+
+// Doors are a bit higher than what covers the streets, so they have to go where nobody sees them. Those in sight
+// are always whole, even in front of floors, so that their lights show. `wear` is how far they have faded in, see
+// `DoorsInSight` in passages.rs.
+fn is_door_left_out(p: vec3<f32>, wear: f32, pixel: vec2<f32>) -> bool {
+    if !in_streets() {
+        return p.z > STREETS + 1.3;
+    }
+    return globals.output.w < 0.5 && wear <= dither(pixel);
 }
 
 // Is something else drawn here? Behind screens that is the outside instead of the ship. When drawing that,
@@ -471,7 +536,7 @@ fn shows_through(layer: i32, wear: f32) -> bool {
 }
 
 fn is_platform(layer: i32) -> bool {
-    return layer == PLATFORM || layer == STREET_WALL;
+    return layer == PLATFORM || layer == STREET_WALL || layer == STREET_DOOR;
 }
 
 fn is_outside(layer: i32) -> bool {
@@ -682,8 +747,9 @@ fn cut_out(in: VsOut) -> f32 {
     if in.layer != HEARD {
         edge = tear(in.torn, in.on_wall);
     }
-    if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && is_opened(in.world))
-        || (in.layer == STREET_WALL && is_in_front(in.world)) {
+    if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && (is_opened(in.world) || is_before_door(in.world, floor(in.clip.xy))))
+        || (in.layer == STREET_WALL && is_in_front(in.world, 0.06))
+        || (in.layer == STREET_DOOR && is_door_left_out(in.world, in.material.y, floor(in.clip.xy))) {
         discard;
     }
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
@@ -741,9 +807,9 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
         let light = ceiling_light(in.world, normal, surface.gloss);
         color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;
     }
-    if in.layer == STREET_WALL && is_hidden_side(in.world, outer) {
-        // Without any light they would look like holes.
-        color = max(color, surface.color * 1.5);
+    if (in.layer == STREET_WALL || in.layer == STREET_DOOR) && is_hidden_side(in.world, outer) {
+        // Without any light they would look like holes. Doors are paler, and as large as they look from the front.
+        color = max(color, surface.color * select(1.5, 0.3, in.layer == STREET_DOOR));
     }
     var alpha = 1.0;
     var visible = 1.0;
@@ -751,6 +817,10 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
     if is_outside(in.layer) {
         if is_platform(in.layer) {
             visible = platform_visibility(in.world, outer);
+            if in.layer == STREET_DOOR && in_streets() {
+                // Only if someone could see all of it is it drawn at all.
+                visible = select(faced(in.world.xy - globals.viewer.xy), 1.0, globals.output.w > 0.5);
+            }
         } else {
             visible = outside_visibility(in.world);
         }
@@ -761,7 +831,12 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
         if in.world.z < DUST_TOP {
             color = behind_dust(color, in.clip.xy, distance(in.world, camera));
         }
-        color = outside_color(color, visible);
+        if in.layer == SOLID && in.world.z > STREETS && abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5 {
+            // What covers the streets is darker than their floors, and never in sight from there.
+            color = outside_color(color, 0.0) * COVER_LIGHT;
+        } else {
+            color = outside_color(color, visible);
+        }
     } else if in.layer == CREATURE || in.layer == GLOW {
         alpha = select(thing_visibility(in.world, in.material.y), 1.0, shows_through(in.layer, in.material.y));
         visible = alpha;
