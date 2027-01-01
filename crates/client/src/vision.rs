@@ -7,7 +7,7 @@ use std::{
 };
 
 use glam::Vec2;
-use sim::{BlockKind, Condition, Entity, Join, Level, World};
+use sim::{BlockKind, Condition, Entity, Level, Slat, World};
 
 /// Half of the 120 degree view cone.
 const HALF_CONE: f32 = PI / 3.0;
@@ -60,6 +60,9 @@ pub fn visibility_map(level: &Level, eye: Vec2) -> Vec<f32> {
         .collect()
 }
 
+/// How far ceiling lights shine, in metres.
+pub const LIGHT_RANGE: f32 = 8.5;
+
 /// One of `Deck::lights`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeckLight {
@@ -69,7 +72,7 @@ pub struct DeckLight {
 }
 
 /// Visibility maps of ceiling lights, each in the space of the frame it is in, so that they only
-/// change when a hatch opens or closes, or a wall is damaged.
+/// change when a hatch or door close to them moves, or a wall is damaged.
 #[derive(Default)]
 pub struct LightMaps {
     decks: BTreeMap<(Entity, usize), DeckMaps>,
@@ -78,12 +81,16 @@ pub struct LightMaps {
 }
 
 struct DeckMaps {
-    /// Which of its hatches were closed.
-    closed: Vec<bool>,
     /// Of all walls of what it belongs to.
     walls: Vec<Condition>,
     /// For the lights that were needed so far, as there can be hundreds.
-    maps: BTreeMap<usize, Vec<f32>>,
+    maps: BTreeMap<usize, LightMap>,
+}
+
+struct LightMap {
+    /// The hatches and doors that were in its way.
+    doors: Vec<Slat>,
+    map: Vec<f32>,
 }
 
 impl LightMaps {
@@ -93,27 +100,27 @@ impl LightMaps {
         let mut changed = lights != self.packed_for;
         self.decks.retain(|(on, _), _| world.entities.structures.has(*on));
         for DeckLight { on, deck, index } in &lights {
-            let doors = (&world.entities.doors, &world.entities.places).join();
-            let closed: Vec<bool> = doors
-                .filter(|(_, (_, place))| (place.on, place.deck) == (*on, *deck))
-                .map(|(_, (door, _))| door.blocks_sight())
-                .collect();
             let layout = &world.entities.structures[*on].layout;
             let walls: Vec<_> = world.entities.walls[*on].conditions(layout).collect();
             let known = self.decks.get(&(*on, *deck));
-            if known.is_none_or(|known| known.closed != closed || known.walls != walls) {
+            if known.is_none_or(|known| known.walls != walls) {
                 let maps = BTreeMap::new();
-                self.decks.insert((*on, *deck), DeckMaps { closed, walls, maps });
+                self.decks.insert((*on, *deck), DeckMaps { walls, maps });
                 changed = true;
             }
             let known = self.decks.get_mut(&(*on, *deck)).expect("it was just added");
-            known.maps.entry(*index).or_insert_with(|| {
-                let level = world.deck_level(*on, *deck);
-                visibility_map(&level, layout.decks[*deck].lights[*index])
-            });
+            let pos = layout.decks[*deck].lights[*index];
+            let doors = world.closed_doors(*on, *deck).map(|door| door.shape);
+            let doors: Vec<Slat> = doors.filter(|door| door.distance(pos) < LIGHT_RANGE).collect();
+            if known.maps.get(index).is_none_or(|known| known.doors != doors) {
+                let map = visibility_map(&world.deck_level(*on, *deck), pos);
+                known.maps.insert(*index, LightMap { doors, map });
+                changed = true;
+            }
         }
         if changed {
-            let map = |light: &DeckLight| &self.decks[&(light.on, light.deck)].maps[&light.index];
+            let map =
+                |light: &DeckLight| &self.decks[&(light.on, light.deck)].maps[&light.index].map;
             self.packed = lights.iter().flat_map(map).copied().collect();
             self.packed_for = lights;
         }

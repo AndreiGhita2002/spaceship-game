@@ -21,7 +21,7 @@ pub enum BlockKind {
     Furniture,
     /// See `Machine`. Like furniture.
     Machine,
-    /// A closed hatch. Only `World::level` makes these, as hatches can open.
+    /// A closed hatch or door. Only `World::level` makes these, as they can open.
     Hatch,
     /// What is left of a damaged wall below a hole.
     Breach,

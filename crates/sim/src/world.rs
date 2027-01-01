@@ -5,10 +5,10 @@ use glam::{Vec2, Vec3, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, Entities, EntitiesPatch,
-    Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc,
-    Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind, Structure,
-    TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
+    Anatomy, Block, BlockKind, Body, BodyPlan, Crew, DECK_HEIGHT, Door, DoorKind, Entities,
+    EntitiesPatch, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind,
+    NavPoint, Npc, Parts, Place, Printer, Radar, SectorNode, Ship, Shooting, Station, StationKind,
+    Structure, TICK_RATE, Tunnels, Turret, Walls, creatures, debris,
     input::{Event, PlayerInput},
     layout::raycast,
     maze::Maze,
@@ -24,8 +24,6 @@ pub const SUITS: u32 = 6;
 const GUARD_PACE: f32 = 0.32;
 const GUARD_REST: f32 = 3.0;
 const INTERACT_RANGE: f32 = 1.6;
-/// Hatches can also be worked from the other side of a gap.
-const HATCH_RANGE: f32 = 2.6;
 /// Floors closer in height than this are on the same level: people see and shoot across.
 const SAME_LEVEL: f32 = 1.0;
 /// One can step between frames when their floors are this close in height.
@@ -51,7 +49,7 @@ pub struct World {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Usable {
     Station(StationKind),
-    Hatch,
+    Door,
     /// A severed part to pick up.
     Piece,
 }
@@ -171,6 +169,11 @@ impl World {
             let floor = self.entities.spawn();
             self.entities.insert(floor, frame);
             self.entities.insert(floor, Walls::whole(&layout));
+            for (gate, shape) in layout.burrow.iter().flat_map(|b| &b.doors).enumerate() {
+                let door = self.entities.spawn();
+                self.entities.insert(door, Place { on: floor, deck: 0, pos: shape.middle });
+                self.entities.insert(door, Door::new(DoorKind::Split(*shape), gate as u16));
+            }
             self.entities.insert(floor, Structure::new(layout));
         }
         let Some(frame) = self.biome.landing() else { return };
@@ -247,7 +250,7 @@ impl World {
         (self.level_z(a.on, a.deck) - self.level_z(b.on, b.deck)).abs() < SAME_LEVEL
     }
 
-    /// The hatches of a structure that can be walked through, and the walls that are gone.
+    /// The hatches and doors of a structure that can be walked through, and the walls that are gone.
     pub fn gates(&self, on: Entity) -> Gates {
         let mut gates = Gates::CLOSED;
         for (_, (door, place)) in (&self.entities.doors, &self.entities.places).join() {
@@ -325,13 +328,13 @@ impl World {
         Level { pieces: vec![LevelPiece { frame: Frame::default(), floor, blocks, tunnels }] }
     }
 
-    fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Block> + '_ {
+    /// Everything of hatches and doors that is in the way of sight and bullets now.
+    pub fn closed_doors(&self, on: Entity, deck: usize) -> impl Iterator<Item = Block> + '_ {
         (&self.entities.doors, &self.entities.places)
             .join()
-            .filter(move |(_, (door, place))| {
-                place.on == on && place.deck == deck && door.blocks_sight()
-            })
-            .map(|(_, (door, _))| Block { shape: door.hatch.rect.into(), kind: BlockKind::Hatch })
+            .filter(move |(_, (_, place))| place.on == on && place.deck == deck)
+            .flat_map(|(_, (door, _))| door.solid())
+            .map(|shape| Block { shape, kind: BlockKind::Hatch })
     }
 
     /// Distance between two places on the same level, even if they are on different things.
@@ -349,7 +352,7 @@ impl World {
             .map(|(e, (station, place))| (e, place, Usable::Station(station.kind), INTERACT_RANGE));
         let doors = (&self.entities.doors, &self.entities.places)
             .join()
-            .map(|(e, (_, place))| (e, place, Usable::Hatch, HATCH_RANGE));
+            .map(|(e, (door, place))| (e, place, Usable::Door, door.kind.range()));
         let pieces = (&self.entities.pieces, &self.entities.places)
             .join()
             .map(|(e, (_, place))| (e, place, Usable::Piece, INTERACT_RANGE));
@@ -385,14 +388,14 @@ impl World {
         stations.find(|(_, s)| s.user == Some(person)).map(|(e, station)| (e, station.kind))
     }
 
-    /// Is someone in the way of a hatch closing?
-    pub fn is_blocked(&self, hatch: Entity) -> bool {
+    /// Is someone in the way of a hatch or door closing?
+    pub fn is_blocked(&self, door: Entity) -> bool {
         let (Some(door), Some(at)) =
-            (self.entities.doors.get(hatch), self.entities.places.get(hatch))
+            (self.entities.doors.get(door), self.entities.places.get(door))
         else {
             return false;
         };
-        let passage = door.hatch.passage();
+        let passage = door.passage();
         (&self.entities.bodies, &self.entities.places).join().any(|(_, (_, place))| {
             place.on == at.on && place.deck == at.deck && passage.contains(place.pos)
         })
@@ -460,7 +463,7 @@ fn spawn_ship(entities: &mut Entities, layout: Layout, frame: Frame) -> Entity {
         for (hatch, gate) in floor.hatches.iter().zip(gates.by_ref()) {
             let door = entities.spawn();
             entities.insert(door, Place { on: ship, deck, pos: hatch.rect.center() });
-            entities.insert(door, Door { hatch: *hatch, gate, opening: false, open: 0.0 });
+            entities.insert(door, Door::new(DoorKind::Hatch(*hatch), gate));
         }
         for spot in &floor.machines {
             let machine = entities.spawn();

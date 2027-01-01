@@ -4,8 +4,8 @@ use std::f32::consts::PI;
 
 use egui::{Align2, Area, Color32, FontId, Id, RichText, Sense, StrokeKind, Ui, vec2};
 use sim::{
-    Biome, BlockKind, Crew, Entity, FlightMode, Item, Locker, MachineKind, StationKind, Target,
-    Usable, World,
+    Biome, BlockKind, Crew, Door, DoorKind, Entity, FlightMode, Item, Locker, MachineKind,
+    StationKind, Target, Usable, World,
 };
 
 use crate::input::CTRL_CROUCHES;
@@ -427,11 +427,18 @@ fn prompt(world: &World, me: Entity, using: Option<(Entity, StationKind)>) -> Op
             StationKind::Printer => "[E] Use clone printer",
             StationKind::Locker => "[E] Open locker",
         }),
-        (None, Some((hatch, Usable::Hatch))) => Some(match world.entities.doors[hatch].opening {
-            true if world.is_blocked(hatch) => "Someone is in the way of the hatch",
-            true => "[E] Close hatch",
-            false => "[E] Open hatch",
-        }),
+        (None, Some((door, Usable::Door))) => {
+            let Door { kind, opening, .. } = world.entities.doors[door];
+            let blocked = world.is_blocked(door);
+            Some(match (kind, opening) {
+                (DoorKind::Hatch(_), true) if blocked => "Someone is in the way of the hatch",
+                (DoorKind::Hatch(_), true) => "[E] Close hatch",
+                (DoorKind::Hatch(_), false) => "[E] Open hatch",
+                (DoorKind::Split(_), true) if blocked => "Someone is in the way of the door",
+                (DoorKind::Split(_), true) => "[E] Close door",
+                (DoorKind::Split(_), false) => "[E] Open door",
+            })
+        }
         (None, Some((_, Usable::Piece))) if stuck => {
             Some("[E] Pick up\nHands full: [1] to put it away and crawl")
         }

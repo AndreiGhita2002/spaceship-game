@@ -46,8 +46,8 @@ pub struct NavLink {
     pub ends: [Vec2; 2],
 }
 
-/// Which gates of a mesh are open. The mesh itself never changes. Gates are hatches, and pieces of
-/// wall that can be destroyed.
+/// Which gates of a mesh are open. The mesh itself never changes. Gates are hatches and doors, and
+/// pieces of wall that can be destroyed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Gates([u64; Self::MAX / 64]);
 
@@ -63,10 +63,12 @@ impl Gates {
         }
     }
 
+    pub fn is_open(&self, gate: u16) -> bool {
+        self.0.get(usize::from(gate) / 64).is_some_and(|some| some >> (gate % 64) & 1 == 1)
+    }
+
     fn lets_into(&self, polygon: &NavPolygon) -> bool {
-        polygon.gates.iter().all(|gate| {
-            self.0.get(usize::from(*gate) / 64).is_some_and(|some| some >> (gate % 64) & 1 == 1)
-        })
+        polygon.gates.iter().all(|gate| self.is_open(*gate))
     }
 }
 
@@ -236,7 +238,7 @@ impl NavMesh {
     /// Moves along the floor, sliding along its edges. Anyone not on the floor is first put back.
     pub fn walk(&self, from: NavPoint, step: Vec2, gates: Gates) -> NavPoint {
         if let Some(grounds) = &self.grounds {
-            return NavPoint { pos: grounds.walk(from.pos, step), ..from };
+            return NavPoint { pos: grounds.walk(from.pos, step, gates), ..from };
         }
         let Some((mut current, mut pos)) = self.locate(from, gates) else { return from };
         let mut left = step;

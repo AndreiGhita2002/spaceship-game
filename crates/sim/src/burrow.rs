@@ -6,7 +6,7 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ledge, NavMesh, NavPolygon, Rect, Slat,
+    Gates, Ledge, NavMesh, NavPolygon, Rect, Slat,
     grid::Grid,
     shapes::{self, Shape},
 };
@@ -31,6 +31,9 @@ pub struct Burrow {
     pub shut: Vec<[Vec2; 2]>,
     /// The outside of whatever it is dug into. Floors that reach it make holes in it.
     pub cliffs: Vec<[Vec2; 2]>,
+    /// From wall to wall, with their `along` across the street. Their numbers are those of their gates. Whether they are
+    /// open is in the `Door` component.
+    pub doors: Vec<Slat>,
 }
 
 /// The walls of a `Burrow`.
@@ -132,6 +135,7 @@ impl Burrow {
     }
 
     pub(crate) fn nav_mesh(&self) -> NavMesh {
+        debug_assert!(self.doors.len() <= Gates::MAX, "too many doors");
         let polygon = |shape: &[Vec2]| NavPolygon {
             deck: 0,
             gates: Vec::new(),
@@ -145,7 +149,12 @@ impl Burrow {
             ..*floor
         });
         let floors = self.floors.iter().map(|floor| floor.grow(-CLOSEST));
-        let all: Vec<Slat> = platforms.chain(floors).collect();
+        // They come first, so that the floors they are on are cut in two.
+        let doors = self
+            .doors
+            .iter()
+            .map(|door| Slat { half: door.half + Vec2::new(-CLOSEST, CLOSEST), ..*door });
+        let all: Vec<Slat> = doors.chain(platforms).chain(floors).collect();
         let grid = Grid::new(&Vec::from_iter(all.iter().map(around)));
         let shapes: Vec<Shape> = all.iter().map(|slat| slat.corners().to_vec()).collect();
         let mut polygons = Vec::new();
@@ -154,7 +163,10 @@ impl Burrow {
             let near = grid.near(around(&all[i]));
             let before = near.iter().take_while(|other| **other < i).map(|other| &shapes[*other]);
             let left = shapes::cut_all(vec![shape.clone()], before);
-            polygons.extend(left.iter().map(|shape| polygon(shape)));
+            let gates = if i < self.doors.len() { vec![i as u16] } else { Vec::new() };
+            polygons.extend(
+                left.iter().map(|shape| NavPolygon { gates: gates.clone(), ..polygon(shape) }),
+            );
         }
         let ledges =
             self.open.iter().map(|open| Ledge { area: polygon(&open.corners()), outside: true });
@@ -169,25 +181,32 @@ pub(crate) struct Grounds {
     floors: Vec<Slat>,
     grid: Grid,
     tunnels: Tunnels,
+    doors: Vec<Slat>,
 }
 
 impl Grounds {
     fn new(burrow: &Burrow) -> Self {
         let floors: Vec<Slat> = burrow.all_floors().copied().collect();
         let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
-        Self { floors, grid, tunnels: burrow.tunnels() }
+        Self { floors, grid, tunnels: burrow.tunnels(), doors: burrow.doors.clone() }
     }
 
     /// Where someone gets to.
-    pub fn walk(&self, from: Vec2, step: Vec2) -> Vec2 {
+    pub fn walk(&self, from: Vec2, step: Vec2, gates: Gates) -> Vec2 {
         /// Shorter than `CLOSEST`, so that nobody gets to the other side of a wall.
         const PART: f32 = 0.1;
         let count = (step.length() / PART).ceil();
         let mut pos = from;
+        let reach = step.length() + CLOSEST * 2.0;
+        let doors = self.doors.iter().enumerate();
+        let shut =
+            doors.filter(|(i, door)| !gates.is_open(*i as u16) && door.distance(from) < reach);
+        let shut: Vec<Slat> = shut.map(|(_, door)| *door).collect();
         for _ in 0..count as usize {
-            let next = self.on_floor(self.beside_walls(pos + step / count));
+            let next = self.on_floor(self.beside_walls(pos + step / count, &shut));
             // Where it is too narrow, there is no such place.
-            if self.gap(next) < CLOSEST - 0.01 && self.gap(next) < self.gap(pos) {
+            let gap = self.gap(next, &shut);
+            if gap < CLOSEST - 0.01 && gap < self.gap(pos, &shut) {
                 break;
             }
             pos = next;
@@ -195,22 +214,23 @@ impl Grounds {
         pos
     }
 
-    fn walls(&self, pos: Vec2) -> impl Iterator<Item = &Slat> {
+    /// Those close to a place, and all doors that are shut.
+    fn walls<'a>(&'a self, pos: Vec2, shut: &'a [Slat]) -> impl Iterator<Item = &'a Slat> {
         let area = Rect { min: pos, max: pos }.grow(CLOSEST);
-        self.tunnels.near(area).into_iter().map(|i| &self.tunnels.walls[i])
+        self.tunnels.near(area).into_iter().map(|i| &self.tunnels.walls[i]).chain(shut)
     }
 
     /// How far it is to the closest wall, if one is close.
-    fn gap(&self, pos: Vec2) -> f32 {
-        self.walls(pos).map(|wall| wall.distance(pos)).fold(CLOSEST, f32::min)
+    fn gap(&self, pos: Vec2, shut: &[Slat]) -> f32 {
+        self.walls(pos, shut).map(|wall| wall.distance(pos)).fold(CLOSEST, f32::min)
     }
 
     /// Pushed out of all walls.
-    fn beside_walls(&self, mut pos: Vec2) -> Vec2 {
+    fn beside_walls(&self, mut pos: Vec2, shut: &[Slat]) -> Vec2 {
         // Out of one can be into another.
         for _ in 0..8 {
             let mut moved = false;
-            for wall in self.walls(pos) {
+            for wall in self.walls(pos, shut) {
                 let at = closest(wall, pos);
                 let (out, distance) = (pos - at).normalize_and_length();
                 if distance > 0.0 && distance < CLOSEST - 1e-4 {

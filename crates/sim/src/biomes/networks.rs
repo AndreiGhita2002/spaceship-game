@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec2;
 
-use super::{Passages, rooms::overlap};
+use super::{Passages, doors::first_door, rooms::overlap};
 use crate::{
     AGENT_RADIUS, Biome, Burrow, Cell, Deck, Frame, Layout, Rect, SectorNode, Slat, Street,
     burrow::{around, without},
@@ -141,6 +141,7 @@ impl Passages {
             cliffs: Vec::new(),
             open: Vec::new(),
             shut: Vec::new(),
+            doors: Vec::new(),
         };
         burrow.floors.extend(widest.iter().map(Street::floor));
         burrow.floors.extend(rooms.iter().map(|room| {
@@ -170,6 +171,7 @@ impl Passages {
             }
         }
         burrow.shut = self.solid_edges(&burrow);
+        burrow.doors.extend(first_door(&streets, &docks, &burrow.floors));
         burrow
     }
 
@@ -229,7 +231,8 @@ impl Passages {
             }
         }
 
-        let slats = [&mut burrow.floors, &mut burrow.platforms, &mut burrow.open];
+        let slats =
+            [&mut burrow.floors, &mut burrow.platforms, &mut burrow.open, &mut burrow.doors];
         slats.into_iter().flatten().for_each(|slat| slat.middle -= origin);
         burrow.cliffs.iter_mut().chain(&mut burrow.shut).flatten().for_each(|end| *end -= origin);
         lights.iter_mut().for_each(|light| *light -= origin);
@@ -266,9 +269,9 @@ mod tests {
             for (network, (frame, layout)) in networks.iter().zip(map.floors()) {
                 let nav = Structure::new(layout).nav.clone();
                 let mut reached = vec![false; nav.polygons.len()];
-                let start = nav.floor_at(glam::Vec3::ZERO, 0.1, Gates::CLOSED).expect("a dock");
+                let start = nav.floor_at(glam::Vec3::ZERO, 0.1, Gates::OPEN).expect("a dock");
                 let number = |at: Vec2| {
-                    let there = nav.floor_at(at.extend(0.0), 0.1, Gates::CLOSED);
+                    let there = nav.floor_at(at.extend(0.0), 0.1, Gates::OPEN);
                     there.unwrap_or_else(|| panic!("{seed}: no floor at {at}"));
                     nav.polygon_at(NavPoint { deck: 0, pos: at }).unwrap()
                 };

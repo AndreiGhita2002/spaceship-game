@@ -841,7 +841,8 @@ impl Game {
                     let height = Layout::deck_z(deck) + CEILING_LIGHT_HEIGHT;
                     let pos = frame.to_world(light.extend(height));
                     let color = LAMP_COLOR * power;
-                    let light = Light { pos, range: 8.5, color, turn: frame.heading };
+                    let light =
+                        Light { pos, range: vision::LIGHT_RANGE, color, turn: frame.heading };
                     lights.push((DeckLight { on: *on, deck, index }, light));
                 }
             }

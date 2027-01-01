@@ -1,10 +1,12 @@
 //! Maintenance Access: lights along the edges of the void, and where its streets will be. Everything is
 //! worked out again from the sector, as it never changes and isn't in the world.
 
+use std::f32::consts::FRAC_PI_2;
+
 use glam::{Vec2, Vec3, vec3};
 use sim::{
-    Biome, BlockKind, Frame, Layout, Passages, SOLID_TOP, SectorNode, Slat, Street, Structure,
-    World, megastructure::LANDING_Z,
+    Biome, BlockKind, DoorKind, Entity, Frame, Join, Layout, Passages, SOLID_TOP, SectorNode, Slat,
+    Street, Structure, World, megastructure::LANDING_Z,
 };
 
 use crate::scene::{LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance};
@@ -34,6 +36,10 @@ const ROOM: Vec3 = vec3(0.69, 0.5, 0.35);
 const SPECIAL: Vec3 = vec3(0.98, 0.75, 0.16);
 const RESOURCE: Vec3 = vec3(0.59, 1.0, 0.51);
 const EXIT: Vec3 = vec3(0.92, 0.29, 0.29);
+
+/// Of the locks of doors.
+const LOCKED: Vec3 = vec3(0.85, 0.2, 0.1);
+const UNLOCKED: Vec3 = vec3(0.3, 0.85, 0.35);
 
 pub struct PassageLook {
     node: SectorNode,
@@ -103,6 +109,43 @@ impl Scene {
         for wall in &tunnels.walls[..tunnels.inside] {
             if wall.along.perp().dot(viewer.camera.truncate() - wall.middle) > 0.0 {
                 add(*wall, 0.0, height, color * 0.8, Layer::StreetWall);
+            }
+        }
+    }
+
+    /// Two halves with a lock across the gap between them. It turns first, and then goes along with one of them.
+    pub fn add_split_doors(&mut self, world: &World, on: Entity, viewer: Viewer) {
+        /// How high the part with its own lock is that always stays. Matches scene.wgsl.
+        const LOW: f32 = 0.36;
+        const LOCK: Vec3 = vec3(0.5, 0.12, 0.06);
+        let color = vec3(0.45, 0.3, 0.13);
+        // Higher than what covers the streets, or nobody would see the top.
+        let height = TOP - STREETS + 0.02;
+        for (_, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
+            let DoorKind::Split(shape) = door.kind else { continue };
+            if place.on != on || shape.distance(viewer.eye.truncate()) > NEAR {
+                continue;
+            }
+            let yaw = shape.along.to_angle();
+            let mut add = |middle: Vec2, half: Vec2, [from, to]: [f32; 2], color, layer| {
+                let size = (half * 2.0).extend(to - from);
+                self.solid_cubes.push(instance(middle.extend(from), size, yaw, color, layer));
+            };
+            // What they slide along.
+            let rail = shape.half * Vec2::new(1.0, 1.3);
+            add(shape.middle, rail, [0.0, 0.02], color * 0.4, Layer::Platform);
+            for half in door.solid() {
+                add(half.middle, half.half, [0.0, LOW - LOCK.z], color, Layer::StreetDoor);
+                add(half.middle, half.half, [LOW, height], color, Layer::StreetDoor);
+            }
+            let turn = door.unlocked() * FRAC_PI_2;
+            let pos = shape.middle + shape.along * shape.half.x * door.apart();
+            if door.apart() < 0.9 {
+                let lit = if door.unlocked() > 0.0 { UNLOCKED } else { LOCKED };
+                for z in [LOW - LOCK.z, height] {
+                    let lock = instance(pos.extend(z), LOCK, yaw + turn, lit, Layer::StreetDoor);
+                    self.solid_cubes.push(lock);
+                }
             }
         }
     }

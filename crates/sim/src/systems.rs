@@ -22,8 +22,6 @@ const NPC_TURNING: f32 = 7.0;
 const NPC_LOOKING: f32 = 1.1;
 /// For debugging, like a blast close by.
 const KNOCK_SPEED: f32 = 4.0;
-/// Seconds for a hatch to open or close.
-const HATCH_TIME: f32 = 1.2;
 
 /// What the pilots want, for each ship with one.
 type Controls = BTreeMap<Entity, Vec2>;
@@ -49,7 +47,7 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
     limbs::steps(world);
     limbs::pieces(world);
     minds::listen(world, &events);
-    hatches(world);
+    doors(world);
     stations::printers(world);
     stations::air(world);
     let surroundings = world.surroundings();
@@ -150,7 +148,7 @@ fn interact(world: &mut World, person: Entity) {
         Some((entity, Usable::Station(_))) => {
             world.entities.stations[entity].user.get_or_insert(person);
         }
-        Some((entity, Usable::Hatch)) => {
+        Some((entity, Usable::Door)) => {
             let door = &mut world.entities.doors[entity];
             door.opening = !door.opening;
         }
@@ -358,12 +356,12 @@ fn npcs(world: &mut World) {
     }
 }
 
-fn hatches(world: &mut World) {
+fn doors(world: &mut World) {
     let all: Vec<Entity> = world.entities.doors.entities().collect();
     for entity in all {
         let blocked = world.is_blocked(entity);
         let door = &mut world.entities.doors[entity];
-        let step = DT / HATCH_TIME;
+        let step = DT / door.kind.time();
         door.open = match door.opening || (blocked && door.lets_through()) {
             true => (door.open + step).min(1.0),
             false => (door.open - step).max(0.0),

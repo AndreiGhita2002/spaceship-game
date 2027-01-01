@@ -382,6 +382,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The edge of the void is shared between networks (`share_cliffs`), with holes for the docks and streets of all of them, because sight and bullets
   are stopped by the walls of every network. Where a floor ends beside something solid there must be a wall, also close to openings (`Burrow::shut`).
   The tests in `sim/tests/streets.rs` look for gaps.
+- Streets can have doors (`Burrow::doors`), at any angle. Each is an entity with a `Door`, like hatches, whose `DoorKind` says how it opens, and a
+  gate in the navmesh. People can't walk through until it is nearly open, but see and shoot through the gap as soon as there is one (`Door::solid`).
+  They stay the way people leave them. So far there is only one in each network, to try them (`doors.rs`):
+  `cargo run -- --biome maintenance_access --seed 2 --network 0 --pos -6.33,6.4`
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask the `Level`.

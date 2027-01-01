@@ -22,7 +22,7 @@ components! {
     /// - enemy: like a person, with all of `Crew`, `Npc` and `Mind`
     /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
     /// - station: `Place`, `Station`, and `Printer` or `Locker` for those
-    /// - hatch: `Place`, `Door`
+    /// - hatch or door: `Place`, `Door`
     /// - engine, battery and so on: `Place`, `Machine`, and `Turret` and `Radar` for turrets
     /// - obstacle: `Column`, `Obstacle` or `Debris`
     /// - bullet: `Bullet`
@@ -215,10 +215,10 @@ pub struct Station {
     pub user: Option<Entity>,
 }
 
-/// A hatch that can be opened and closed.
+/// A hatch or a door in a street, that can be opened and closed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Door {
-    pub hatch: Hatch,
+    pub kind: DoorKind,
     /// Its number in the navmesh.
     pub gate: u16,
     /// Is it opening or open, or closing or closed?
@@ -227,12 +227,91 @@ pub struct Door {
     pub open: f32,
 }
 
-impl Door {
-    pub fn lets_through(&self) -> bool {
-        self.open >= 1.0
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DoorKind {
+    /// Folds down to become a ramp.
+    Hatch(Hatch),
+    /// Two halves that slide into the walls. Its `along` goes from wall to wall.
+    Split(Slat),
+}
+
+impl DoorKind {
+    /// The gap in the wall, or all of the door when it is shut.
+    pub fn shape(&self) -> Slat {
+        match self {
+            Self::Hatch(hatch) => hatch.rect.into(),
+            Self::Split(shape) => *shape,
+        }
     }
 
-    pub fn blocks_sight(&self) -> bool {
-        self.open < 0.35
+    /// Seconds to open or close.
+    pub fn time(&self) -> f32 {
+        match self {
+            Self::Hatch(_) => 1.2,
+            Self::Split(_) => 1.0,
+        }
+    }
+
+    /// From how far away people can use it. Hatches can also be worked from the other side of a gap.
+    pub fn range(&self) -> f32 {
+        match self {
+            Self::Hatch(_) => 2.6,
+            Self::Split(_) => 1.6,
+        }
+    }
+}
+
+/// Split doors unlock for this part of the time, and only then move.
+const UNLOCKING: f32 = 0.3;
+/// People fit through split doors when they are this far open.
+const WIDE_ENOUGH: f32 = 0.75;
+/// In front of split doors, people closer than this are in the way.
+const IN_THE_WAY: f32 = 0.24;
+
+impl Door {
+    pub fn new(kind: DoorKind, gate: u16) -> Self {
+        Self { kind, gate, opening: false, open: 0.0 }
+    }
+
+    /// Of a split door: how far its lock has turned.
+    pub fn unlocked(&self) -> f32 {
+        (self.open / UNLOCKING).min(1.0)
+    }
+
+    /// Of a split door: how far its halves have moved into the walls.
+    pub fn apart(&self) -> f32 {
+        let moved = ((self.open - UNLOCKING) / (1.0 - UNLOCKING)).clamp(0.0, 1.0);
+        moved * moved * (3.0 - 2.0 * moved)
+    }
+
+    pub fn lets_through(&self) -> bool {
+        match self.kind {
+            DoorKind::Hatch(_) => self.open >= 1.0,
+            DoorKind::Split(_) => self.apart() >= WIDE_ENOUGH,
+        }
+    }
+
+    /// What is in the way of sight and bullets now.
+    pub fn solid(&self) -> impl Iterator<Item = Slat> + use<> {
+        let parts = match self.kind {
+            DoorKind::Hatch(hatch) => [(self.open < 0.35).then(|| hatch.rect.into()), None],
+            DoorKind::Split(shape) => [-1.0, 1.0].map(|side| {
+                let left = (1.0 - self.apart()) * 0.5;
+                let middle = shape.middle + shape.along * shape.half.x * (1.0 - left) * side;
+                let half = Vec2::new(shape.half.x * left, shape.half.y);
+                (left > 1e-3).then_some(Slat { middle, half, ..shape })
+            }),
+        };
+        parts.into_iter().flatten()
+    }
+
+    /// Where nobody may be while it closes.
+    pub fn passage(&self) -> Slat {
+        match self.kind {
+            DoorKind::Hatch(hatch) => hatch.passage().into(),
+            DoorKind::Split(shape) => {
+                Slat { half: shape.half + Vec2::new(0.0, IN_THE_WAY), ..shape }
+            }
+        }
     }
 }

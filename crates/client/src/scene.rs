@@ -7,9 +7,9 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use sim::{
-    Biome, BlockKind, Condition, DECK_HEIGHT, Door, Entity, Frame, Hatch, Join, Layout, Machine,
-    MachineKind, Mood, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs, StationKind,
-    TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, World, megastructure,
+    Biome, BlockKind, Condition, DECK_HEIGHT, DoorKind, Entity, Frame, Hatch, Join, Layout,
+    Machine, MachineKind, Mood, NavMesh, NavPoint, Rect, Rng, Segment, Ship, Slat, Stairs,
+    StationKind, TURRET_BARREL, TURRET_HEIGHT, WALL_THICKNESS, World, megastructure,
 };
 
 use crate::displays::{self, PanelId};
@@ -54,6 +54,8 @@ pub enum Layer {
     Solid = 15,
     /// Like `Platform`, but left out where the player only sees what is behind it.
     StreetWall = 16,
+    /// Seen as a whole by whoever is in front of it. Only its lowest part stays where it would cover what the player sees.
+    StreetDoor = 17,
 }
 
 /// What a surface is made of. The shader draws them: values match `materials.wgsl`.
@@ -377,7 +379,8 @@ impl Scene {
     fn add_surface(&mut self, world: &World, platform: Entity, viewer: Viewer) {
         let layout = &world.entities.structures[platform].layout;
         if layout.burrow.is_some() {
-            return self.add_streets(&world.entities.structures[platform], viewer);
+            self.add_streets(&world.entities.structures[platform], viewer);
+            return self.add_split_doors(world, platform, viewer);
         }
         const DEPTH: f32 = 1.0;
         let layer = Layer::Platform;
@@ -401,11 +404,11 @@ impl Scene {
     }
 
     /// It is hinged at the bottom, and folds outwards.
-    fn add_hatch(&mut self, door: &Door, z: f32, layer: Layer) {
+    fn add_hatch(&mut self, hatch: Hatch, open: f32, z: f32, layer: Layer) {
         const THICKNESS: f32 = 0.12;
-        let Hatch { rect, outwards } = door.hatch;
-        let open = door.open * door.open * (3.0 - 2.0 * door.open);
-        let ramp = door.hatch.ramp();
+        let Hatch { rect, outwards } = hatch;
+        let open = open * open * (3.0 - 2.0 * open);
+        let ramp = hatch.ramp();
         // From the inside of the wall, so that there is no gap to step over.
         let full_length = ((ramp.size() + rect.size()) * outwards.abs()).element_sum();
         let height = BlockKind::Hatch.shown_height();
@@ -448,8 +451,10 @@ impl Scene {
         }
         let entities = &world.entities;
         for (_, (door, place)) in (&entities.doors, &entities.places).join() {
-            if place.on == ship && place.deck == index {
-                self.add_hatch(door, z, layer);
+            if let DoorKind::Hatch(hatch) = door.kind
+                && (place.on, place.deck) == (ship, index)
+            {
+                self.add_hatch(hatch, door.open, z, layer);
             }
         }
         for (entity, (station, place)) in (&entities.stations, &entities.places).join() {

@@ -423,6 +423,31 @@ fn is_hidden_side(p: vec3<f32>, normal: vec3<f32>) -> bool {
     return normal.z < 0.5 && dot(normal.xy, globals.viewer.xy - p.xy) < 0.0 && globals.output.w < 0.5;
 }
 
+// Is the player on the same level as the streets?
+fn in_streets() -> bool {
+    return abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5;
+}
+
+// Doors end what someone sees, so most of them is out of sight. This is a point in front of them instead.
+fn door_front(p: vec2<f32>) -> vec2<f32> {
+    let offset = p - globals.viewer.xy;
+    return globals.viewer.xy + offset * max(1.0 - 0.35 / max(length(offset), 0.01), 0.0);
+}
+
+// Doors are a bit higher than what covers the streets, so they have to go where nobody sees them.
+fn is_door_left_out(p: vec3<f32>) -> bool {
+    // Matches `LOW` in passages.rs.
+    let low = 0.36;
+    if !in_streets() {
+        return p.z > STREETS + 1.3;
+    }
+    if globals.output.w > 0.5 {
+        return false;
+    }
+    let offset = door_front(p.xy) - globals.viewer.xy;
+    return length(offset) > sight_reach(offset, 0, 0.0) + 0.02 || (p.z > STREETS + low && is_in_front(p));
+}
+
 // Is something else drawn here? Behind screens that is the outside instead of the ship. When drawing that,
 // it is everything else, and what is behind the camera.
 fn is_replaced(p: vec3<f32>, layer: i32) -> bool {
@@ -449,7 +474,7 @@ fn shows_through(layer: i32, wear: f32) -> bool {
 }
 
 fn is_platform(layer: i32) -> bool {
-    return layer == PLATFORM || layer == STREET_WALL;
+    return layer == PLATFORM || layer == STREET_WALL || layer == STREET_DOOR;
 }
 
 fn is_outside(layer: i32) -> bool {
@@ -622,7 +647,8 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         edge = tear(in.torn, in.on_wall);
     }
     if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && is_opened(in.world))
-        || (in.layer == STREET_WALL && is_in_front(in.world)) {
+        || (in.layer == STREET_WALL && is_in_front(in.world))
+        || (in.layer == STREET_DOOR && is_door_left_out(in.world)) {
         discard;
     }
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
@@ -684,7 +710,7 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
         let light = ceiling_light(in.world, normal, surface.gloss);
         color += surface.color * light.diffuse + surface.reflection * light.reflected + surface.glow;
     }
-    if in.layer == STREET_WALL && is_hidden_side(in.world, outer) {
+    if (in.layer == STREET_WALL || in.layer == STREET_DOOR) && is_hidden_side(in.world, outer) {
         // Without any light they would look like holes.
         color = max(color, surface.color * 1.5);
     }
@@ -694,6 +720,9 @@ fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     if is_outside(in.layer) {
         if is_platform(in.layer) {
             visible = platform_visibility(in.world, outer);
+            if in.layer == STREET_DOOR && in_streets() {
+                visible = seen(door_front(in.world.xy));
+            }
         } else {
             visible = outside_visibility(in.world);
         }
