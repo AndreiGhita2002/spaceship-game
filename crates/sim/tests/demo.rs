@@ -1552,23 +1552,32 @@ fn shots_stay_in_the_circle_and_fill_it() {
     let input = PlayerInput { sight, aim, ..Default::default() };
     run(&mut world, 60, input.clone());
     let circle = world.aim(me, sight, 0.0, 0.0);
-    assert!(circle.center.distance(goal) < 0.01, "{}", circle.center);
+    // Under the cursor, but as high as the gun.
     let sight = circle.sight;
+    let off = (goal - sight.from).normalize().cross(sight.dir).length();
+    assert!(off < 1e-3 && (circle.center.z - circle.from.z).abs() < 0.01, "{circle:?}");
     let mut furthest = 0.0_f32;
     for _ in 0..6 {
-        let events = shoot(&mut world, input.clone());
-        run(&mut world, 60, input.clone());
-        for event in events {
-            let Event::Hit { to, .. } = event else { continue };
-            assert!(to.z.abs() < 0.01, "on the floor: {to}");
-            // As seen by the player.
-            let along = (to - sight.from).normalize();
-            let off = along.cross(sight.dir).length() * goal.distance(sight.from);
+        run(&mut world, 1, PlayerInput { fire: true, ..input.clone() });
+        let bullets: Vec<Bullet> = world.entities.bullets.values().cloned().collect();
+        assert_eq!(bullets.len(), 5);
+        // Until they are gone, and the next one is ready.
+        run(&mut world, 150, input.clone());
+        for Bullet { from, vel, .. } in bullets {
+            assert!(vel.z.abs() < 0.01, "level: {vel}");
+            let to = from + vel.normalize() * 20.0;
+            // As seen by the player, where it comes closest to the middle.
+            let off = |at: Vec3| {
+                let along = (at - sight.from).normalize();
+                along.cross(sight.dir).length() * circle.center.distance(sight.from)
+            };
+            let way = (0..=2000).map(|i| off(from.lerp(to, i as f32 / 2000.0)));
+            let off = way.fold(f32::INFINITY, f32::min);
             assert!(off < circle.radius * 1.02, "{off} of {}: {to} {circle:?}", circle.radius);
             furthest = furthest.max(off);
         }
     }
-    assert!(furthest > circle.radius * 0.8);
+    assert!(furthest > circle.radius * 0.7, "{furthest}");
 }
 
 #[test]

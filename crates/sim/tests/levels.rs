@@ -334,3 +334,105 @@ fn turrets_shoot_over_their_own_ship() {
     assert_eq!(hits(None), Some(port.ship));
     assert_ne!(hits(Some(port.ship)), Some(port.ship));
 }
+
+/// What a player sends whose cursor covers this place on a floor, with a camera like that of the client. `pos` is as in `put`.
+fn cursor(port: &Port, on: Entity, deck: usize, pos: Vec2, yaw: f32) -> Sight {
+    let entities = &port.world.entities;
+    let at = port.world.position(Place { on, deck, pos: port.at(on, pos) });
+    let at = entities.frames[entities.places[port.me].on].to_local(at);
+    let dir = Vec2::from_angle(yaw).extend(-1.2).normalize();
+    Sight { from: at - dir * 25.0, dir }
+}
+
+/// Shoots three times with the cursor there.
+fn shoot_with(port: &mut Port, sight: Sight) -> Vec<Event> {
+    let mut events = port.run(1.0, &PlayerInput { slot: Some(1), ..Default::default() });
+    for _ in 0..3 {
+        let input = PlayerInput { sight: Some(sight), fire: true, ..Default::default() };
+        events.extend(port.run(0.05, &input));
+        events.extend(port.run(0.9, &PlayerInput::default()));
+    }
+    events
+}
+
+#[test]
+fn the_cursor_on_a_floor_aims_at_the_chest_of_whoever_stands_there() {
+    for yaw in [0.0, 0.8, 2.4, -1.9] {
+        // On the same floor shots are level, wherever the cursor is.
+        let mut port = Port::new();
+        port.put(port.me, port.platform, 0, vec2(11.0, -1.0));
+        let guard = port.guard(port.platform, 0, vec2(15.0, -1.0), Item::Pistol);
+        let gun = port.world.pose(port.me, 0.0).hold.z;
+        for far in [13.0, 14.0, 16.0, 19.0] {
+            let sight = cursor(&port, port.platform, 0, vec2(far, -1.0), yaw);
+            let aim = port.world.aim(port.me, Some(sight), 0.0, 0.0);
+            assert!(aim.target.is_some() || (aim.center.z - gun).abs() < 1e-3, "{aim:?}");
+        }
+        // Past them, but in the same line.
+        let back = Vec2::from_angle(yaw) * gun / 1.2;
+        let sight = cursor(&port, port.platform, 0, vec2(18.0, -1.0) + back, yaw);
+        port.world.entities.minds.remove(guard);
+        assert!(hits(&shoot_with(&mut port, sight), guard) > 0, "level, {yaw}");
+
+        // From the roof, they go down to the platform. Without the guard, that is where the cursor is.
+        let mut port = Port::new();
+        port.put(port.me, port.ship, Layout::ROOF, vec2(6.0, -1.0));
+        let sight = cursor(&port, port.platform, 0, vec2(14.0, -1.0) + back, yaw);
+        let aim = port.world.aim(port.me, Some(sight), 0.0, 0.0);
+        let floor = port.world.entities.frames[port.platform].pos.z;
+        assert!((0.8..1.5).contains(&(aim.center.z - floor)), "{aim:?}");
+        let guard = port.guard(port.platform, 0, vec2(14.0, -1.0), Item::Pistol);
+        port.world.entities.minds.remove(guard);
+        // Right beside them, so that it isn't the body that is under the cursor.
+        let beside = Vec2::from_angle(yaw).perp() * 0.45;
+        let sight = cursor(&port, port.platform, 0, vec2(14.0, -1.0) + back + beside, yaw);
+        let aim = port.world.aim(port.me, Some(sight), 0.0, 0.0);
+        assert!(aim.target.is_none(), "{aim:?}");
+        let sight = cursor(&port, port.platform, 0, vec2(14.0, -1.0) + back, yaw);
+        assert!(hits(&shoot_with(&mut port, sight), guard) > 0, "down, {yaw}");
+    }
+}
+
+#[test]
+fn shots_along_the_curved_roof_stay_above_it() {
+    let mut port = Port::new();
+    port.put(port.me, port.ship, Layout::ROOF, vec2(-5.0, -1.0));
+    let guard = port.guard(port.ship, Layout::ROOF, vec2(-1.0, -1.0), Item::Pistol);
+    port.world.entities.minds.remove(guard);
+    let sight = cursor(&port, port.ship, Layout::ROOF, vec2(1.0, -1.0), 0.0);
+    let aim = port.world.aim(port.me, Some(sight), 0.0, 0.0);
+    assert!(aim.target.is_none());
+    assert!(hits(&shoot_with(&mut port, sight), guard) > 0);
+}
+
+#[test]
+fn pointing_past_a_wall_does_not_shoot_at_the_floor() {
+    let mut port = Port::new();
+    port.put(port.me, port.ship, 0, vec2(5.0, -1.0));
+    let gun = port.world.pose(port.me, 0.0).hold.z;
+    let sight = cursor(&port, port.platform, 0, vec2(14.0, -1.0), 0.8);
+    let aim = port.world.aim(port.me, Some(sight), 0.0, 0.0);
+    assert!((aim.center.z - gun).abs() < 1e-3, "{aim:?}");
+}
+
+/// Aiming up is hard with this camera, so nobody who is made with a place may start above where players walk.
+#[test]
+fn enemies_never_start_above_players() {
+    for seed in 0..20 {
+        for biome in Biome::ALL {
+            let mut world = World::demo(seed);
+            world.change_biome(biome);
+            let lowest = world
+                .surfaces()
+                .flat_map(|on| {
+                    let frame = world.entities.frames[on].pos.z;
+                    let decks = 0..world.entities.structures[on].layout.decks.len();
+                    decks.map(move |deck| frame + Layout::deck_z(deck))
+                })
+                .fold(f32::INFINITY, f32::min);
+            for (_, _, place) in world.enemies() {
+                assert!(world.floor_z(place) < lowest + 0.5, "{biome:?} {seed}");
+            }
+        }
+    }
+}

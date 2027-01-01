@@ -7,7 +7,7 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Cover, DT, INVENTORY_SLOTS, Item, Line, PlayerInput, Rng, Role, Space, TICK_RATE, World,
+    Cover, DT, INVENTORY_SLOTS, Item, Line, PlayerInput, Rng, Role, Space, TICK_RATE, Thing, World,
     input::{Event, GunNoise},
 };
 
@@ -29,8 +29,8 @@ const CLUMSY_TIME: f32 = 0.8;
 /// Seconds between hits with a wrench, and how much health each gives back.
 const SWING: f32 = 0.4;
 const REPAIR: f32 = 12.0;
-/// Whatever is this far below a gun is on another floor, in metres.
-const DOWNSTAIRS: f32 = 2.0;
+/// Floors this far below someone's feet are other floors, in metres.
+const DOWNSTAIRS: f32 = 0.8;
 /// Aiming at something closer than this shoots straight ahead instead, in metres.
 const TOO_CLOSE: f32 = 0.5;
 
@@ -295,9 +295,10 @@ impl World {
         Vec2::new(side, up) * WOBBLE * missing
     }
 
-    /// What is under the cursor, on any floor: a body that they can see, something solid, or else thin air at the
-    /// height of their gun. That also goes for floors further down that their gun can't reach, so that pointing
-    /// past a wall isn't pointing down.
+    /// What is under the cursor: a body that they can see, something solid, or else as high above the floor there as
+    /// they hold their gun above their own. So on the same floor they shoot level, and from a roof down at
+    /// people, not at their feet. Where there is no floor, that is the height of their gun.
+    /// Inside, floors further down that their gun can't reach don't count, so that pointing past a wall isn't pointing down.
     fn look_along(
         &self,
         space: &Space,
@@ -308,10 +309,10 @@ impl World {
     ) -> (Vec3, Option<(Entity, usize)>) {
         let Sight { from, dir } = sight;
         let line = Line::Point { open: self.open_deck(person) };
-        let solid = space.cast(from, dir, f32::MAX, line).map(|met| met.distance);
+        let solid = space.cast(from, dir, f32::MAX, line);
         // From above, nothing is further than the floor, and without one this is it.
         let level = (from.z > gun.z && dir.z < 0.0).then(|| (gun.z - from.z) / dir.z);
-        let mut reach = solid.or(level).unwrap_or(RANGE);
+        let mut reach = solid.map(|met| met.distance).or(level).unwrap_or(RANGE);
 
         let on = self.entities.places[person].on;
         let mut around = None;
@@ -324,12 +325,17 @@ impl World {
             // Just below the skin.
             return (from + dir * (distance + 0.05), Some((who, part)));
         }
-        let at = from + dir * reach;
         if let Some(level) = level
-            && at.z < gun.z - DOWNSTAIRS
-            && !space.is_clear(gun, at, Line::Shot { past: None })
+            && solid.is_some_and(|met| matches!(met.what, Thing::Floor | Thing::Roof))
         {
-            reach = level;
+            let feet = self.feet_z(person);
+            let down = feet - (from.z + dir.z * reach);
+            reach = (reach + (gun.z - feet) / dir.z).max(0.0);
+            let inside = self.open_deck(person).is_some();
+            let blocked = || !space.is_clear(gun, from + dir * reach, Line::Shot { past: None });
+            if inside && down > DOWNSTAIRS && blocked() {
+                reach = level;
+            }
         }
         (from + dir * reach, None)
     }

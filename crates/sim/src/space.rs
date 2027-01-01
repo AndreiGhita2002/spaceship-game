@@ -70,7 +70,10 @@ pub enum Thing {
     Block(Slat),
     Hatch,
     Floor,
+    /// Where people can walk on it.
     Roof,
+    /// Steep parts of a roof, and things on it.
+    OnRoof,
     Surroundings,
 }
 
@@ -571,7 +574,8 @@ impl Piece<'_> {
             Item::Face(index) => {
                 let Some(face) = roof.map(|roof| &roof.faces()[usize::from(index)]) else { return };
                 if let Some(far) = face.raycast(ray.from, ray.dir) {
-                    ray.meet(far, Thing::Roof, Layout::ROOF);
+                    let what = if face.is_walkable() { Thing::Roof } else { Thing::OnRoof };
+                    ray.meet(far, what, Layout::ROOF);
                 }
             }
             Item::Standing(index) => {
@@ -581,7 +585,7 @@ impl Piece<'_> {
                     return;
                 }
                 if let Some(far) = item.raycast(ray.from, ray.dir) {
-                    ray.meet(far, Thing::Roof, Layout::ROOF);
+                    ray.meet(far, Thing::OnRoof, Layout::ROOF);
                 }
             }
             Item::Upright(index) => {

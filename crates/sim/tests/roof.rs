@@ -384,7 +384,9 @@ fn shots_hit_the_roof_and_what_is_on_it() {
     let space = world.space(&world.entities.frames[place.on]).only(place.on);
     let shot = |from: Vec3, dir: Vec3| {
         let met = space.cast(from, dir, 50.0, Line::Shot { past: None });
-        assert!(met.is_none_or(|met| met.what == Thing::Roof && met.deck == Layout::ROOF));
+        assert!(met.is_none_or(
+            |met| matches!(met.what, Thing::Roof | Thing::OnRoof) && met.deck == Layout::ROOF
+        ));
         met.map_or(50.0, |met| met.distance)
     };
     let from = vec3(0.0, -8.0, 4.0);

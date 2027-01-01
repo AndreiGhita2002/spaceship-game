@@ -338,8 +338,12 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Bullet`s are entities that need time to arrive. They fly straight, so only their start is sent. They hit whatever is in the way
   by then: bodies, walls, floors, and clutter that is as high as they fly, which makes it cover.
   They go through holes, open hatches and stairwells, and `on` and `deck` of `Event::Hit` say what they hit.
-- Things under the cursor on other levels are aimed at if the gun can reach them. Pointing at a floor below that it can't reach shoots level
+- With the cursor on a floor, people aim as high above it as they hold their gun above their own (`World::look_along`), so about at the chest of whoever
+  stands there: level on the same floor, and down from a roof. Inside, pointing at a floor further down that the gun can't reach shoots level
   instead. Ships are closed for the cursor of those outside (`World::open_deck`).
+- Shooting up works only with the cursor right on someone, which is hard with this camera. So **nothing that is generated may need it**: no enemies, or
+  anything else to shoot at, on floors above those where players come from. Put them level or lower. The test `enemies_never_start_above_players`
+  checks the sectors; extend it with every new kind of structure.
 - In the sim bullets start in the middle of the shooter, so guns can't reach through walls. The client draws them from the muzzle
   (`held.rs`), which it finds as the front of the item's `Model`, so new models only have to point along +X and be held at the
   origin. Guns snap to the path of the bullet when they shoot.
