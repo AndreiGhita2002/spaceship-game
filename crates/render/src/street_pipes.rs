@@ -635,6 +635,21 @@ impl Pipes {
         next.is_none_or(|next| self.runs[next].along.dot(run.along) < 0.98)
     }
 
+    /// Nothing but pipes goes where furniture covers the wall.
+    pub fn hide_behind(&mut self, structure: &Structure) {
+        for piece in structure.layout.burrow.iter().flat_map(|burrow| &burrow.furniture) {
+            let Slat { middle, along, half } = piece.shape;
+            for (run, boxes) in self.runs.iter().zip(&mut self.boxes) {
+                let off = middle - run.start;
+                let (at, out) = (off.dot(run.along), off.dot(run.along.perp()));
+                let is_behind = along.dot(run.along) > 0.99 && (0.0..half.y + 0.3).contains(&out);
+                if is_behind && at > 0.0 && at < run.length {
+                    boxes.push((at, half.x));
+                }
+            }
+        }
+    }
+
     /// Nothing else goes there from now on.
     pub fn take(&mut self, wall: usize, at: Vec2, half: f32) {
         let run = &self.runs[wall];

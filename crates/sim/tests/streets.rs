@@ -100,6 +100,7 @@ fn step_everywhere(seed: u64) {
         let near = tunnels.near(Rect { min: pos - 1.0, max: pos + 1.0 });
         near.into_iter().all(|wall| tunnels.walls[wall].distance(pos) > 0.26)
             && !burrow.open.iter().any(|open| open.grow(0.3).contains(pos))
+            && burrow.furniture.iter().all(|piece| piece.shape.distance(pos) > 0.26)
     };
     let mut rng = Rng::of(seed, 98);
     let mut steps = 0;
@@ -117,6 +118,58 @@ fn step_everywhere(seed: u64) {
         }
     }
     assert!(steps > 10_000, "{steps}");
+}
+
+/// Also to where resources could be.
+#[test]
+fn people_get_everywhere_in_rooms_but_not_through_furniture() {
+    let (mut pushed, mut reached) = (0, 0);
+    for seed in 1..=4 {
+        let (mut world, me, _) = at_dock(seed);
+        let map = Passages::new(world.sector());
+        for on in world.surfaces().collect::<Vec<_>>() {
+            let b = burrow(&world, on).clone();
+            let nav = world.entities.structures[on].nav.clone();
+            let frame = world.entities.frames[on];
+            let point = |pos: Vec2| nav.nearest(NavPoint { deck: 0, pos });
+            let is_room = |floor: &&Slat| floor.half.y > 1.1;
+            for (n, room) in b.floors.iter().filter(is_room).enumerate() {
+                let inside = b.furniture.iter().filter(|piece| room.contains(piece.shape.middle));
+                let fronts = inside.clone().map(|Furniture { shape, .. }| {
+                    shape.middle + shape.along.perp() * (shape.half.y + 0.3)
+                });
+                let resources = map.rooms.iter().flat_map(|room| &room.resources);
+                let resources = resources.map(|pos| frame.to_local(pos.extend(0.0)).truncate());
+                for goal in fronts.chain(resources.filter(|pos| room.contains(*pos))) {
+                    let to = point(goal);
+                    assert!(to.pos.distance(goal) < 0.1, "{seed}: {goal} is blocked");
+                    let way = nav.path(point(room.middle), to, &Gates::OPEN);
+                    assert!(way.is_some(), "{seed}: nobody gets to {goal}");
+                    reached += 1;
+                }
+                // Right at it, in some of them.
+                for piece in inside.filter(|_| n % 5 == 0).take(2) {
+                    let (shape, out) = (piece.shape, piece.shape.along.perp());
+                    let pos = shape.middle + out * (shape.half.y + 0.5);
+                    world.entities.places[me] = Place { on, deck: 0, pos };
+                    run(&mut world, 40, PlayerInput { movement: -out, ..Default::default() });
+                    let pos = world.entities.places[me].pos;
+                    assert!(shape.distance(pos) > 0.2, "{seed}: inside of {:?}", piece.kind);
+                    let space = world.space(&world.entities.frames[on]);
+                    let (from, to) = (shape.middle + out * (shape.half.y + 0.4), shape.middle);
+                    let through =
+                        |up: f32, line: Line| space.is_clear(from.extend(up), to.extend(up), line);
+                    let (shot, sight) = (Line::Shot { past: None }, Line::Sight(Cover::Low));
+                    let high = piece.kind.height();
+                    assert!(!through(high - 0.1, shot) && through(high + 0.1, shot));
+                    assert!(through(high - 0.1, sight), "nobody is hidden behind it");
+                    pushed += 1;
+                }
+            }
+        }
+    }
+    println!("{reached} places, and {pushed} pieces were pushed");
+    assert!(reached > 500 && pushed > 30, "{reached} {pushed}");
 }
 
 #[test]

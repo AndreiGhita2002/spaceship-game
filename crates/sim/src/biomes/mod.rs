@@ -8,6 +8,7 @@ mod concrete;
 mod debug;
 mod docks;
 mod doors;
+mod furniture;
 mod maintenance_access;
 mod networks;
 mod outside;
@@ -24,6 +25,7 @@ use std::ops::RangeInclusive;
 use glam::{Vec2, vec2};
 
 pub use docks::Dock;
+pub use furniture::{Furniture, FurnitureKind};
 pub use networks::Network;
 pub use passages::{Hollow, Link, Passages};
 pub use rooms::Room;

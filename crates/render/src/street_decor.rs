@@ -7,7 +7,7 @@ use sim::{Rect, Rng, Slat, Structure};
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
-    street_decals, street_floors, street_hanging, street_pipes, street_props,
+    street_decals, street_floors, street_furniture, street_hanging, street_pipes, street_props,
 };
 
 /// Nothing sticks out of walls further than this, in metres.
@@ -70,6 +70,8 @@ pub fn make(structure: &Structure) -> Vec<Made> {
     let Some(tunnels) = &structure.tunnels else { return Vec::new() };
     let mut made = Vec::new();
     let Some(mut pipes) = street_pipes::lay(structure, &mut made) else { return made };
+    pipes.hide_behind(structure);
+    street_furniture::add(structure, &mut made);
     let drips = street_decals::mark(structure, &mut pipes, &mut made);
     let leaks = street_floors::lay(structure, &pipes, &mut made);
     street_decals::spill(structure, &drips, &leaks, &mut made);
@@ -168,6 +170,11 @@ mod tests {
             let doors = &structure.layout.burrow.as_ref().unwrap().doors;
             for Made { shape, .. } in &made {
                 if shape.layer == Layer::Platform as u8 as f32 {
+                    let at = shape.pos.truncate();
+                    let furniture = &structure.layout.burrow.as_ref().unwrap().furniture;
+                    if furniture.iter().any(|piece| piece.shape.grow(0.3).contains(at)) {
+                        continue;
+                    }
                     assert!(shape.pos.z + shape.size.z < 0.03, "nobody trips over grates");
                     continue;
                 }

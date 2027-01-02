@@ -8,7 +8,7 @@ use std::{
 
 use glam::Vec2;
 
-use super::{Street, Streets};
+use super::{Furniture, Street, Streets};
 use crate::{AGENT_RADIUS, Cell, Cells, Rect, Rng, Slat};
 
 /// There is one room for this many metres of streets, about.
@@ -50,6 +50,7 @@ pub struct Room {
     pub from_dock: f32,
     /// Where resources could be. What they are is decided later.
     pub resources: Vec<Vec2>,
+    pub furniture: Vec<Furniture>,
 }
 
 /// How people get around, from the docks.
@@ -244,7 +245,14 @@ impl Plan<'_> {
 impl Room {
     fn new(shape: Slat, door: [Vec2; 2], from_dock: f32) -> Self {
         let door = Street { ends: door, width: DOOR };
-        Self { shape, door, special: false, from_dock, resources: Vec::new() }
+        Self {
+            shape,
+            door,
+            special: false,
+            from_dock,
+            resources: Vec::new(),
+            furniture: Vec::new(),
+        }
     }
 
     fn add_resources(&mut self, luck: &mut Rng) {

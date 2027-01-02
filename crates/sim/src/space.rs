@@ -85,6 +85,8 @@ struct Upright {
     kind: BlockKind,
     shape: Slat,
     bottom: f32,
+    /// How high it is, if that isn't the same for all of its kind.
+    height: Option<f32>,
     /// The number and toughness of segments of walls.
     segment: Option<(usize, Toughness)>,
 }
@@ -128,6 +130,7 @@ impl Solids {
                 kind: segment.kind,
                 shape: segment.shape(),
                 bottom: Layout::deck_z(deck),
+                height: None,
                 segment: Some((number, segment.toughness())),
             });
         }
@@ -138,9 +141,19 @@ impl Solids {
                 kind: block.kind,
                 shape: block.shape,
                 bottom,
+                height: None,
                 segment: None,
             }));
         }
+        let furniture = layout.burrow.iter().flat_map(|burrow| &burrow.furniture);
+        uprights.extend(furniture.map(|piece| Upright {
+            deck: 0,
+            kind: BlockKind::Furniture,
+            shape: piece.shape,
+            bottom: 0.0,
+            height: Some(piece.kind.height()),
+            segment: None,
+        }));
         let around = |points: &mut dyn Iterator<Item = Vec2>| {
             points.fold((Vec2::MAX, Vec2::MIN), |(min, max), p| (min.min(p), max.max(p)))
         };
@@ -701,9 +714,10 @@ impl Piece<'_> {
             }
             Item::Upright(index) => {
                 let upright = &self.plan.solids.uprights[index as usize];
-                let Upright { deck, kind, shape, bottom, segment } = upright;
+                let Upright { deck, kind, shape, bottom, segment, .. } = upright;
                 let closed = self.is_closed(open);
-                let height = ray.height(*kind, closed);
+                let usual = ray.height(*kind, closed);
+                let height = upright.height.filter(|_| usual > 0.0).unwrap_or(usual);
                 if height <= 0.0 || open.is_some_and(|open| *deck < open) {
                     return;
                 }

@@ -570,6 +570,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   Its numbers for the hatch are those of the ship (`Deck::lower`), so change both together.
 - `rooms.rs` adds a `Room` beside some streets. `Room::from_dock` is how far people walk to it: far ones are more common and have more in them. A few are
   `special`, for things that aren't found everywhere. `Room::resources` are only places in corners; what is there is decided later.
+- `furniture.rs` puts shelves, cabinets and bulky machines into rooms (`Room::furniture`, then `Burrow::furniture`). They are solid: people walk around them, and
+  bullets hit them up to `FurnitureKind::height`, but nobody is hidden behind them. Doors, the middle of rooms and `Room::resources` stay free, and people get everywhere.
+  Later there will be items on and around them. What they look like is in `street_furniture.rs` of `render`. The parts that are `Detail::Off` are always drawn, as everyone
+  has to see what is solid, and the others are decorations. A new kind needs a height, a size, a place in `PURPOSES` and a model. Look at them with
+  `cargo run -- --biome maintenance_access --seed 2 --network 1 --pos 23.85,-173.1`.
 - `networks.rs` makes what people walk on from the same map: a `Network` is all streets, rooms and docks that people can walk to from each
   other, and gets one surface (`Passages::floors`). The one closest to the entrance comes first. Start in any of them with
   `cargo run -- --biome maintenance_access --network 2`; `--outside` is number 0.

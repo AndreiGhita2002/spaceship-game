@@ -73,6 +73,7 @@ const FOR_STREETS: u64 = 9;
 const FOR_ROOMS: u64 = 10;
 const FOR_RESOURCES: u64 = 11;
 const FOR_DOORS: u64 = 12;
+const FOR_FURNITURE: u64 = 13;
 
 /// All steps, so that they can be looked at.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +122,8 @@ impl Passages {
         new.streets = Streets::new(bounds, &new.cells, entrance, &new.exits, &mut rng(FOR_STREETS));
         let (mut places, mut luck) = (rng(FOR_ROOMS), rng(FOR_RESOURCES));
         new.rooms = rooms::place(bounds, &new.cells, &new.streets, &mut places, &mut luck);
+        let mut places = rng(FOR_FURNITURE);
+        new.rooms.iter_mut().for_each(|room| room.furnish(&mut places));
         let mut places = rng(FOR_DOORS);
         let networks = new.networks();
         new.doors =

@@ -15,6 +15,7 @@ use sim::{
 
 use crate::{
     scene::{Instance, LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
+    street_furniture,
     vision::LIGHT_HEIGHT,
 };
 
@@ -222,6 +223,14 @@ impl Scene {
             if wall.along.perp().dot(viewer.camera.truncate() - wall.middle) > 0.0 {
                 add(*wall, 0.0, height, color * 0.8, Layer::StreetWall);
             }
+        }
+        // Everyone has to see what is solid. The rest of it is among the decorations.
+        let eye = viewer.eye.truncate();
+        let near = burrow.furniture.iter().filter(|piece| piece.shape.distance(eye) < NEAR);
+        let seed = structure.layout.seed;
+        for part in near.flat_map(|piece| street_furniture::parts(seed, piece, true)) {
+            let meshes = if part.round { &mut self.cylinders } else { &mut self.solid_cubes };
+            meshes.push(part.shape);
         }
     }
 

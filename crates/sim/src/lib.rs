@@ -50,8 +50,8 @@ mod ways;
 mod world;
 
 pub use biomes::{
-    BiomeRules, District, Dock, Edge, Hollow, Lead, Link, Network, Passages, Room as StreetRoom,
-    SOLID_TOP, Street, Streets,
+    BiomeRules, District, Dock, Edge, Furniture, FurnitureKind, Hollow, Lead, Link, Network,
+    Passages, Room as StreetRoom, SOLID_TOP, Street, Streets,
 };
 pub use body::{
     Anatomy, Body, BodyPlan, Bone, Climbing, Crouch, Feet, Foot, PartPlan, Parts, Phase, Piece,

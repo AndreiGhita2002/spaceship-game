@@ -145,6 +145,7 @@ impl Passages {
             open: Vec::new(),
             shut: Vec::new(),
             doors: Vec::new(),
+            furniture: rooms.iter().flat_map(|room| &room.furniture).copied().collect(),
         };
         burrow.floors.extend(widest.iter().map(Street::floor));
         burrow.floors.extend(rooms.iter().map(|room| {
@@ -235,6 +236,7 @@ impl Passages {
 
         let slats = [&mut burrow.floors, &mut burrow.platforms, &mut burrow.open];
         burrow.doors.iter_mut().for_each(|door| door.shape.middle -= origin);
+        burrow.furniture.iter_mut().for_each(|piece| piece.shape.middle -= origin);
         slats.into_iter().flatten().for_each(|slat| slat.middle -= origin);
         burrow.cliffs.iter_mut().chain(&mut burrow.shut).flatten().for_each(|end| *end -= origin);
         lights.iter_mut().for_each(|light| *light -= origin);

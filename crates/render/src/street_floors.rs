@@ -103,6 +103,7 @@ pub fn lay(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) -> Vec<Le
     let mut taken = Taken::default();
     pipes.grates.iter().for_each(|grate| taken.add(grate.grow(0.05)));
     burrow.doors.iter().for_each(|door| taken.add(door.shape.grow(0.2)));
+    burrow.furniture.iter().for_each(|piece| taken.add(piece.shape));
     for (number, floor) in burrow.floors.iter().enumerate() {
         let mut rng = rng_at(seed, floor.middle, 30);
         let is_room = floor.half.y > ROOM;

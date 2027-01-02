@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Gates, Ledge, NavMesh, NavPolygon, Rect, Slat, StreetDoor,
+    Furniture, Gates, Ledge, NavMesh, NavPolygon, Rect, Slat, StreetDoor,
     doors::POST,
     grid::Grid,
     shapes::{self, Shape},
@@ -35,6 +35,8 @@ pub struct Burrow {
     /// Their numbers are those of their gates. Whether they are
     /// open is in the `Door` component.
     pub doors: Vec<StreetDoor>,
+    /// In rooms. People walk around it, and bullets hit it, but everybody sees over it.
+    pub furniture: Vec<Furniture>,
 }
 
 /// The walls of a `Burrow`.
@@ -178,6 +180,10 @@ impl Burrow {
             doors.iter().map(|door| door.0).chain(platforms).chain(floors).collect();
         let grid = Grid::new(&Vec::from_iter(all.iter().map(around)));
         let shapes: Vec<Shape> = all.iter().map(|slat| slat.corners().to_vec()).collect();
+        let furniture: Vec<Slat> =
+            self.furniture.iter().map(|piece| piece.shape.grow(CLOSEST)).collect();
+        let in_rooms = Grid::new(&Vec::from_iter(furniture.iter().map(around)));
+        let furniture: Vec<Shape> = furniture.iter().map(|slat| slat.corners().to_vec()).collect();
         let mut polygons = Vec::new();
         for (i, shape) in shapes.iter().enumerate() {
             // They must not overlap, so each only gets what is left of it.
@@ -191,6 +197,8 @@ impl Burrow {
                 continue;
             }
             let left = shapes::cut_all(vec![shape.clone()], before);
+            let solid = in_rooms.near(around(&all[i])).into_iter().map(|i| &furniture[i]);
+            let left = shapes::cut_all(left, solid);
             polygons.extend(left.iter().map(|shape| polygon(shape)));
         }
         let ledges =
@@ -209,13 +217,18 @@ pub(crate) struct Grounds {
     grid: Grid,
     tunnels: Tunnels,
     doors: Vec<Slat>,
+    furniture: Vec<Slat>,
+    in_rooms: Grid,
 }
 
 impl Grounds {
     fn new(burrow: &Burrow) -> Self {
         let floors: Vec<Slat> = burrow.all_floors().copied().collect();
         let grid = Grid::new(&Vec::from_iter(floors.iter().map(around)));
+        let furniture: Vec<Slat> = burrow.furniture.iter().map(|piece| piece.shape).collect();
         Self {
+            in_rooms: Grid::new(&Vec::from_iter(furniture.iter().map(around))),
+            furniture,
             floors,
             platforms: burrow.platforms.len(),
             grid,
@@ -255,10 +268,12 @@ impl Grounds {
         near.into_iter().any(|i| i >= first && self.floors[i].contains(pos))
     }
 
-    /// Those close to a place, and all doors that are shut.
+    /// Those close to a place, with furniture, and all doors that are shut.
     fn walls<'a>(&'a self, pos: Vec2, shut: &'a [Slat]) -> impl Iterator<Item = &'a Slat> {
         let area = Rect { min: pos, max: pos }.grow(CLOSEST);
-        self.tunnels.near(area).into_iter().map(|i| &self.tunnels.walls[i]).chain(shut)
+        let furniture = self.in_rooms.near(area).into_iter().map(|i| &self.furniture[i]);
+        let walls = self.tunnels.near(area).into_iter().map(|i| &self.tunnels.walls[i]);
+        walls.chain(furniture).chain(shut)
     }
 
     /// How far it is to the closest wall, if one is close.
