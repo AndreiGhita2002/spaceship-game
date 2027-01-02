@@ -687,7 +687,7 @@ fn window_to_door(p: vec3<f32>) -> f32 {
             let along = door.shape.xy;
             let own = vec3<f32>(dot(offset.xy, along), dot(offset.xy, vec2<f32>(-along.y, along.x)), offset.z);
             let beside = length(max(abs(own) - vec3<f32>(door.shape.zw, door.at.z * 0.5), vec3<f32>(0.0)));
-            open = max(open, door.at.w * (1.0 - smoothstep(0.7, 2.2, beside)));
+            open = max(open, door.at.w * (1.0 - smoothstep(0.3, 1.2, beside)));
         }
     }
     return open;
