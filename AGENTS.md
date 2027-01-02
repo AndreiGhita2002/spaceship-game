@@ -563,7 +563,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   they are much narrower than squares. Every street can be reached from an opening to the void. Still missing: ruins.
   What is between streets are blocks that nobody can enter, and will be indestructible.
 - `sections.rs` divides streets into sections, about one for each district. They are sealed: people only get from one to another through heavy doors, in 1 to 3
-  streets (`Streets::crossings`), and all others that crossed are taken away. Where no door fits, two sections become one. Openings to the void are only where a heavy door fits
+  streets (`Streets::crossings`), and all others that crossed are taken away. Where no door fits, two sections become one, and so do those whose streets lie over each other (`Map::touching`). Openings to the void are only where a heavy door fits
   (`Streets::at_void`), apart from a few docks. Look at them with `mapgen -- --stage 8`.
 - `docks.rs` turns some openings into a `Dock`: a platform where a ship fits with its hatch, and can turn around. Every street can be reached from one. None are at the entrance or
   at exits (`Dock::is_at`).

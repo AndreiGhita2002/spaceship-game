@@ -120,6 +120,41 @@ fn step_everywhere(seed: u64) {
     assert!(steps > 10_000, "{steps}");
 }
 
+/// With all heavy doors shut, nobody gets to the other side of one between two sections.
+#[test]
+fn sections_are_sealed_by_heavy_doors() {
+    let mut count = 0;
+    for seed in 1..=12 {
+        let mut world = World::demo(seed);
+        world.change_biome(Biome::MaintenanceAccess);
+        let crossings = Passages::new(world.sector()).streets.crossings;
+        for on in world.surfaces() {
+            let doors = &burrow(&world, on).doors;
+            let nav = &world.entities.structures[on].nav;
+            let mut gates = Gates::CLOSED;
+            let heavy = |door: &&StreetDoor| door.style == DoorStyle::Heavy;
+            let others = (0..).zip(doors).filter(|(_, door)| !heavy(door));
+            others.for_each(|(i, _)| gates.open(i));
+            let frame = world.entities.frames[on];
+            let crosses = |door: &&StreetDoor| {
+                let pos = frame.to_world(door.shape.middle.extend(0.0)).truncate();
+                crossings.iter().any(|(_, other)| other.shape.middle.distance(pos) < 0.1)
+            };
+            for StreetDoor { shape, .. } in doors.iter().filter(crosses) {
+                let [from, to] = [-0.6, 0.6].map(|off| {
+                    let pos = shape.middle + shape.along.perp() * off;
+                    nav.nearest(NavPoint { deck: 0, pos })
+                });
+                let way = nav.path(from, to, &gates);
+                assert!(way.is_none(), "{seed}: a way around the door at {}", shape.middle);
+                count += 1;
+            }
+        }
+    }
+    println!("{count} heavy doors");
+    assert!(count > 100);
+}
+
 /// Also to where resources could be.
 #[test]
 fn people_get_everywhere_in_rooms_but_not_through_furniture() {

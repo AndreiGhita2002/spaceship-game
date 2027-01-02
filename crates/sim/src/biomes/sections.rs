@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use glam::Vec2;
 
-use super::{Street, doors};
-use crate::{Rng, Slat, StreetDoor};
+use super::{Street, doors, rooms::overlap};
+use crate::{Rng, Slat, StreetDoor, burrow::around, grid::Grid};
 
 /// How many streets cross between two sections, if there are enough.
 const CROSSINGS: [u32; 2] = [2, 3];
@@ -78,8 +78,18 @@ impl Map<'_> {
         let mut plan = doors::Plan::new(floors.chain(self.platforms.iter().copied()).collect());
         plan.doors.clone_from(&self.doors);
         while self.join_small(&mut parts) {}
+        let touching = self.touching();
         let chosen = loop {
-            match self.choose(&parts, &plan, rng) {
+            // People would walk from one to the other there.
+            let apart = touching.iter().find_map(|lines| {
+                let [a, b] = lines.map(|line| self.section(line, &parts));
+                Some([a?, b?]).filter(|[a, b]| a != b)
+            });
+            if let Some([a, b]) = apart {
+                parts.join(a, b);
+                continue;
+            }
+            match self.choose(&parts, &plan, &touching, rng) {
                 Ok(chosen) => break chosen,
                 // Without a door they aren't apart, so they are one.
                 Err([a, b]) => parts.join(a, b),
@@ -110,6 +120,35 @@ impl Map<'_> {
 
     fn street(&self, (ends, width): &Line) -> Street {
         Street { ends: ends.map(|end| self.corners[end]), width: *width }
+    }
+
+    /// Streets that lie over each other, although they have no corner in common: their ends can be closer than they are wide.
+    /// After the streets come the openings.
+    fn touching(&self) -> Vec<[usize; 2]> {
+        let streets = self.streets.iter().map(|line| (line.0, self.street(line).floor()));
+        let openings = self.openings.iter().map(|(corner, floor)| ([*corner; 2], *floor));
+        let all: Vec<([usize; 2], Slat)> = streets.chain(openings).collect();
+        let grid = Grid::new(&Vec::from_iter(all.iter().map(|(_, floor)| around(floor))));
+        let mut found = Vec::new();
+        for (i, (ends, floor)) in all.iter().enumerate() {
+            for other in grid.near(around(floor)).into_iter().filter(|other| *other < i) {
+                let (other_ends, other_floor) = &all[other];
+                let joined = ends.iter().any(|end| other_ends.contains(end));
+                if !joined && overlap(floor, other_floor) {
+                    found.push([other, i]);
+                }
+            }
+        }
+        found
+    }
+
+    /// The one that a street or opening is in, with numbers like in `touching`, if it doesn't cross.
+    fn section(&self, line: usize, parts: &Parts) -> Option<usize> {
+        let [a, b] = match self.streets.get(line) {
+            Some((ends, _)) => *ends,
+            None => [self.openings[line - self.streets.len()].0; 2],
+        };
+        Some(parts.of(a)).filter(|part| *part == parts.of(b))
     }
 
     /// How many streets are at each corner.
@@ -157,11 +196,21 @@ impl Map<'_> {
         &self,
         parts: &Parts,
         plan: &doors::Plan,
+        touching: &[[usize; 2]],
         rng: &mut Rng,
     ) -> Result<Vec<(usize, StreetDoor)>, [usize; 2]> {
         let mut plan = plan.clone();
         let mut chosen = Vec::new();
         for (pair, mut streets) in self.crossings(parts) {
+            // Nobody gets around the door over another street. Those that cross without a door are taken away.
+            let is_way_around = |line: &usize, chosen: &[(usize, StreetDoor)]| {
+                let pairs = touching.iter().filter(|lines| lines.contains(line));
+                pairs.flatten().any(|other| {
+                    other != line
+                        && (self.section(*other, parts).is_some()
+                            || chosen.iter().any(|(i, _)| i == other))
+                })
+            };
             for i in (1..streets.len()).rev() {
                 streets.swap(i, rng.below(i as u32 + 1) as usize);
             }
@@ -172,7 +221,8 @@ impl Map<'_> {
                     let distances = here.iter().map(|pos| pos.distance(door.shape.middle));
                     distances.fold(f32::INFINITY, f32::min)
                 };
-                let doors = streets.iter().filter_map(|i| {
+                let free = streets.iter().filter(|i| !is_way_around(i, &chosen));
+                let doors = free.filter_map(|i| {
                     plan.crossing(&self.street(&self.streets[*i])).map(|door| (*i, door))
                 });
                 let apart = APART[here.len().saturating_sub(1)];
