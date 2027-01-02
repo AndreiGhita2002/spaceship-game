@@ -89,23 +89,6 @@ pub fn text_cells(text: &str) -> impl Iterator<Item = Vec2> + '_ {
 }
 
 impl Scene {
-    /// Big letters lying below something, straight on the screen.
-    pub fn add_sample_label(&mut self, text: &str, below: Vec3, camera_yaw: f32) {
-        const PIXEL: f32 = 0.07;
-        let top_left = vec2((text.len() * 4 - 1) as f32 * -0.5, -1.5 / PIXEL);
-        let on_screen = |at: Vec2| Vec2::from_angle(camera_yaw).rotate(at * PIXEL);
-        // Readable in front of bright places too.
-        let plate = vec3(top_left.x * -2.0 + 3.0, 8.0, 0.0) * PIXEL + Vec3::Z * 0.01;
-        let middle = below + on_screen(vec2(0.0, top_left.y - 2.5)).extend(-0.03);
-        self.cubes.push(instance(middle, plate, camera_yaw, Vec3::splat(0.06), Layer::Glow));
-        for cell in text_cells(text) {
-            let offset = on_screen(top_left + cell);
-            let size = vec3(PIXEL, PIXEL, 0.01);
-            let pos = below + offset.extend(0.0);
-            self.cubes.push(instance(pos, size, camera_yaw, WHITE, Layer::Glow));
-        }
-    }
-
     pub fn add_display_contents(
         &mut self,
         world: &World,

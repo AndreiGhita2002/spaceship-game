@@ -48,6 +48,8 @@ pub struct Settings {
     pub look: Look,
     /// See everything, walk through walls and zoom out further.
     pub debug: bool,
+    /// Enemies neither see nor hear the player. Only in debug mode.
+    pub unnoticed: bool,
     /// Draw the floor that crew walk on, which is separate from the one they see.
     pub show_nav: bool,
     /// Draw what enemies see, how far they hear the player walk, and where they think that the player is.
@@ -90,6 +92,7 @@ impl Default for Settings {
             vision: Vision::default(),
             look: Look::default(),
             debug: false,
+            unnoticed: false,
             show_nav: false,
             show_senses: false,
             toggle_part: None,
@@ -271,6 +274,8 @@ fn settings_window(
                     );
             });
             if settings.debug {
+                ui.checkbox(&mut settings.unnoticed, "Invisible to enemies")
+                    .on_hover_text("They neither see nor hear you, whatever you do");
                 ui.collapsing("Take off body parts", |ui| {
                     let (plan, parts) = (&world.entities.anatomies[me], &world.entities.parts[me]);
                     for (i, part) in plan.parts.iter().enumerate().skip(1) {

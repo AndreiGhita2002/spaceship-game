@@ -123,7 +123,15 @@ impl World {
         let selected = HANDS;
         self.entities.insert(
             person,
-            Crew { player: Some(player), suit, inventory, selected, carrying: None, shooting },
+            Crew {
+                player: Some(player),
+                suit,
+                inventory,
+                selected,
+                carrying: None,
+                shooting,
+                unnoticed: false,
+            },
         );
         self.entities.insert(person, Faction::Players);
         self.players.insert(player, person);
@@ -141,7 +149,15 @@ impl World {
         self.entities.npcs[guard].rest = GUARD_REST;
         let inventory = [None, Some(gun), None, None, None];
         let shooting = Shooting::full(&inventory);
-        let crew = Crew { player: None, suit: 0, inventory, selected: 1, carrying: None, shooting };
+        let crew = Crew {
+            player: None,
+            suit: 0,
+            inventory,
+            selected: 1,
+            carrying: None,
+            shooting,
+            unnoticed: false,
+        };
         self.entities.insert(guard, crew);
         self.entities.insert(guard, Mind::default());
         self.entities.insert(guard, Faction::Guards);
@@ -610,7 +626,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 14;
+    const PROTOCOL: u32 = 15;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -711,6 +727,7 @@ impl Simulation for World {
 
     fn restrict(input: &mut PlayerInput) {
         input.noclip = false;
+        input.unnoticed = false;
         input.biome = None;
         input.toggle_part = None;
         input.knock = None;

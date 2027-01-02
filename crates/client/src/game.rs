@@ -435,6 +435,7 @@ impl Game {
             tie: input.take(Action::TieIn),
             slot: input.take_slot(),
             noclip: settings.debug,
+            unnoticed: settings.debug && settings.unnoticed,
             biome: (settings.biome != biome).then_some(settings.biome),
             knock: settings.knock.take(),
             wreck: settings.wreck.take(),
@@ -812,9 +813,6 @@ impl Game {
         let stage = Stage { view, settings, eye, floor_z, structures: &structures, watcher };
         self.add_bodies(&stage, &frames, &mut scene, dt);
         let time = clock(view.tick, self.now());
-        if settings.debug && entities.ships.has(place.on) {
-            scene.add_material_samples(time, self.orbit.yaw());
-        }
         if settings.show_nav {
             let nav = &entities.structures[place.on].nav;
             scene.within(1, |scene| scene.add_nav(nav, place.deck));

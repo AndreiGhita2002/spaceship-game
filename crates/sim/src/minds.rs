@@ -193,7 +193,7 @@ pub(crate) fn listen(world: &mut World, events: &[Event]) {
     let all = events.iter().filter_map(|event| world.noise_of(event)).chain(world.steps(tick));
     let noises: Vec<Heard> = all
         .filter_map(|noise| {
-            let by = noise.by?;
+            let by = noise.by.filter(|by| !world.is_unnoticed(*by))?;
             let told = || {
                 let mind = world.entities.minds.get(by)?;
                 let at = mind.suspect.filter(|_| matches!(noise.kind, NoiseKind::Shot(_)))?;
@@ -206,7 +206,7 @@ pub(crate) fn listen(world: &mut World, events: &[Event]) {
         .iter()
         .filter_map(|event| match *event {
             Event::Hit { shooter, on, from, hit: Some((who, _)), .. }
-                if world.is_hostile(who, shooter) =>
+                if world.is_hostile(who, shooter) && !world.is_unnoticed(shooter) =>
             {
                 // Not always on what they are on.
                 let (frames, there) = (&world.entities.frames, world.entities.places.get(shooter)?);

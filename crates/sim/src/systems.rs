@@ -106,6 +106,9 @@ fn players(
         if !world.alive(person) {
             continue;
         }
+        if world.entities.crews[person].unnoticed != input.unnoticed {
+            world.entities.crews[person].unnoticed = input.unnoticed;
+        }
         if let Some(biome) = input.biome {
             world.change_biome(biome);
         }

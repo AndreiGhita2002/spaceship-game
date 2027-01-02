@@ -37,6 +37,8 @@ pub struct PlayerInput {
     pub respawn: bool,
     /// Walk through walls. For debugging: servers ignore this from others.
     pub noclip: bool,
+    /// No enemy sees or hears them. For debugging, like `noclip`.
+    pub unnoticed: bool,
     /// Go to another biome. For debugging, like `noclip`.
     pub biome: Option<Biome>,
     /// Takes this part off the player, or puts it back. For debugging, like `noclip`.

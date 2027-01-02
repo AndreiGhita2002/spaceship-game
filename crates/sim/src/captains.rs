@@ -138,7 +138,15 @@ impl World {
         let inventory = [None, Some(Item::Pistol), None, None, Some(Item::Wrench)];
         let shooting = Shooting::full(&inventory);
         let (selected, carrying) = (HANDS, None);
-        let crew = Crew { player: None, suit: 0, inventory, selected, carrying, shooting };
+        let crew = Crew {
+            player: None,
+            suit: 0,
+            inventory,
+            selected,
+            carrying,
+            shooting,
+            unnoticed: false,
+        };
         self.entities.insert(person, crew);
         self.entities.insert(person, faction);
         self.entities.insert(person, Mind::default());

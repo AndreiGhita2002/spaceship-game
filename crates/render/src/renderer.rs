@@ -504,8 +504,6 @@ pub struct Renderer {
     background_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
     hanging_pipeline: wgpu::RenderPipeline,
-    /// For the materials on show in debug mode.
-    samples_pipeline: wgpu::RenderPipeline,
     /// Like the ones for the scene and walls, but without blending.
     feed_pipelines: [wgpu::RenderPipeline; 2],
     feeds: [FeedGlobals; MAX_FEEDS],
@@ -523,7 +521,6 @@ pub struct Renderer {
 
     cube: Mesh,
     cylinder: Mesh,
-    sphere: Mesh,
     wall: Mesh,
     wedge: Mesh,
     solid_cubes: DynamicBuffer,
@@ -539,7 +536,6 @@ pub struct Renderer {
     cubes: DynamicBuffer,
     cylinders: DynamicBuffer,
     screens: DynamicBuffer,
-    spheres: DynamicBuffer,
     walls: DynamicBuffer,
     wedges: DynamicBuffer,
     material_walls: DynamicBuffer,
@@ -691,22 +687,6 @@ impl Renderer {
         }
         .create(&device);
 
-        let samples_pipeline = Pipeline {
-            label: "samples",
-            layouts: &main_layouts,
-            shader: &scene_shader,
-            vertex: "vs_scene",
-            fragment: "fs_sample",
-            meshes: true,
-            hollow: false,
-            covers: true,
-            depth: true,
-            formats: &[SCENE_FORMAT; 2],
-            blend: None,
-            samples,
-        }
-        .create(&device);
-
         let walls_pipeline = Pipeline {
             label: "walls",
             layouts: &main_layouts,
@@ -804,7 +784,6 @@ impl Renderer {
             ),
             cube: Mesh::new(&device, mesh::cube()),
             cylinder: Mesh::new(&device, mesh::cylinder()),
-            sphere: Mesh::new(&device, mesh::sphere()),
             wall: Mesh::new(&device, mesh::wall()),
             wedge: Mesh::new(&device, mesh::wedge()),
             solid_cubes: DynamicBuffer::new(&device),
@@ -818,7 +797,6 @@ impl Renderer {
             cubes: DynamicBuffer::new(&device),
             cylinders: DynamicBuffer::new(&device),
             screens: DynamicBuffer::new(&device),
-            spheres: DynamicBuffer::new(&device),
             walls: DynamicBuffer::new(&device),
             wedges: DynamicBuffer::new(&device),
             material_walls: DynamicBuffer::new(&device),
@@ -837,7 +815,6 @@ impl Renderer {
             background_pipeline,
             scene_pipeline,
             hanging_pipeline,
-            samples_pipeline,
             feed_pipelines,
             material_pipelines,
             material_feed_pipelines,
@@ -958,8 +935,6 @@ impl Renderer {
             }
             draw_mesh(&mut pass, &self.cube, &self.cubes);
             draw_mesh(&mut pass, &self.cylinder, &self.cylinders);
-            pass.set_pipeline(&self.samples_pipeline);
-            draw_mesh(&mut pass, &self.sphere, &self.spheres);
             for feed in feeds {
                 let [solid, hollow] = &self.feed_pipelines;
                 pass.set_bind_group(0, &feed.bind_group, &[]);
@@ -1113,7 +1088,6 @@ impl Renderer {
         self.cubes.write(device, queue, &frame.scene.cubes);
         self.cylinders.write(device, queue, &frame.scene.cylinders);
         self.screens.write(device, queue, &frame.scene.screens);
-        self.spheres.write(device, queue, &frame.scene.spheres);
         self.walls.write(device, queue, &frame.scene.walls);
         self.wedges.write(device, queue, &frame.scene.wedges);
         self.material_walls.write(device, queue, &frame.scene.material_walls);

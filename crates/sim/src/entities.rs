@@ -216,6 +216,8 @@ pub struct Crew {
     /// A severed part, held in both hands instead of an item.
     pub carrying: Option<Entity>,
     pub shooting: Shooting,
+    /// No enemy sees or hears them, see `PlayerInput::unnoticed`.
+    pub unnoticed: bool,
 }
 
 impl Crew {

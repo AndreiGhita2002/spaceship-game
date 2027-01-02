@@ -3,7 +3,7 @@
 //! with the heights of the megastructure.
 
 use std::{
-    f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU},
+    f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU},
     sync::Arc,
 };
 
@@ -48,8 +48,6 @@ pub enum Layer {
     Drifting = 8,
     /// Like `Outside`, but with the surface of the megastructure's outer wall.
     Wall = 9,
-    /// Always fully drawn, in the same light everywhere, for looking at materials.
-    Sample = 10,
     /// Like `Outside`, but for walking on: lit by lamp posts, and seen like the ship from up close.
     Platform = 11,
     /// Only drawn where the player can't see: what they hear from there. See `heard.rs`. `torn` is the
@@ -80,37 +78,6 @@ pub enum Layer {
 pub const ON_OTHER_LEVEL: f32 = 3.0;
 /// The same, but only cameras see them.
 pub const ON_SCREENS: f32 = 4.0;
-
-/// The ones on show in debug mode, in rows of `PER_ROW`.
-const SAMPLES: [(Material, &str); 27] = [
-    (Material::GlassBlocks, "GLASS BLOCKS"),
-    (Material::Planks, "PLANKS"),
-    (Material::Concrete, "CONCRETE"),
-    (Material::Graffiti, "GRAFFITI"),
-    (Material::Moss, "MOSS"),
-    (Material::Rug, "RUG"),
-    (Material::Mosaic, "MOSAIC"),
-    (Material::TreadPlate, "TREAD PLATE"),
-    (Material::ScrapedPaint, "SCRAPED PAINT"),
-    (Material::PeelingPlaster, "PLASTER"),
-    (Material::Mould, "MOULD"),
-    (Material::CrackedPaint, "CRACKED PAINT"),
-    (Material::StationTiles, "TILES"),
-    (Material::RustSheet, "RUST SHEET"),
-    (Material::MetalStrips, "METAL STRIPS"),
-    (Material::PinkPlaster, "PINK PLASTER"),
-    (Material::WornMetal, "WORN METAL"),
-    (Material::Rust, "RUST"),
-    (Material::Steel, "STEEL"),
-    (Material::Verdigris, "VERDIGRIS"),
-    (Material::Brass, "BRASS"),
-    (Material::Bone, "BONE"),
-    (Material::Flesh, "FLESH"),
-    (Material::Chitin, "CHITIN"),
-    (Material::StainedGlass, "STAINED GLASS"),
-    (Material::Wax, "WAX"),
-    (Material::Ember, "EMBER"),
-];
 
 /// Something that lights up what is around it.
 #[derive(Clone, Copy)]
@@ -168,7 +135,6 @@ pub struct Scene {
     pub cylinders: Vec<Instance>,
     /// What is on the displays, lowest first. Drawn as sharp as the screen is, even if the scene isn't.
     pub screens: Vec<Instance>,
-    pub spheres: Vec<Instance>,
     /// Can be bent and have holes.
     pub walls: Vec<Instance>,
     /// Those made of more than worn metal, which are slower to draw. See `fs_material`.
@@ -357,7 +323,7 @@ impl Scene {
         }
     }
 
-    fn instances(&mut self) -> [&mut Vec<Instance>; 12] {
+    fn instances(&mut self) -> [&mut Vec<Instance>; 11] {
         [
             &mut self.street_cubes,
             &mut self.street_cylinders,
@@ -366,7 +332,6 @@ impl Scene {
             &mut self.cubes,
             &mut self.cylinders,
             &mut self.screens,
-            &mut self.spheres,
             &mut self.walls,
             &mut self.material_walls,
             &mut self.wedges,
@@ -1207,32 +1172,6 @@ impl Scene {
                     Layer::Drifting,
                 ));
             }
-        }
-    }
-
-    /// A sphere of every material, beside the ship on the port side. Not part of the world.
-    pub fn add_material_samples(&mut self, time: f32, camera_yaw: f32) {
-        // Exactly six metal plates around.
-        const DIAMETER: f32 = 12.0 / PI;
-        const SPACING: f32 = 5.6;
-        const PER_ROW: usize = 4;
-        // The first four rows stand apart from the rest.
-        const FIRST_BLOCK: usize = 4;
-        // Leaning away from the camera, so that it looks at their sides and not at the poles.
-        let lean = Quat::from_axis_angle(Vec2::from_angle(camera_yaw).extend(0.0), -0.65);
-        let rotation = lean * Quat::from_rotation_z(time * 0.2 - camera_yaw);
-        for (i, (material, name)) in SAMPLES.into_iter().enumerate() {
-            let (row, column) = (i / PER_ROW, (i % PER_ROW) as f32);
-            let gap = if row < FIRST_BLOCK { 0.0 } else { 3.0 };
-            let along = (PER_ROW as f32 - 1.0) * 0.5 - column;
-            let center = vec3(-12.0 - row as f32 * SPACING - gap, along * SPACING, -1.0);
-            let size = Vec3::splat(DIAMETER);
-            self.spheres.push(Instance {
-                material: material as u8 as f32,
-                wear: WALL_WEAR,
-                ..tumbling(center, size, rotation, WALL_COLOR, Layer::Sample)
-            });
-            self.add_sample_label(name, center - Vec3::Z * DIAMETER * 0.5, camera_yaw);
         }
     }
 

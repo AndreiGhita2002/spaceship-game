@@ -39,10 +39,15 @@ impl World {
         factions.get(a).is_some_and(|faction| factions.get(b) == Some(faction))
     }
 
-    /// All people that someone would fight, dead or alive.
+    /// Does nobody see or hear this person? Only for debugging.
+    pub(crate) fn is_unnoticed(&self, person: Entity) -> bool {
+        self.entities.crews.get(person).is_some_and(|crew| crew.unnoticed)
+    }
+
+    /// All people that someone would fight if they saw them, dead or alive.
     pub(crate) fn foes(&self, person: Entity) -> impl Iterator<Item = Entity> + '_ {
         let all = (&self.entities.factions, &self.entities.bodies).join().map(|(who, _)| who);
-        all.filter(move |who| self.is_hostile(person, *who))
+        all.filter(move |who| self.is_hostile(person, *who) && !self.is_unnoticed(*who))
     }
 
     /// Does a ship, or whatever else, belong to the faction of this person, or to nobody?

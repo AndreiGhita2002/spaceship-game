@@ -70,6 +70,7 @@ Starting point:
   --body NAME         play as another creature: human or spider
   --tune PATH=VALUE   change a number of that body, like stances/0/stride=0.4. Can be repeated
   --debug             see everything, walk through walls and zoom out further
+  --invisible         enemies neither see nor hear you. Only together with --debug
 
 Playing together:
   --host ADDRESS      also let others join, for example at 127.0.0.1:7777. Only people who can
@@ -162,6 +163,7 @@ struct Options {
     body: Option<BodyPlan>,
     tune: Vec<(String, f32)>,
     debug: bool,
+    unnoticed: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
     video: Option<PathBuf>,
@@ -187,6 +189,7 @@ pub fn run() {
     game.focus = options.look;
     let mut settings = Settings {
         debug: options.debug,
+        unnoticed: options.unnoticed,
         hidden: options.no_hud,
         biome: options.biome,
         unseen: options.unseen,
@@ -358,6 +361,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         body: None,
         tune: Vec::new(),
         debug: false,
+        unnoticed: false,
         script: None,
         screenshot: None,
         video: None,
@@ -425,6 +429,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--heading" => options.heading = number::<f32>(&value()?)?.to_radians(),
             "--cruise" => options.cruise = Some(number::<f32>(&value()?)? / 100.0),
             "--debug" => options.debug = true,
+            "--invisible" => options.unnoticed = true,
             "--deck" => {
                 let deck = value()?;
                 options.deck = Some(deck_number(&deck)?);

@@ -507,6 +507,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 
 - The debug setting (`--debug`, or the checkbox) shows everything. Walking through walls is
   `PlayerInput::noclip`, which a real server should ignore.
+- "Invisible to enemies" in the debug settings, or `--debug --invisible`, is `PlayerInput::unnoticed`: nobody hostile sees or hears that player,
+  not even when they shoot. Use it to watch what NPCs do.
 
 ### Rendering
 - Shaders: `common.wgsl` is added to the start of `scene.wgsl` and `dust.wgsl`, and `materials.wgsl`
@@ -528,12 +530,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Game::danger` goes from 0 to 1 when the player leaves a ship, over `DANGER_TIME`. Effects are weaker where it is safe
   (`Look::aboard`), and there is no fringe or contrast at all. Only ships are safe for now; other safe places belong in `danger` in `game.rs`.
 - `Material` (`floorplan.rs` in the sim, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a
-  function that takes a `Spot` or parts of it and returns a `Surface`: colour, normal, reflection and glow. Add new ones to `SAMPLES`
-  too: debug mode shows a sphere of each to port of the ship, all in the same light in every biome
-  (`sample_light`). They are only visual. Look at them with `--debug --look -19,-1 --run 'zoom:-10'`. Reflections of a room only
-  exist in that light, so metals look duller on the ship.
+  function that takes a `Spot` or parts of it and returns a `Surface`: colour, normal, reflection and glow. They are only
+  visual. Look at them by painting walls and floors in the floorplan editor, which offers all of `Material::ALL`.
 - `fs_scene` only has the worn metal. Walls and floors of other materials are apart (`Scene::material_walls`) and use `fs_material`, which has
-  all of them, like `fs_sample` for the spheres. In Chrome each
+  all of them. In Chrome each
   material in a shader makes every pixel slower, even where it isn't used: with all of them in `fs_scene`, a frame took 29 ms instead of 5. So
   ships only pay for it where they use other materials. Firefox was fine, so measure it in Chrome.
 - MSAA is off for WebGPU in browsers on Windows with AMD (`msaa.rs`), because drivers before Adrenalin 26.12.1 can hang the whole computer
@@ -541,9 +541,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - TODO: when there is a panel for graphics settings, add MSAA to it. It must be off by default in that case, as `msaa::samples` decides now,
   and on everywhere else. Changing it means making the pipelines and `Targets` again.
 - TODO: the game will use a lot of materials, so find a better solution for Chrome. Iulia wants to solve this later.
-- `walls.wgsl` has the materials from Iulia's board of inspiration, shown in the four rows closest to the ship.
-  Many are laid out on `Spot::at` (metres sideways and up). `spot_on_ball` provides that for the spheres; their
-  patterns must repeat every 3 m to join up there. Peeling layers use `coat`.
+- `walls.wgsl` has the materials from Iulia's board of inspiration.
+  Many are laid out on `Spot::at` (metres sideways and up). Peeling layers use `coat`.
 - The ship is worn metal. The detail of materials comes from 3D noise, so it fits any shape. Only the plates need a position along the
   surface: curved meshes provide it (`Vertex::arc`), and the shader works it out for flat ones.
 - Colours are written as they look on screen. `Layer::Glow` and `Layer::OutsideGlow` are not lit.
