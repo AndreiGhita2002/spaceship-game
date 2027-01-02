@@ -13,8 +13,8 @@ use std::{
 use engine::net::{Client, Listener, Server, Socket, memory_pair};
 use glam::{Vec2, vec2};
 use sim::{
-    Biome, BodyPlan, DT, FlightMode, Floorplan, Frame, Item, Layout, NavPoint, Place, TICK_RATE,
-    World, creatures,
+    Biome, BodyPlan, DT, Faction, FlightMode, Floorplan, Frame, Goal, Item, Layout, NavPoint,
+    Place, TICK_RATE, World, creatures,
 };
 use winit::keyboard::KeyCode;
 
@@ -42,6 +42,8 @@ Starting point:
   --outside           start on the platform outside; --pos is then relative to it
   --enemy WHERE:X,Y   add a guard with a rifle, who stands there and looks at the player. WHERE is
                       a deck, `roof` or `outside`, as above. Can be repeated
+  --npc-ship X,Y[:X,Y]  add a freighter with a crew of pirates here in the megastructure, who fly it to the
+                      second place. Can be repeated
   --floorplan NAME    fly a ship built from this floorplan: freighter, or a file from the editor
   --ship-seed N       what the rooms of that ship are, 1 by default
   --network NUMBER    like --outside, but in another network of streets, counted from 0
@@ -69,6 +71,7 @@ Starting point:
   --body NAME         play as another creature: human or spider
   --tune PATH=VALUE   change a number of that body, like stances/0/stride=0.4. Can be repeated
   --debug             see everything, walk through walls and zoom out further
+  --invisible         enemies neither see nor hear you. Only together with --debug
 
 Playing together:
   --host ADDRESS      also let others join, for example at 127.0.0.1:7777. Only people who can
@@ -135,6 +138,8 @@ struct Options {
     pos: Option<Vec2>,
     /// The deck, or `None` for the platform.
     enemies: Vec<(Option<usize>, Vec2)>,
+    /// Where they are, and where they fly.
+    npc_ships: Vec<(Vec2, Option<Vec2>)>,
     floorplan: Option<String>,
     ship_seed: u64,
     /// Which of the surfaces to start on.
@@ -160,6 +165,7 @@ struct Options {
     body: Option<BodyPlan>,
     tune: Vec<(String, f32)>,
     debug: bool,
+    unnoticed: bool,
     script: Option<Vec<Step>>,
     screenshot: Option<PathBuf>,
     video: Option<PathBuf>,
@@ -185,6 +191,7 @@ pub fn run() {
     game.focus = options.look;
     let mut settings = Settings {
         debug: options.debug,
+        unnoticed: options.unnoticed,
         hidden: options.no_hud,
         biome: options.biome,
         unseen: options.unseen,
@@ -292,6 +299,13 @@ fn world(options: &Options) -> Result<World, String> {
         let player = frames[on].to_local(frames[spawn.on].to_world(spawn.pos.extend(0.0)));
         world.entities.bodies[guard].facing = (player.truncate() - *pos).to_angle();
     }
+    for (at, to) in &options.npc_ships {
+        const CREW: usize = 6;
+        let layout = Floorplan::demo().build(options.ship_seed)?;
+        let orders = to.map(|to| Goal::GoTo { to, within: 10.0 });
+        let frame = Frame::at(at.extend(0.0));
+        world.add_crewed_ship(layout, frame, Faction::Pirates, CREW, Vec::from_iter(orders));
+    }
     Ok(world)
 }
 
@@ -329,6 +343,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         deck: None,
         pos: None,
         enemies: Vec::new(),
+        npc_ships: Vec::new(),
         floorplan: None,
         ship_seed: 1,
         outside: None,
@@ -353,6 +368,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         body: None,
         tune: Vec::new(),
         debug: false,
+        unnoticed: false,
         script: None,
         screenshot: None,
         video: None,
@@ -406,6 +422,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
                 let found = Detail::ALL.into_iter().find(|detail| detail.name() == name);
                 options.detail = found.ok_or_else(|| format!("unknown detail '{name}'"))?;
             }
+            "--npc-ship" => {
+                let text = value()?;
+                let (at, to) = text.split_once(':').map_or((&*text, None), |(a, b)| (a, Some(b)));
+                let at = Vec2::from(pair::<f32>(at, ',')?);
+                let to = to.map(|to| pair::<f32>(to, ',')).transpose()?;
+                options.npc_ships.push((at, to.map(Vec2::from)));
+            }
             "--floorplan" => options.floorplan = Some(value()?),
             "--ship-seed" => options.ship_seed = number(&value()?)?,
             "--host" => options.host = Some(value()?),
@@ -413,6 +436,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--heading" => options.heading = number::<f32>(&value()?)?.to_radians(),
             "--cruise" => options.cruise = Some(number::<f32>(&value()?)? / 100.0),
             "--debug" => options.debug = true,
+            "--invisible" => options.unnoticed = true,
             "--deck" => {
                 let deck = value()?;
                 options.deck = Some(deck_number(&deck)?);

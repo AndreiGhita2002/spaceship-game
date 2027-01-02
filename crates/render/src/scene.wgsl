@@ -147,12 +147,6 @@ fn vs_scene(
             out.clip = globals.view_proj * vec4<f32>(nearer, 1.0);
         }
     }
-    if out.layer == SAMPLE {
-        // Turns together with its material.
-        out.attached = (pos - vec3<f32>(0.0, 0.0, 0.5)) * size_opacity.xyz;
-        out.turn = rotation;
-        out.surface = vec2<f32>(arc * size_opacity.x, out.attached.z + PLATE.y * 0.5);
-    }
     return out;
 }
 
@@ -214,25 +208,6 @@ fn ceiling_light(p: vec3<f32>, normal: vec3<f32>, gloss: f32) -> CeilingLight {
     }
     sum.diffuse *= 4.0;
     return sum;
-}
-
-// Light for looking at materials, the same everywhere: a big lamp, a weak one on the other side, and
-// a made up room to reflect.
-fn sample_light(surface: Surface, normal: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
-    let key = normalize(vec3<f32>(-0.38, 0.30, 0.85));
-    let fill = normalize(vec3<f32>(0.35, -0.90, 0.15));
-    let diffuse = 0.13 + 0.07 * normal.z + 1.05 * max(dot(normal, key), 0.0) + 0.16 * max(dot(normal, fill), 0.0);
-    // Everything reflects more at a flat angle.
-    let edge = pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), 5.0);
-    let any_reflection = step(0.001, surface.reflection.g);
-    let reflection = mix(surface.reflection, vec3<f32>(1.0), edge * 0.5 * any_reflection * surface.gloss / (surface.gloss + 40.0));
-    let mirrored = reflect(-view, normal);
-    // Rough surfaces blur the room into one grey.
-    let sharp = surface.gloss / (surface.gloss + 25.0);
-    let window = smoothstep(0.2, 0.75, dot(mirrored, fill)) * 0.5;
-    let room = mix(0.22, 0.06 + 0.5 * smoothstep(-0.15, 0.55, mirrored.z) + window, sharp);
-    let highlight = pow(max(dot(normal, normalize(key + view)), 0.0), surface.gloss) * (0.4 + surface.gloss * 0.035);
-    return surface.color * diffuse + reflection * (room + highlight) + surface.glow;
 }
 
 // Height of the concrete slabs that make up the ground, above the lowest ones.
@@ -874,7 +849,7 @@ fn fs_background(@builtin(position) clip: vec4<f32>) -> Pixel {
     return Pixel(vec4<f32>(encode(outside_color(color, visible)), 1.0), about(visible, vec3<f32>(0.0), FAR));
 }
 
-// The only material that most of the game uses, see `fs_sample`.
+// The only material that most of the game uses, see `fs_material`.
 @fragment
 fn fs_scene(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     let edge = cut_out(in);
@@ -1131,26 +1106,6 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
         facts.y = 1.0;
     }
     return Pixel(vec4<f32>(encode(color), alpha), facts);
-}
-
-// The spheres that show the materials. They are apart from `fs_scene`, because in Chrome every pixel
-// gets slower with each material that a shader could use, even where it doesn't.
-@fragment
-fn fs_sample(in: VsOut) -> Pixel {
-    let camera = globals.camera.xyz;
-    // Into the space of the material and back.
-    let back = vec4<f32>(-in.turn.xyz, in.turn.w);
-    let view = normalize(camera - in.world);
-    let own_normal = rotate(back, normalize(in.normal));
-    let far = distance(in.world, camera);
-    let material = i32(in.material.x);
-    var spot = spot_at(in.attached, in.surface, own_normal, far);
-    if material >= CONCRETE {
-        spot = spot_on_ball(in.attached, own_normal, far);
-    }
-    let surface = material_surface(material, spot, rotate(back, view), in.color.rgb, in.material.y, far);
-    let normal = rotate(in.turn, surface.normal);
-    return Pixel(vec4<f32>(encode(sample_light(surface, normal, view)), 1.0), about(1.0, in.normal, far));
 }
 
 // What is on the displays, for post.wgsl to put on them. Multiplied by alpha already.

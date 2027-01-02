@@ -96,7 +96,7 @@ impl Machine {
 }
 
 /// Something that can be damaged and repaired.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     /// Which structure, and the number of the segment.
     Segment(Entity, usize),

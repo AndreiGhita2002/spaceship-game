@@ -1,34 +1,6 @@
 // More materials: old walls, tiles and floors, after Iulia's board of inspiration. Follows
 // materials.wgsl and uses its helpers.
 
-// Lays the plane out over a ball, like the six sides of a dice that was blown up. Going around it is
-// 4 sides of 3 m, so tiles that fit in 3 m line up everywhere, and nothing is pinched at the poles.
-fn spot_on_ball(p: vec3<f32>, normal: vec3<f32>, far: f32) -> Spot {
-    let size = abs(p);
-    var out = spot_at(p, vec2<f32>(0.0), normal, far);
-    var side = 4.0;
-    if size.z > max(size.x, size.y) {
-        side = select(5.0, 4.0, p.z > 0.0);
-        out.u = vec3<f32>(1.0, 0.0, 0.0);
-        out.v = vec3<f32>(0.0, sign(p.z), 0.0);
-    } else {
-        out.v = vec3<f32>(0.0, 0.0, 1.0);
-        if size.x > size.y {
-            side = select(2.0, 0.0, p.x > 0.0);
-            out.u = vec3<f32>(0.0, sign(p.x), 0.0);
-        } else {
-            side = select(3.0, 1.0, p.y > 0.0);
-            out.u = vec3<f32>(-sign(p.y), 0.0, 0.0);
-        }
-    }
-    let deep = max(size.x, max(size.y, size.z));
-    let angle = atan(vec2<f32>(dot(p, out.u), dot(p, out.v)) / deep);
-    out.at = (angle / (PI * 0.5) + 0.5) * 3.0 + vec2<f32>(side * 3.0, 0.0);
-    out.u = normalize(out.u - normal * dot(out.u, normal));
-    out.v = normalize(out.v - normal * dot(out.v, normal));
-    return out;
-}
-
 // Smooth noise along the surface. Different layers have nothing to do with each other.
 fn sheet(q: vec2<f32>, layer: f32) -> f32 {
     return textureSampleLevel(noise, noise_sampler, vec3<f32>(q, layer * 0.377 + 0.11), 0.0).r;

@@ -5,10 +5,10 @@ use glam::{Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, BlockKind, Body, BodyPlan, Crew, Door, DoorKind, Edge, Entities, EntitiesPatch, Feet,
-    Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint, Npc, Parts,
-    Place, Printer, Radar, Route, SectorNode, Ship, Shooting, Slat, Station, StationKind,
-    StreetDoor, Structure, TICK_RATE, Turret, Walls, creatures, debris,
+    Anatomy, BlockKind, Body, BodyPlan, Crew, Door, DoorKind, Edge, Entities, EntitiesPatch,
+    Faction, Feet, Frame, Gates, HANDS, Item, Layout, Locker, Machine, MachineKind, Mind, NavPoint,
+    Npc, Parts, Place, Printer, Radar, Route, SectorNode, Ship, Shooting, Slat, Station,
+    StationKind, StreetDoor, Structure, TICK_RATE, Turret, Walls, creatures, debris,
     doors::IN_THE_WAY,
     input::{Event, PlayerInput},
     maze::Maze,
@@ -70,6 +70,7 @@ impl World {
         let (deck, pos) = helm.map_or((0, layout.hull.center()), |(deck, helm)| (deck, helm.pos));
         let mut entities = Entities::default();
         let ship = spawn_ship(&mut entities, layout, Frame::default());
+        entities.insert(ship, Faction::Players);
         let mut world = Self {
             tick: 0,
             seed,
@@ -122,12 +123,21 @@ impl World {
         let selected = HANDS;
         self.entities.insert(
             person,
-            Crew { player: Some(player), suit, inventory, selected, carrying: None, shooting },
+            Crew {
+                player: Some(player),
+                suit,
+                inventory,
+                selected,
+                carrying: None,
+                shooting,
+                unnoticed: false,
+            },
         );
+        self.entities.insert(person, Faction::Players);
         self.players.insert(player, person);
     }
 
-    /// Someone who guards a place with a gun, and attacks players.
+    /// Someone who guards a place with a gun, and attacks the enemies of their faction.
     pub fn add_guard(
         &mut self,
         plan: BodyPlan,
@@ -139,9 +149,18 @@ impl World {
         self.entities.npcs[guard].rest = GUARD_REST;
         let inventory = [None, Some(gun), None, None, None];
         let shooting = Shooting::full(&inventory);
-        let crew = Crew { player: None, suit: 0, inventory, selected: 1, carrying: None, shooting };
+        let crew = Crew {
+            player: None,
+            suit: 0,
+            inventory,
+            selected: 1,
+            carrying: None,
+            shooting,
+            unnoticed: false,
+        };
         self.entities.insert(guard, crew);
         self.entities.insert(guard, Mind::default());
+        self.entities.insert(guard, Faction::Guards);
         guard
     }
 
@@ -151,7 +170,7 @@ impl World {
         self.join(player);
     }
 
-    /// Another ship, with nobody aboard.
+    /// Another ship, with nobody aboard. It belongs to nobody, so everyone can use it.
     pub fn add_ship(&mut self, layout: Layout, frame: Frame) -> Entity {
         spawn_ship(&mut self.entities, layout, frame)
     }
@@ -312,6 +331,8 @@ impl World {
         columns.into_iter().for_each(|column| self.entities.despawn(column));
         surfaces.into_iter().for_each(|surface| self.remove(surface));
         self.entities.radars.values_mut().for_each(Radar::forget_echoes);
+        // They were about places that are gone.
+        self.entities.captains.values_mut().for_each(|captain| captain.orders.clear());
     }
 
     /// Everything with a structure that isn't a ship.
@@ -605,7 +626,7 @@ impl Simulation for World {
     type Event = Event;
     type Patch = WorldPatch;
 
-    const PROTOCOL: u32 = 14;
+    const PROTOCOL: u32 = 15;
     const TICK_RATE: u32 = TICK_RATE;
 
     fn step(&mut self, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
@@ -706,6 +727,7 @@ impl Simulation for World {
 
     fn restrict(input: &mut PlayerInput) {
         input.noclip = false;
+        input.unnoticed = false;
         input.biome = None;
         input.toggle_part = None;
         input.knock = None;

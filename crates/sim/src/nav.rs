@@ -122,12 +122,16 @@ impl NavPolygon {
         (min - TOLERANCE * 2.0, max + TOLERANCE * 2.0)
     }
 
+    pub(crate) fn middle(&self) -> Vec2 {
+        self.corners.iter().sum::<Vec3>().truncate() / self.corners.len() as f32
+    }
+
     pub(crate) fn contains(&self, p: Vec2) -> bool {
         self.edges().all(|(a, b)| (b - a).perp_dot(p - a) >= 0.0)
     }
 
     /// The point on it closest to `p`, seen from above.
-    fn closest(&self, p: Vec2) -> Vec2 {
+    pub(crate) fn closest(&self, p: Vec2) -> Vec2 {
         if self.contains(p) {
             return p;
         }

@@ -496,12 +496,28 @@ pub(crate) fn handle(world: &mut World, person: Entity, input: &PlayerInput) -> 
 
 /// Hits what is broken with a wrench, as long as the trigger is held.
 fn repair(world: &mut World, person: Entity, input: &PlayerInput) -> Option<Event> {
-    let (tick, clumsy) = (world.tick, world.clumsiness(person));
-    if !input.fire || tick < world.entities.crews[person].shooting.ready_at {
+    if !input.fire || world.tick < world.entities.crews[person].shooting.ready_at {
         return None;
     }
     let goal = world.aim(person, input.sight, input.slope, 0.0).center.truncate();
-    let target = world.repairable(person, goal)?;
+    mend(world, person, goal).ok().flatten()
+}
+
+/// There is nothing to repair in reach.
+pub(crate) struct OutOfReach;
+
+/// Hits what is broken and closest to `goal`, which is relative to what they are on. Does nothing while the wrench is
+/// still swinging.
+pub(crate) fn mend(
+    world: &mut World,
+    person: Entity,
+    goal: Vec2,
+) -> Result<Option<Event>, OutOfReach> {
+    let (tick, clumsy) = (world.tick, world.clumsiness(person));
+    if tick < world.entities.crews[person].shooting.ready_at {
+        return Ok(None);
+    }
+    let target = world.repairable(person, goal).ok_or(OutOfReach)?;
     let pause = ticks(SWING * (1.0 + CLUMSY_TIME * clumsy as f32));
     world.entities.crews[person].shooting.ready_at = tick + pause;
     let done = world.repair(target, REPAIR);
@@ -511,7 +527,7 @@ fn repair(world: &mut World, person: Entity, input: &PlayerInput) -> Option<Even
     let frames = &world.entities.frames;
     let body = frames[on].to_local(frames[place.on].to_world(place.pos.extend(0.0))).truncate();
     let at = world.shape(target).closest(body).extend(middle.z);
-    Some(Event::Repair { person, on, deck, at, done })
+    Ok(Some(Event::Repair { person, on, deck, at, done }))
 }
 
 /// Bullets fly on, and hit what is in the way by then.

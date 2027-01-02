@@ -57,37 +57,6 @@ pub fn cylinder() -> Mesh {
     mesh
 }
 
-/// Smooth, unlike the others. Its arcs go around it, and are only the right length at the middle.
-pub fn sphere() -> Mesh {
-    const AROUND: u16 = 64;
-    const RINGS: u16 = 32;
-    let mut mesh: Mesh = Default::default();
-    for ring in 0..=RINGS {
-        let (across, up) = (ring as f32 / RINGS as f32 * PI).sin_cos();
-        for i in 0..=AROUND {
-            let turn = i as f32 / AROUND as f32;
-            let (sin, cos) = (turn * TAU).sin_cos();
-            let normal = vec3(cos * across, sin * across, -up);
-            let pos = normal * 0.5 + vec3(0.0, 0.0, 0.5);
-            mesh.0.push(Vertex { pos, normal, arc: turn * PI });
-        }
-    }
-    let row = AROUND + 1;
-    for ring in 0..RINGS {
-        for i in 0..AROUND {
-            let a = ring * row + i;
-            // At the poles, one of the two triangles would have no area.
-            if ring > 0 {
-                mesh.1.extend([a, a + 1, a + row + 1]);
-            }
-            if ring < RINGS - 1 {
-                mesh.1.extend([a, a + row + 1, a + row]);
-            }
-        }
-    }
-    mesh
-}
-
 /// A box in slices along x, so that the shader can bend it. Without a bottom, which nobody sees.
 pub fn wall() -> Mesh {
     const SLICES: u16 = 12;
@@ -138,7 +107,7 @@ mod tests {
 
     #[test]
     fn triangles_face_their_normals() {
-        for (vertices, indices) in [cube(), cylinder(), sphere(), wall(), wedge()] {
+        for (vertices, indices) in [cube(), cylinder(), wall(), wedge()] {
             for tri in indices.chunks(3) {
                 let [a, b, c] = [0, 1, 2].map(|i| vertices[tri[i] as usize]);
                 let facing = (b.pos - a.pos).cross(c.pos - a.pos);

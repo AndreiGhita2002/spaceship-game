@@ -348,6 +348,29 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `how_dangerous_the_roof_is` in `tests/ways.rs` prints from how far away they notice people on the roof, and how long those survive.
 - Put one somewhere for pictures with `--enemy roof:6.2,-1` or `--enemy outside:-3.5,-5`.
 
+### Factions and NPC ships
+- Everyone who takes sides has a `Faction` (`factions.rs`), and ships too. Players are one like any other, so never ask whether someone is a
+  player to find out if they are an enemy: use `World::is_hostile`. Who is hostile to whom is a placeholder.
+- Stations only work for the faction of their ship (`World::may_use`), or for everyone if it has none. Whether people may take over ships is
+  undecided, and nothing else depends on it: `STATIONS_LOCKED` switches it off.
+- A ship with a `Captain` (`captains.rs`) does things by itself. That is no person, but what its crew agreed on. It has `orders`, which are `Goal`s, the
+  most important first. `World::goals` adds those that follow from how things are, like repairs and intruders.
+- Twice a second, goals become `Job`s, and each goes to whoever fits best (`World::assign`): importance, minus the way there, plus a bonus for who already
+  does it. The numbers are at the start of `captains.rs`. Each goal claims what it needs and the first one gets it, so `GoTo` before `Fight` is a ship that
+  defends itself while it travels, and the other way round it hunts.
+- Everyone in the crew has a `Duty` (`duties.rs`): the job and the way there. They use stations through `systems::operate`, with a `PlayerInput`, so
+  damage, dead pilots and occupied seats need no special cases. When they see or hear enemies, `minds.rs` takes over until they are calm. Those at stations
+  only report what they hear.
+- The crew has radios: what one of them knows about intruders, all do (`Captain::alarm`). Only some go and look.
+- **Whenever players get a new system on ships, add it for NPCs**: a `Job` in `World::jobs` if someone has to go there, and what they do in `at_station` in `duties.rs`.
+- Clone printers bring back dead crew of their own ship. Without one they stay dead.
+- No player close: `Captain::is_coarse`. Then the crew moves twice a second along the same routes (`World::leap`), without steps, and arrives at
+  the same time. Everything else stays the same. It depends on all players, as clients predict it.
+- `autopilot.rs` steers, with the same controls as players, around what is in the way.
+- Stubs, marked with TODO: gunners sit there but never shoot, `Scavenge` only flies close, nobody gets a `Fight` by themselves because radars don't show ships,
+  ships fly through each other, routes through tunnels, and fights that nobody sees. No sector has NPC ships yet.
+- Try it with `cargo run -- --debug --npc-ship -30,0:-30,80`, and `--state` prints what captains and crews are up to. The tests are in `tests/crews.rs`.
+
 ### Noises
 - `noises.rs` in the sim says what makes a `Noise`, where, in which direction and how far it reaches: `World::noise_of` for `Event`s, and
   `World::steps`. Nothing is stored. `World::hears` decides who hears it, the same for enemies and players: less far through walls, and
@@ -489,6 +512,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 
 - The debug setting (`--debug`, or the checkbox) shows everything. Walking through walls is
   `PlayerInput::noclip`, which a real server should ignore.
+- "Invisible to enemies" in the debug settings, or `--debug --invisible`, is `PlayerInput::unnoticed`: nobody hostile sees or hears that player,
+  not even when they shoot. Use it to watch what NPCs do.
 
 ### Rendering
 - Shaders: `common.wgsl` is added to the start of `scene.wgsl` and `dust.wgsl`, and `materials.wgsl`
@@ -510,12 +535,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `Game::danger` goes from 0 to 1 when the player leaves a ship, over `DANGER_TIME`. Effects are weaker where it is safe
   (`Look::aboard`), and there is no fringe or contrast at all. Only ships are safe for now; other safe places belong in `danger` in `game.rs`.
 - `Material` (`floorplan.rs` in the sim, numbers matched in `materials.wgsl`) is what an instance is made of. Each is a
-  function that takes a `Spot` or parts of it and returns a `Surface`: colour, normal, reflection and glow. Add new ones to `SAMPLES`
-  too: debug mode shows a sphere of each to port of the ship, all in the same light in every biome
-  (`sample_light`). They are only visual. Look at them with `--debug --look -19,-1 --run 'zoom:-10'`. Reflections of a room only
-  exist in that light, so metals look duller on the ship.
+  function that takes a `Spot` or parts of it and returns a `Surface`: colour, normal, reflection and glow. They are only
+  visual. Look at them by painting walls and floors in the floorplan editor, which offers all of `Material::ALL`.
 - `fs_scene` only has the worn metal. Walls and floors of other materials are apart (`Scene::material_walls`) and use `fs_material`, which has
-  all of them, like `fs_sample` for the spheres. In Chrome each
+  all of them. In Chrome each
   material in a shader makes every pixel slower, even where it isn't used: with all of them in `fs_scene`, a frame took 29 ms instead of 5. So
   ships only pay for it where they use other materials. Firefox was fine, so measure it in Chrome.
 - MSAA is off for WebGPU in browsers on Windows with AMD (`msaa.rs`), because drivers before Adrenalin 26.12.1 can hang the whole computer
@@ -523,9 +546,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - TODO: when there is a panel for graphics settings, add MSAA to it. It must be off by default in that case, as `msaa::samples` decides now,
   and on everywhere else. Changing it means making the pipelines and `Targets` again.
 - TODO: the game will use a lot of materials, so find a better solution for Chrome. Iulia wants to solve this later.
-- `walls.wgsl` has the materials from Iulia's board of inspiration, shown in the four rows closest to the ship.
-  Many are laid out on `Spot::at` (metres sideways and up). `spot_on_ball` provides that for the spheres; their
-  patterns must repeat every 3 m to join up there. Peeling layers use `coat`.
+- `walls.wgsl` has the materials from Iulia's board of inspiration.
+  Many are laid out on `Spot::at` (metres sideways and up). Peeling layers use `coat`.
 - The ship is worn metal. The detail of materials comes from 3D noise, so it fits any shape. Only the plates need a position along the
   surface: curved meshes provide it (`Vertex::arc`), and the shader works it out for flat ones.
 - Colours are written as they look on screen. `Layer::Glow` and `Layer::OutsideGlow` are not lit.

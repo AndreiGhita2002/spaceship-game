@@ -89,7 +89,6 @@ const OUTSIDE_GLOW: i32 = 6;
 const GROUND: i32 = 7;
 const DRIFTING: i32 = 8;
 const WALL: i32 = 9;
-const SAMPLE: i32 = 10;
 const PLATFORM: i32 = 11;
 const HEARD: i32 = 12;
 const OVERLAY: i32 = 14;

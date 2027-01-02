@@ -398,3 +398,22 @@ fn how_long_ticks_take() {
         );
     }
 }
+
+#[test]
+fn nobody_notices_players_who_turned_that_off() {
+    let mut arena = Arena::new(vec2(6.0, 0.0), &[]);
+    let guard = arena.guard(Vec2::ZERO, Item::Pistol);
+    let unnoticed = PlayerInput { unnoticed: true, ..Default::default() };
+    // Right in front of them, loud, and even while shooting at them.
+    let loud = PlayerInput { fire: true, slot: Some(1), aim: PI, ..unnoticed.clone() };
+    for input in [unnoticed.clone(), loud] {
+        arena.run(3.0, input);
+        assert_eq!(arena.mood(guard), Mood::Calm);
+    }
+    arena.world.entities.parts[guard] = Parts::whole(&arena.world.entities.anatomies[guard]);
+    arena.run(3.0, PlayerInput::default());
+    assert!(matches!(arena.mood(guard), Mood::Fighting(_)));
+    // And they lose whoever turns it on later.
+    arena.run(60.0, unnoticed);
+    assert_eq!(arena.mood(guard), Mood::Calm);
+}

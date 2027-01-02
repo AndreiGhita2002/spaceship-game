@@ -1,8 +1,10 @@
 //! Game state and rules. No rendering, IO or clocks: see AGENTS.md for why.
 
+mod autopilot;
 mod biomes;
 mod body;
 mod burrow;
+mod captains;
 mod cells;
 mod climb;
 mod corridors;
@@ -10,7 +12,9 @@ pub mod creatures;
 mod damage;
 mod debris;
 mod doors;
+mod duties;
 mod entities;
+mod factions;
 mod floorplan;
 #[cfg(feature = "files")]
 mod floorplan_file;
@@ -49,6 +53,7 @@ mod thrusters;
 mod ways;
 mod world;
 
+pub use autopilot::Course;
 pub use biomes::{
     BiomeRules, District, Dock, Edge, Furniture, FurnitureKind, Hollow, Lead, Link, Network,
     Passages, Room as StreetRoom, SOLID_TOP, Street, Streets,
@@ -58,13 +63,16 @@ pub use body::{
     Posture, Role, Stance, Tumble,
 };
 pub use burrow::{Burrow, Tunnels, around};
+pub use captains::{Alarm, Captain, Goal, Job};
 pub use cells::{CELL, Cell, Cells};
 pub use climb::{Climb, HANGING};
 pub use damage::{Condition, Machine, Target, Toughness, Walls, after_armour};
 pub use debris::{Debris, DebrisPart};
 pub use doors::{Door, DoorKind, DoorStyle, StreetDoor};
+pub use duties::Duty;
 pub use engine::{Entity, Join, PlayerId, Simulation, Store};
 pub use entities::*;
+pub use factions::Faction;
 pub use floorplan::{
     Choice, Corner, DeckPlan, Finish, Fitting, FloorKind, Floorplan, LightKind, Material, Mount,
     Opening, OpeningKind, Prop, PropKind, RoomKind, RoomPlan, WallChoice, WallKind, WallMaterial,
@@ -97,7 +105,7 @@ pub use shapes::overlap;
 pub use ship::{FlightMode, Ship};
 pub use shipwright::Building;
 pub use space::{Cover, Line, Met, Space, Thing};
-pub use stations::{Locker, Printer, TURRET_BARREL, TURRET_HEIGHT, Turret};
+pub use stations::{Locker, Printed, Printer, TURRET_BARREL, TURRET_HEIGHT, Turret};
 pub use thrusters::Steering;
 pub use ways::Route;
 pub use world::*;

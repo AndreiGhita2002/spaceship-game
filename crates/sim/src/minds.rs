@@ -1,5 +1,5 @@
 //! Those who guard a place: what they see and hear, and what they do about it. They only know about
-//! players from that. What they decide is a `PlayerInput`, so they walk and shoot by the same rules.
+//! their enemies from that, who are players or people of other factions (`Faction`). What they decide is a `PlayerInput`, so they walk and shoot by the same rules.
 //! How well a kind of body sees and hears is in its `Senses`, and how to use a gun in its `Gun`.
 
 use std::f32::consts::{PI, TAU};
@@ -9,7 +9,7 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    COVER_HEIGHT, Cover, DT, Line, NoiseKind, Place, Rng, Route, Space, TICK_RATE, World,
+    COVER_HEIGHT, Cover, DT, Faction, Line, NoiseKind, Place, Rng, Route, Space, TICK_RATE, World,
     input::{Event, PlayerInput},
     systems,
     ways::{Otherwise, Ways},
@@ -102,7 +102,7 @@ pub enum Mood {
     Fighting(Entity),
 }
 
-/// Makes someone hostile to players.
+/// Makes someone notice and fight those who are hostile to their `Faction`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mind {
     pub mood: Mood,
@@ -126,12 +126,12 @@ pub struct Mind {
 }
 
 impl Mind {
-    fn change(&mut self, mood: Mood, tick: u64) {
+    pub(crate) fn change(&mut self, mood: Mood, tick: u64) {
         (self.mood, self.since, self.arrived) = (mood, tick, None);
         self.route = Route::default();
     }
 
-    fn learn(&mut self, place: Place, heading: Vec2, tick: u64) {
+    pub(crate) fn learn(&mut self, place: Place, heading: Vec2, tick: u64) {
         (self.suspect, self.news, self.arrived) = (Some(place), tick, None);
         (self.heading, self.tries, self.watched) = (heading, 0, None);
     }
@@ -166,6 +166,7 @@ pub(crate) fn act(
             world.entities.minds[person] = mind;
         }
         if !calm {
+            world.leave_station(person);
             world.entities.bodies[person].facing = input.aim;
             let vel = speeds.get(&person).copied().unwrap_or_default();
             systems::walk(world, person, &input, vel, true);
@@ -180,34 +181,33 @@ fn cover(low: bool) -> Cover {
     if low { Cover::Hiding } else { Cover::Real }
 }
 
+/// Who made a noise, where, how high above that, how far it reaches, and what friends know from it.
+type Heard = (Entity, Place, f32, f32, Option<(Place, f32)>);
+
 /// Everyone with a mind hears what happened in this tick.
 pub(crate) fn listen(world: &mut World, events: &[Event]) {
     if world.entities.minds.entities().next().is_none() {
         return;
     }
     let tick = world.tick;
-    let is_player = |who: Entity| world.entities.crews.get(who).is_some_and(|c| c.player.is_some());
-    // Who made them, where, and how far they reach.
     let all = events.iter().filter_map(|event| world.noise_of(event)).chain(world.steps(tick));
-    let noises: Vec<(Entity, Place, f32, f32)> = all
+    let noises: Vec<Heard> = all
         .filter_map(|noise| {
-            let by = noise.by?;
-            let (at, height) = match world.entities.minds.get(by) {
-                // Friends know what it means.
-                Some(mind) if matches!(noise.kind, NoiseKind::Shot(_)) => {
-                    let at = mind.suspect?;
-                    (at, world.entities.structures.get(at.on)?.nav.height(at.point()) + 1.0)
-                }
-                _ if is_player(by) => (noise.at, noise.height),
-                _ => return None,
+            let by = noise.by.filter(|by| !world.is_unnoticed(*by))?;
+            let told = || {
+                let mind = world.entities.minds.get(by)?;
+                let at = mind.suspect.filter(|_| matches!(noise.kind, NoiseKind::Shot(_)))?;
+                Some((at, world.entities.structures.get(at.on)?.nav.height(at.point()) + 1.0))
             };
-            Some((by, at, height, noise.reach))
+            Some((by, noise.at, noise.height, noise.reach, told()))
         })
         .collect();
     let shot: Vec<(Entity, Place)> = events
         .iter()
         .filter_map(|event| match *event {
-            Event::Hit { shooter, on, from, hit: Some((who, _)), .. } if is_player(shooter) => {
+            Event::Hit { shooter, on, from, hit: Some((who, _)), .. }
+                if world.is_hostile(who, shooter) && !world.is_unnoticed(shooter) =>
+            {
                 // Not always on what they are on.
                 let (frames, there) = (&world.entities.frames, world.entities.places.get(shooter)?);
                 let pos = frames[there.on].to_local(frames[on].to_world(from)).truncate();
@@ -229,15 +229,25 @@ pub(crate) fn listen(world: &mut World, events: &[Event]) {
         let hurt = shot.iter().find(|(who, _)| *who == person).map(|(_, from)| *from);
         let mut space = None;
         let others = noises.iter().filter(|(by, ..)| *by != person);
-        let heard = others.filter_map(|(_, at, height, reach)| {
-            let left = world.hears(person, *at, *height, *reach, &mut space)?;
-            Some((left, *at))
+        let heard = others.filter_map(|(by, at, height, reach, told)| {
+            let (at, height) = match world.is_hostile(person, *by) {
+                true => (*at, *height),
+                // Friends know what it means.
+                false => told.filter(|_| world.is_friend(person, *by))?,
+            };
+            let left = world.hears(person, at, height, *reach, &mut space)?;
+            Some((left, at))
         });
         let news = hurt.or_else(|| {
             let (_, at) = heard.max_by(|a, b| a.0.total_cmp(&b.0))?;
             Some(world.somewhere_near(person, at))
         });
         let Some(place) = news else { continue };
+        if hurt.is_none() && world.stays_at_station(person) {
+            // Others can go and look.
+            world.report(person, place);
+            continue;
+        }
         let mind = &mut world.entities.minds[person];
         match mind.mood {
             // Seeing is better.
@@ -371,15 +381,18 @@ impl World {
         if let Some((gun, slot)) = self.held_gun(person) {
             let loaded = self.entities.crews[person].shooting.loaded[slot];
             input.reload = loaded == 0 || (!seen && loaded <= gun.magazine / 2);
+        } else if mind.mood != Mood::Calm {
+            // They were holding something else.
+            input.slot = self.slot_of(person, |item| item.gun().is_some());
         }
         (mind, input)
     }
 
-    /// Notices players in sight. Returns whether there is one.
+    /// Notices enemies in sight. Returns whether there is one.
     fn look(&self, person: Entity, mind: &mut Mind) -> bool {
         let (tick, mut space) = (self.tick, None);
-        let players = self.players.values().copied();
-        let in_sight = players.filter_map(|who| Some((self.spots(person, who, &mut space)?, who)));
+        let in_sight =
+            self.foes(person).filter_map(|who| Some((self.spots(person, who, &mut space)?, who)));
         // Rather the one they are fighting already.
         let known = |who: Entity| mind.mood == Mood::Fighting(who);
         let closest = in_sight.min_by(|a, b| known(b.1).cmp(&known(a.1)).then(a.0.total_cmp(&b.0)));
@@ -610,7 +623,7 @@ impl World {
         let Some((gun, _)) = self.held_gun(person) else { return };
         let ahead = Vec2::from_angle(input.aim);
         let friend =
-            |other: Entity| other != person && self.entities.minds.has(other) && self.alive(other);
+            |other: Entity| other != person && !self.is_hostile(person, other) && self.alive(other);
         let ready = seen && mind.notice >= 1.0 && wrap(input.aim - wanted).abs() < ON_TARGET;
         // Short bursts, or one shot at a time.
         let beat = tick + u64::from(person.0) * 29;
@@ -633,7 +646,7 @@ impl World {
         };
         let blocked = ready
             && pull
-            && self.entities.minds.entities().any(|other| friend(other) && in_the_way(other));
+            && self.entities.bodies.entities().any(|other| friend(other) && in_the_way(other));
         input.fire = ready && pull && !blocked;
 
         let [near, far] = gun.comfort;
@@ -665,7 +678,11 @@ impl World {
 
     /// All enemies of the players.
     pub fn enemies(&self) -> impl Iterator<Item = (Entity, &Mind, Place)> {
-        let all = (&self.entities.minds, &self.entities.places).join();
-        all.filter(|(who, _)| self.alive(*who)).map(|(who, (mind, place))| (who, mind, *place))
+        let entities = &self.entities;
+        let all = (&entities.minds, &entities.places, &entities.factions).join();
+        all.filter(|(who, (.., faction))| {
+            faction.is_hostile_to(Faction::Players) && self.alive(*who)
+        })
+        .map(|(who, (mind, place, _))| (who, mind, *place))
     }
 }
