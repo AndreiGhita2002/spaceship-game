@@ -24,3 +24,4 @@ mod street_pipes;
 mod street_props;
 pub mod street_surfaces;
 pub mod vision;
+pub mod void_lights;

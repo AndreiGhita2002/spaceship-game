@@ -378,17 +378,21 @@ fn concrete_ambient() -> vec3<f32> {
 
 // Light from lamps on the megastructure.
 fn lamp_light(p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
+    // A bit where no big lamp is near, or ships would be black.
+    var sum = select(vec3<f32>(0.0), vec3<f32>(0.1, 0.105, 0.12), globals.lamps[0].color.w > 0.0);
     for (var i = 0; i < MAX_LIGHTS; i++) {
         let lamp = globals.lamps[i];
         let offset = lamp.pos_range.xyz - p;
         let dist = length(offset);
         if dist < lamp.pos_range.w {
-            let facing = max(dot(normal, offset / dist), 0.0);
-            sum += lamp.color.rgb * facing * lamp_strength(dist, lamp.pos_range.w);
+            // Some of it comes back from everything around, so that what faces away isn't black.
+            let facing = max(dot(normal, offset / dist), 0.0) + lamp.color.w;
+            let light = lamp.color.rgb * facing * lamp_strength(dist, lamp.pos_range.w) * 5.0;
+            // The wall right behind a big lamp would be nothing but white.
+            sum += light / (1.0 + select(0.0, 0.12, lamp.color.w > 0.0) * light.r);
         }
     }
-    return sum * 5.0;
+    return sum;
 }
 
 // 0..1: can the player see this point outside the ship? Negative if it should not be drawn.

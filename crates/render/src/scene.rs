@@ -119,7 +119,8 @@ pub struct Light {
     /// Nothing further away than this is lit. Negative for those outside, which no floors are in the way of.
     pub range: f32,
     pub color: Vec3,
-    /// How much the frame that it belongs to is turned. Only matters if it has a light map.
+    /// How much the frame that it belongs to is turned, if it has a light map. For `Scene::lamps`, which have none, it is how
+    /// much of their light comes back from everything around, 0..1.
     pub turn: f32,
 }
 

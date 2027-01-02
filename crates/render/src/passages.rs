@@ -1,4 +1,4 @@
-//! Maintenance Access: lights along the edges of the void, and where its streets will be. Everything is
+//! Maintenance Access: its doors, and where its streets will be. Everything is
 //! worked out again from the sector, as it never changes and isn't in the world.
 
 use std::{
@@ -9,26 +9,16 @@ use std::{
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{
     Biome, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line, Passages,
-    SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
-    megastructure::LANDING_Z,
+    SectorNode, Slat, Space, Street, StreetDoor, Structure, World, megastructure::LANDING_Z,
 };
 
 use crate::{
-    scene::{Instance, LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
+    scene::{Instance, Layer, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
     street_furniture,
     street_surfaces::StreetSurfaces,
     vision::LIGHT_HEIGHT,
+    void_lights::VoidLights,
 };
-
-/// Between lamps, in metres.
-const LAMPS_APART: f32 = 42.0;
-/// How far they are in front of the edge and above it.
-const LAMP_OUT: f32 = 3.0;
-const LAMP_UP: f32 = 9.0;
-/// Of the strips of light: how thick and high they are, and how far below the top.
-const STRIP: f32 = 0.3;
-const STRIP_HEIGHT: f32 = 0.8;
-const STRIP_DEPTH: f32 = 3.0;
 
 /// How high the floors of streets are. Matches scene.wgsl.
 const STREETS: f32 = LANDING_Z;
@@ -65,8 +55,7 @@ const OPEN: Vec3 = vec3(0.3, 0.85, 0.35);
 pub struct PassageLook {
     node: SectorNode,
     map: Passages,
-    strips: Vec<Slat>,
-    lamps: Vec<Vec2>,
+    pub lights: VoidLights,
 }
 
 impl PassageLook {
@@ -81,24 +70,7 @@ impl PassageLook {
 
     fn new(node: SectorNode) -> Self {
         let map = Passages::new(node);
-        let edges = map.cells.edges();
-        let strips = edges.iter().map(|([from, to], _)| {
-            // Half of it is inside the wall. A bit longer, so that they join at corners.
-            let strip = Slat::between(*from, *to, STRIP * 2.0);
-            Slat { half: strip.half + Vec2::new(STRIP, 0.0), ..strip }
-        });
-        let mut lamps: Vec<Vec2> = Vec::new();
-        for ([from, to], out) in &edges {
-            let count = (from.distance(*to) / LAMPS_APART).ceil();
-            for i in 0..count as usize {
-                let pos = from.lerp(*to, (i as f32 + 0.5) / count) + *out * LAMP_OUT;
-                // Edges that aren't straight have many short parts.
-                if lamps.iter().all(|other| other.distance(pos) > LAMPS_APART * 0.8) {
-                    lamps.push(pos);
-                }
-            }
-        }
-        Self { node, strips: strips.collect(), lamps, map }
+        Self { node, lights: VoidLights::new(&map), map }
     }
 }
 
@@ -387,21 +359,6 @@ impl Scene {
         }
     }
 
-    pub fn add_void_edges(&mut self, look: &PassageLook, base: &Frame, eye: Vec3) {
-        let eye = base.to_world(eye).truncate();
-        let near = |shape: &&Slat| shape.distance(eye) < VIEW_DISTANCE;
-        for strip in look.strips.iter().filter(near) {
-            let z = TOP - STRIP_DEPTH;
-            self.add_flat(base, strip, z, STRIP_HEIGHT, LAMP_COLOR, Layer::OutsideGlow);
-        }
-        self.lamps.extend(look.lamps.iter().map(|pos| Light {
-            pos: base.to_local(pos.extend(SOLID_TOP + LAMP_UP)),
-            range: 90.0,
-            color: LAMP_COLOR * 1.5,
-            turn: 0.0,
-        }));
-    }
-
     /// Where things will be, on top of what is solid now. For debugging.
     pub fn add_passage_plan(&mut self, look: &PassageLook, base: &Frame, eye: Vec3, on_foot: bool) {
         let eye = base.to_world(eye).truncate();
@@ -478,18 +435,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lamps_are_over_the_void_and_only_made_for_this_biome() {
+    fn it_is_only_made_for_this_biome() {
         let mut world = World::demo(1);
         let mut look = None;
         PassageLook::update(&mut look, &world);
         assert!(look.is_none());
         world.change_biome(Biome::MaintenanceAccess);
         PassageLook::update(&mut look, &world);
-        let found = look.as_ref().unwrap();
-        assert!(found.lamps.len() > 20 && found.strips.len() > 50);
-        for lamp in &found.lamps {
-            assert!(world.entities.obstacles.values().all(|o| !o.shape.contains(*lamp)), "{lamp}");
-        }
+        assert!(look.is_some());
         world.change_biome(Biome::Towers);
         PassageLook::update(&mut look, &world);
         assert!(look.is_none());

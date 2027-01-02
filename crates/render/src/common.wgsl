@@ -8,7 +8,7 @@ const MAX_PANES: i32 = 16;
 struct Light {
     // w: how far it reaches, or 0 if unused. Negative if it reaches other decks
     pos_range: vec4<f32>,
-    // w: angle that its row of `visibility` is turned by
+    // w: angle that its row of `visibility` is turned by. For `lamps`: how much of it comes back from everything around
     color: vec4<f32>,
 }
 
