@@ -790,7 +790,7 @@ impl Game {
             if entities.structures[*on].tunnels.is_some() {
                 self.street_surfaces.update(&entities.structures[*on]);
                 self.doors_in_sight.update(view, *on, viewer, dt);
-                scene.uncovered.extend(self.doors_in_sight.uncovered(view, *on, frame));
+                scene.uncovered.extend(self.doors_in_sight.uncovered(view, *on, viewer, frame));
             }
             scene.within(i + 1, |scene| {
                 if !is_ship {

@@ -615,6 +615,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The walls of the void go on above that (`VoidWall` in `passages.rs`), only for those who aren't in a street, and only where they face the camera. `void_wall_shown`
   in `scene.wgsl` fades them at the top, around the player and the ship, and wherever they would cover something in sight. They are only visual.
   `Space::level`, which makes the map of what players see, knows no `Obstacle`s, so `PassageLook::end_sight` ends it at the edge of the void.
+- Heavy doors stand a bit behind the edge of the void, so those walls have a window with a soft edge in front of each one that is in sight (`window_to_door`), from ships too. It
+  uses the same boxes as `is_before_door` (`Uncovered`), with one for the floor between the door and the void (`floor_before`). Lamps at openings could do the same.
 - `street_decor.rs` in `render` makes the decorations of streets, by the same rules as on ships, and `Decorator` shows both. They are made
   once for each network, and only those close to the player are sent, whenever they get to another square of `PART` metres. What hangs on walls is
   `Layer::StreetDetail`, which is seen wherever the wall behind it is. Vents stay away from doors, corners and other walls (`is_free`).

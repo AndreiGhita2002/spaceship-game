@@ -501,7 +501,7 @@ fn is_opened(p: vec3<f32>) -> bool {
 
 // Doors in sight are never covered, no matter what else is there.
 fn is_before_door(p: vec3<f32>, pixel: vec2<f32>) -> bool {
-    if !in_streets() || p.z < STREETS || globals.feed.y >= 0.0 {
+    if p.z < STREETS || globals.feed.y >= 0.0 {
         return false;
     }
     let away = p - globals.camera.xyz;
@@ -667,7 +667,30 @@ fn void_wall_shown(p: vec3<f32>) -> f32 {
         let inside = sight_reach(offset, 0, 0.0) - length(offset);
         shown = min(shown, 1.0 - smoothstep(0.5, 5.0, inside));
     }
-    return shown;
+    return shown * (1.0 - window_to_door(p));
+}
+
+// 0..1: how far the tall walls are open here, to show a door in sight behind them. Its edge is soft.
+fn window_to_door(p: vec3<f32>) -> f32 {
+    let ahead = normalize(p - globals.camera.xyz);
+    var open = 0.0;
+    for (var i = 0; i < MAX_UNCOVERED; i++) {
+        let door = globals.doors[i];
+        if door.at.z <= 0.0 {
+            break;
+        }
+        let to_door = vec3<f32>(door.at.xy, STREETS + door.at.z * 0.5) - p;
+        let far = dot(to_door, ahead);
+        // Walls behind it don't cover it.
+        if far > 0.0 {
+            let offset = ahead * far - to_door;
+            let along = door.shape.xy;
+            let own = vec3<f32>(dot(offset.xy, along), dot(offset.xy, vec2<f32>(-along.y, along.x)), offset.z);
+            let beside = length(max(abs(own) - vec3<f32>(door.shape.zw, door.at.z * 0.5), vec3<f32>(0.0)));
+            open = max(open, door.at.w * (1.0 - smoothstep(0.7, 2.2, beside)));
+        }
+    }
+    return open;
 }
 
 // Is the player on the same level as the streets?
@@ -680,7 +703,7 @@ fn in_streets() -> bool {
 // `DoorsInSight` in passages.rs.
 fn is_door_left_out(p: vec3<f32>, wear: f32, pixel: vec2<f32>) -> bool {
     if !in_streets() {
-        return p.z > STREETS + 1.3;
+        return p.z > STREETS + 1.3 && globals.output.w < 0.5 && wear <= dither(pixel);
     }
     return (globals.output.w < 0.5 && wear <= dither(pixel)) || is_over_player(p, pixel);
 }
@@ -1125,6 +1148,9 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
             if in.layer == STREET_DOOR && in_streets() {
                 // Only if someone could see all of it is it drawn at all.
                 visible = select(faced(in.world.xy - globals.viewer.xy), 1.0, globals.output.w > 0.5);
+            } else if in.layer == STREET_DOOR && visible >= 0.0 && globals.feed.y < 0.0 {
+                // From a ship they can also be in sight, but below it they are always there.
+                visible = max(visible, in.material.y * faced(in.world.xy - globals.viewer.xy));
             }
         } else {
             visible = outside_visibility(in.world);

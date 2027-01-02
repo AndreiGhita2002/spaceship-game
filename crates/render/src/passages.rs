@@ -8,12 +8,13 @@ use std::{
 
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{
-    Biome, BlockKind, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
+    Biome, BlockKind, Burrow, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
     Passages, SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
     megastructure::LANDING_Z,
 };
 
 use crate::{
+    scene::EYE_HEIGHT,
     scene::{Instance, LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
     street_furniture,
     street_surfaces::StreetSurfaces,
@@ -221,7 +222,9 @@ impl DoorsInSight {
     pub fn update(&mut self, world: &World, on: Entity, viewer: Viewer, dt: f32) {
         self.0.retain(|door, _| world.entities.doors.has(*door));
         let space = world.space(&world.entities.frames[on]);
-        let eye = viewer.eye.truncate();
+        // As high above their own floor as in the streets, for those on ships.
+        let eyes = viewer.eye + Vec3::Z * (LIGHT_HEIGHT - EYE_HEIGHT);
+        let eye = eyes.truncate();
         for (entity, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
             let DoorKind::Street(door) = door.kind else { continue };
             if place.on != on {
@@ -231,7 +234,7 @@ impl DoorsInSight {
                 self.0.remove(&entity);
                 continue;
             }
-            let goal = f32::from(is_in_sight(&space, &door, eye));
+            let goal = f32::from(is_in_sight(&space, &door, eyes));
             // Those that weren't there before are as they should be.
             let shown = self.0.entry(entity).or_insert(goal);
             *shown += (goal - *shown).clamp(-dt / Self::TIME, dt / Self::TIME);
@@ -239,8 +242,18 @@ impl DoorsInSight {
     }
 
     /// Those on a network that is there.
-    pub fn uncovered(&self, world: &World, on: Entity, frame: &Frame) -> Vec<Uncovered> {
+    pub fn uncovered(
+        &self,
+        world: &World,
+        on: Entity,
+        viewer: Viewer,
+        frame: &Frame,
+    ) -> Vec<Uncovered> {
+        /// Of the floor in front of a door.
+        const FLAT: f32 = 0.05;
         let entities = &world.entities;
+        let burrow = entities.structures[on].layout.burrow.as_ref();
+        let in_streets = (viewer.eye.z - EYE_HEIGHT).abs() < 0.5;
         let mut all = Vec::new();
         for (entity, shown) in self.0.iter().filter(|(_, shown)| **shown > 0.0) {
             let (door, place) = (&entities.doors[*entity], entities.places[*entity]);
@@ -258,12 +271,31 @@ impl DoorsInSight {
             let half = Vec2::new(shape.half.x, POST_DEPTH + BEAM_OUT);
             add(Slat { half, ..shape }, frame_height(door, style) + 0.04);
             // Heavy ones swing away from there.
-            if let Some(leaf) = door.leaf() {
+            if let Some(leaf) = door.leaf().filter(|_| door.open > 0.0) {
                 add(leaf, leaf.half.x * 2.0 + SILL);
+            }
+            // In streets the floor is open wherever it is in sight.
+            if let Some(burrow) = burrow.filter(|_| !in_streets && style == DoorStyle::Heavy)
+                && let Some(floor) = floor_before(burrow, &shape, viewer.eye.truncate())
+            {
+                add(floor, FLAT);
             }
         }
         all
     }
+}
+
+/// The floor from a door to the void, if that is on the same side as `eye`.
+fn floor_before(burrow: &Burrow, door: &Slat, eye: Vec2) -> Option<Slat> {
+    const STEP: f32 = 0.25;
+    /// A bit more than the furthest that doors are from the void.
+    const FURTHEST: usize = 48;
+    let out = door.along.perp();
+    let out = if (eye - door.middle).dot(out) < 0.0 { -out } else { out };
+    let is_floor = |at| burrow.floors.iter().any(|floor| floor.contains(at));
+    let steps = (1..=FURTHEST).find(|i| !is_floor(door.middle + out * *i as f32 * STEP))?;
+    let half = steps as f32 * STEP * 0.5;
+    Some(Slat { middle: door.middle + out * half, half: Vec2::new(door.half.x, half), ..*door })
 }
 
 /// How high the posts of a door are. They are a bit higher than what covers the streets, or nobody would see the top. The
@@ -276,18 +308,18 @@ fn frame_height(door: &Door, style: DoorStyle) -> f32 {
     }
 }
 
-/// Could someone in the streets see a door from here, if they looked there? They see all of it or nothing, so that both of
+/// Could someone see a door from here, if they looked there? They see all of it or nothing, so that both of
 /// its lights always show. It ends what they see, so this is about places in front of it.
-fn is_in_sight(space: &Space, door: &StreetDoor, eye: Vec2) -> bool {
+fn is_in_sight(space: &Space, door: &StreetDoor, eye: Vec3) -> bool {
     /// Further than any door sticks out while it is shut.
     const IN_FRONT: f32 = 0.42;
     let Slat { middle, along, half } = door.shape;
     let out = along.perp();
-    let side = if (eye - middle).dot(out) < 0.0 { -out } else { out };
+    let side = if (eye.truncate() - middle).dot(out) < 0.0 { -out } else { out };
     [0.0, -0.3, 0.3, -0.6, 0.6].iter().any(|off| {
         let at = middle + along * half.x * off + side * IN_FRONT;
         let line = Line::Sight(Cover::Low);
-        space.is_clear(eye.extend(LIGHT_HEIGHT), at.extend(LIGHT_HEIGHT), line)
+        space.is_clear(eye, at.extend(LIGHT_HEIGHT), line)
     })
 }
 
@@ -572,6 +604,36 @@ impl Scene {
 mod tests {
     use super::*;
 
+    /// All that is uncovered for someone with their eyes here.
+    fn uncovered_from(world: &World, eye: Vec3) -> Vec<Uncovered> {
+        let entities = &world.entities;
+        let networks = entities.structures.iter().filter(|(_, s)| s.tunnels.is_some());
+        let found = networks.flat_map(|(on, _)| {
+            let frame = &entities.frames[on];
+            let eye = frame.to_local(eye);
+            let viewer =
+                Viewer { deck: 0, floor_z: eye.z - EYE_HEIGHT, eye, camera: eye, yaw: 0.0 };
+            let mut doors = DoorsInSight::default();
+            doors.update(world, on, viewer, 1.0);
+            doors.uncovered(world, on, viewer, frame)
+        });
+        found.collect()
+    }
+
+    #[test]
+    fn heavy_doors_are_uncovered_for_those_on_ships() {
+        let mut world = World::demo(2);
+        world.change_biome(Biome::MaintenanceAccess);
+        // Above the roof of the ship.
+        let found = uncovered_from(&world, vec3(0.0, 0.0, 4.5));
+        let (floors, doors): (Vec<&Uncovered>, Vec<&Uncovered>) =
+            found.iter().partition(|one| one.height < 0.1);
+        assert!(!doors.is_empty() && floors.len() == doors.len(), "{found:?}");
+        for (floor, door) in floors.iter().zip(&doors) {
+            assert!(floor.shape.distance(door.shape.middle) < 0.1);
+        }
+    }
+
     #[test]
     fn lamps_are_over_the_void_and_only_made_for_this_biome() {
         let mut world = World::demo(1);
@@ -650,6 +712,7 @@ mod tests {
             for door in &doors {
                 let seen = [-1.0, 1.0].map(|side| {
                     let eye = door.shape.middle + door.shape.along.perp() * side;
+                    let eye = eye.extend(LIGHT_HEIGHT);
                     assert!(is_in_sight(&space, door, eye), "{door:?} from {side}");
                     doors.iter().filter(|other| is_in_sight(&space, other, eye)).count()
                 });
