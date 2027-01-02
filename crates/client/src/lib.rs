@@ -20,6 +20,7 @@ mod ropes;
 mod ship_file;
 mod sighting;
 mod sounds;
+mod zoom;
 
 use render::{
     decor, displays, look, passages, picture, renderer, scene, street_lamps, street_surfaces,

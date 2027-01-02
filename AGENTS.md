@@ -147,6 +147,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `Orbit::yaw`, or `Viewer::yaw` in the renderer, where texts on floors flip over instead of being upside down.
   The client rotates walking to match the screen before sending it. The sim knows nothing about the camera.
 
+- `Zoom` (`zoom.rs` in the client) is how far the camera is away. With "Wide view" in the settings (`--wide 40`), which is a trial and off by default, it also sees
+  a wider angle the further players zoom out, from `CAMERA_FOV` up to what the slider says. It is from closer then, so everything has more depth. So that nobody gets an
+  advantage, they can zoom out less far: the picture never reaches more than `ALLOWANCE` further than the usual one on the player's own level. Debug mode still
+  zooms out further, and climbing has the usual angle.
+
 ### Walls, machines and damage
 - A ship is described by its floor plan (`Layout`), and everything drawn is made from that. The hull is `Layout::outline`, any convex
   shape. Walls are cut into `Segment`s of about 1.5 m, which can be bent. For the sim they are straight, and only the

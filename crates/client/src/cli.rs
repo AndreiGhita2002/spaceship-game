@@ -49,6 +49,7 @@ Starting point:
   --heading DEGREES   turn the ship, counter-clockwise
   --cruise PERCENT    fly ahead with this throttle from the start, for example into something
   --camera DEGREES    camera angle, 30 to 90
+  --wide DEGREES      see a wider angle when zoomed out, up to this, 20 to 70
   --look X,Y          point the camera here instead of at the player
   --biome NAME        towers, concrete, space, debug, outside or maintenance_access
   --seed NUMBER       another sector: 2002 unless told otherwise. The same number gives the same map
@@ -144,6 +145,7 @@ struct Options {
     host: Option<String>,
     connect: Option<String>,
     camera: Option<f32>,
+    wide: Option<f32>,
     look: Option<Vec2>,
     light: Option<f32>,
     scale: Option<f32>,
@@ -195,6 +197,10 @@ pub fn run() {
     };
     if let Some(angle) = options.camera {
         settings.camera_angle = angle;
+    }
+    if let Some(angle) = options.wide {
+        settings.wide_view = true;
+        settings.widest_view = angle;
     }
     if let Some(light) = options.light {
         settings.background_light = light;
@@ -332,6 +338,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
         host: None,
         connect: None,
         camera: None,
+        wide: None,
         look: None,
         light: None,
         scale: None,
@@ -428,6 +435,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, Stri
             "--look" => {
                 let [x, y] = pair(&value()?, ',')?;
                 options.look = Some(vec2(x, y));
+            }
+            "--wide" => {
+                let angle = number(&value()?)?;
+                if !(20.0..=70.0).contains(&angle) {
+                    return Err("--wide must be from 20 to 70".into());
+                }
+                options.wide = Some(angle);
             }
             "--camera" => {
                 let angle = number(&value()?)?;

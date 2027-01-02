@@ -33,6 +33,7 @@ use crate::{
     sounds::{Playing, Sound},
     street_surfaces::StreetSurfaces,
     vision::{self, LIGHT_HEIGHT, LightMaps},
+    zoom::Zoom,
 };
 
 pub const SEED: u64 = 2002;
@@ -90,19 +91,6 @@ struct Aiming {
     repairing: Option<Target>,
     /// The display that the mouse points at.
     panel: Option<PanelId>,
-}
-
-/// Smoothed zoom, in metres from the centre to the top of the screen.
-struct Zoom {
-    target: f32,
-    current: f32,
-}
-
-impl Zoom {
-    fn update(&mut self, scroll: f32, max: f32, dt: f32) {
-        self.target = (self.target * (-scroll * 0.12).exp()).clamp(3.0, max);
-        self.current += (self.target - self.current) * (1.0 - (-dt * 9.0).exp());
-    }
 }
 
 /// When the server says that things are elsewhere than predicted, they slide there instead of
@@ -246,7 +234,7 @@ impl Game {
             danger,
             focus: None,
             fallen: (0.0, None),
-            zoom: Zoom { target: 7.5, current: 7.5 },
+            zoom: Zoom::default(),
             shake: 0.0,
             light_maps: LightMaps::default(),
             appeared: BTreeMap::new(),
@@ -376,7 +364,9 @@ impl Game {
             self.orbit.elevation(usual, low)
         };
         self.corrections.fade(dt);
-        self.zoom.update(input.take_scroll(), if settings.debug { 120.0 } else { 19.0 }, dt);
+        let widest = settings.wide_view.then(|| settings.widest_view.to_radians());
+        let climbing = self.orbit.climbing();
+        self.zoom.update(input.take_scroll(), widest, self.elevation, climbing, settings.debug, dt);
 
         self.receive();
         let aiming = self.aim(self.interpolated(), input, screen);
@@ -1106,7 +1096,8 @@ impl Game {
     fn camera(&self, focus: Vec3, screen: Vec2) -> Camera {
         let focus = self.focus.map_or(focus, |at| at.extend(focus.z));
         let yaw = self.orbit.yaw();
-        Camera::new(focus, self.zoom.current, self.elevation, yaw, screen.x / screen.y)
+        let (size, fov) = (self.zoom.half_height, self.zoom.fov);
+        Camera::wide(focus, size, self.elevation, yaw, screen.x / screen.y, fov)
     }
 
     /// The moment that `interpolated` shows, in ticks after the last one.

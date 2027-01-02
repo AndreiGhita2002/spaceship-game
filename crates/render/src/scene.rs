@@ -1394,7 +1394,7 @@ fn look(kind: BlockKind) -> (f32, Vec3, f32) {
 /// starboard, so the bow points to the upper left.
 pub const CAMERA_YAW: f32 = -FRAC_PI_4;
 /// Narrow, so the view is nearly parallel but the megastructure keeps some depth.
-const CAMERA_FOV: f32 = 0.35;
+pub const CAMERA_FOV: f32 = 0.35;
 
 /// Looks at a point from an isometric-style angle.
 pub struct Camera {
@@ -1407,13 +1407,25 @@ impl Camera {
     /// `elevation` is the angle above the horizon: true isometric is about 35 degrees.
     /// `yaw` is usually `CAMERA_YAW`.
     pub fn new(focus: Vec3, half_height: f32, elevation: f32, yaw: f32, aspect: f32) -> Self {
-        let distance = half_height / (CAMERA_FOV * 0.5).tan();
+        Self::wide(focus, half_height, elevation, yaw, aspect, CAMERA_FOV)
+    }
+
+    /// The same, but sees `fov` radians from the bottom to the top. Wider views are from closer, and have more depth.
+    pub fn wide(
+        focus: Vec3,
+        half_height: f32,
+        elevation: f32,
+        yaw: f32,
+        aspect: f32,
+        fov: f32,
+    ) -> Self {
+        let distance = half_height / (fov * 0.5).tan();
         let up_screen = Vec2::from_angle(yaw).rotate(Vec2::Y);
         let (sin, cos) = elevation.sin_cos();
         let eye = focus + (-up_screen * cos).extend(sin) * distance;
         let view = glam::camera::rh::view::look_at_mat4(eye, focus, (up_screen * sin).extend(cos));
         let proj = glam::camera::rh::proj::directx::perspective(
-            CAMERA_FOV,
+            fov,
             aspect,
             distance * 0.2,
             distance + 1500.0,

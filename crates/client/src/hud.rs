@@ -33,6 +33,9 @@ pub struct Settings {
     pub camera_angle: f32,
     /// The same while climbing.
     pub climb_angle: f32,
+    /// See a wider angle when zoomed out, for more depth, and up to how many degrees. To try it out.
+    pub wide_view: bool,
+    pub widest_view: f32,
     /// Percent. Light outside the ship that doesn't come from lamps.
     pub background_light: f32,
     /// Percent of the pixels of the screen, each way. The HUD and screens in the game stay sharp.
@@ -81,6 +84,8 @@ impl Default for Settings {
             hidden: false,
             camera_angle: 50.0,
             climb_angle: CLIMB_ANGLE,
+            wide_view: false,
+            widest_view: 40.0,
             background_light: 10.0,
             render_scale: 100.0,
             keybinds: Keybinds::default(),
@@ -323,7 +328,14 @@ fn settings_window(
                     }
                 },
             );
-            ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut settings.show_nav, "Debug: navmesh");
+                ui.checkbox(&mut settings.wide_view, "Wide view").on_hover_text(
+                    "Sees a wider angle when zoomed out, up to this. It is from closer, so it shows about as much",
+                );
+                let slider = egui::Slider::new(&mut settings.widest_view, 20.0..=70.0);
+                ui.add_enabled(settings.wide_view, slider.integer().suffix("°"));
+            });
             ui.horizontal(|ui| {
                 if ui.button("Respawn").on_hover_text("Start again with a new body").clicked() {
                     settings.respawn = true;
