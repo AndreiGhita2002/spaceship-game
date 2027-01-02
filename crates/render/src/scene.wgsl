@@ -114,6 +114,16 @@ fn vs_scene(
         out.surface = vec2<f32>(-pos.x, pos.z) * size_opacity.xz;
         out.turn = vec4<f32>(size_opacity.xz, 0.0, 0.0);
     }
+    if out.layer == PLATFORM && torn.w > 0.0 {
+        // See `spill`: metres from its middle, and its size.
+        out.surface = pos.xy * size_opacity.xy;
+        out.turn = vec4<f32>(size_opacity.xy, 0.0, 0.0);
+    }
+    if torn.w > 0.0 && (out.layer == STREET_DETAIL || out.layer == PLATFORM) {
+        // How faint it is. Opacity would dissolve it into dots.
+        out.turn.z = size_opacity.w;
+        out.color.a = 1.0;
+    }
     if out.layer == HEARD {
         out.attached = pos * 2.0;
         if material.y < 0.5 || material.y > 2.5 {
@@ -581,6 +591,19 @@ fn decal(kind: i32, at: vec2<f32>, size: vec2<f32>, seed: f32, far: f32) -> f32 
     return side * runs * patches * select(0.8, 0.95, kind == 1);
 }
 
+// How deep a puddle (kind 4) or a stain (kind 5) on a floor is, from 0 at its edge to about 1. Must match street_decals.rs.
+// `at` is in metres from its middle. With a negative seed it spreads from a wall, which is on the side where y is lowest.
+fn spill(at: vec2<f32>, size: vec2<f32>, seed: f32) -> f32 {
+    var q = at / size * 2.0;
+    if seed < 0.0 {
+        q.y = (q.y + 1.0) * 0.5;
+    }
+    let p = at + abs(seed) * vec2<f32>(37.0, 53.0);
+    let rough = bumps(p * 1.9) * 0.5 + bumps(p * 4.7) * 0.25 + bumps(p * 13.0) * 0.06;
+    // Nothing is left where the plate ends.
+    return 1.0 - length(q) - rough * smoothstep(0.0, 0.5, length(q));
+}
+
 // Is the player on the same level as the streets?
 fn in_streets() -> bool {
     return abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5;
@@ -879,10 +902,39 @@ fn cut_out(in: VsOut) -> f32 {
 }
 
 // `outer` is the way that the surface itself faces, and `normal` has the bumps of its material.
-fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>, made_of: Surface) -> Pixel {
+fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, made_of: Surface) -> Pixel {
     let camera = globals.camera.xyz;
     var paint = in.color.rgb;
     var surface = made_of;
+    var normal = bumpy;
+    var covers = 1.0;
+    if in.layer == PLATFORM && in.torn.w > 0.0 {
+        let deep = spill(in.surface, in.turn.xy, in.material.y);
+        if deep < 0.01 {
+            discard;
+        }
+        if in.torn.w < 4.5 {
+            // Water, and a damp edge around it.
+            let water = smoothstep(0.1, 0.14, deep);
+            covers = mix(0.3 * smoothstep(0.0, 0.08, deep), 0.8, water);
+            let waves = vec2<f32>(bumps(in.surface * 7.0), bumps(in.surface * 7.0 + 31.0)) - 0.5;
+            normal = normalize(normal + vec3<f32>(waves * 0.05, 0.0));
+            // The ceiling shows in it, with things hanging there, and that moves along with the camera.
+            let up = reflect(normalize(in.world - camera), normal);
+            let above = in.world.xy + up.xy / max(up.z, 0.2) * 2.4;
+            let bright = smoothstep(0.35, 0.65, bumps(above * vec2<f32>(0.9, 2.3)));
+            let rim = smoothstep(0.1, 0.13, deep) * (1.0 - smoothstep(0.13, 0.19, deep));
+            surface.color = mix(paint, vec3<f32>(0.085, 0.105, 0.125), water * max(bright * 0.75, rim * 0.6));
+            surface.reflection = vec3<f32>(0.35) * water;
+            surface.gloss = 60.0;
+        } else {
+            // Darker in patches, and where its edge dried.
+            let patches = 0.55 + 0.45 * smoothstep(0.3, 0.7, bumps(in.surface * 3.1 + in.material.y * 71.0));
+            let dried = smoothstep(0.02, 0.06, deep) * (1.0 - smoothstep(0.06, 0.16, deep));
+            covers = smoothstep(0.0, 0.1, deep) * min(patches + dried * 0.35, 1.0) * 0.65;
+        }
+        covers *= in.turn.z;
+    }
     if !front {
         // Walls are hollow, which shows where they are torn.
         paint = vec3<f32>(0.022, 0.019, 0.017);
@@ -926,10 +978,10 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
     }
     var seen_at = in.world;
     var facing = outer;
-    var alpha = 1.0;
+    var alpha = covers;
     if in.layer == STREET_DETAIL {
         if in.torn.w > 0.0 {
-            alpha = decal(i32(in.torn.w), in.surface, in.turn.xy, in.material.y, distance(in.world, camera));
+            alpha = decal(i32(in.torn.w), in.surface, in.turn.xy, in.material.y, distance(in.world, camera)) * in.turn.z;
             if alpha < 0.02 {
                 discard;
             }

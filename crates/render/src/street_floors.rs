@@ -57,6 +57,14 @@ impl Kind {
     }
 }
 
+/// Something in a floor that may have made it wet or dirty.
+pub struct Leak {
+    pub at: Vec2,
+    /// Its number in the `Burrow`.
+    pub floor: usize,
+    pub is_drain: bool,
+}
+
 /// What is taken already, by squares, so that not all of it has to be looked at.
 #[derive(Default)]
 pub struct Taken(BTreeMap<[i32; 2], Vec<Slat>>);
@@ -88,13 +96,14 @@ impl Taken {
     }
 }
 
-pub fn lay(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) {
-    let Some(burrow) = &structure.layout.burrow else { return };
+pub fn lay(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) -> Vec<Leak> {
+    let mut leaks = Vec::new();
+    let Some(burrow) = &structure.layout.burrow else { return leaks };
     let seed = structure.layout.seed;
     let mut taken = Taken::default();
     pipes.grates.iter().for_each(|grate| taken.add(grate.grow(0.05)));
     burrow.doors.iter().for_each(|door| taken.add(door.shape.grow(0.2)));
-    for floor in &burrow.floors {
+    for (number, floor) in burrow.floors.iter().enumerate() {
         let mut rng = rng_at(seed, floor.middle, 30);
         let is_room = floor.half.y > ROOM;
         let place = |at: Vec2| floor.middle + floor.along * at.x + floor.along.perp() * at.y;
@@ -132,9 +141,14 @@ pub fn lay(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) {
             if chance < LIKELY && free.min_element() > 0.0 && taken.take(shape) {
                 let color = accent(seed, shape.middle, 31).unwrap_or(GREY);
                 add(&mut Floor { made, shape }, kind, color, &mut rng);
+                let is_drain = matches!(kind, Kind::Drain);
+                if is_drain || matches!(kind, Kind::Hatch | Kind::Port) {
+                    leaks.push(Leak { at: shape.middle, floor: number, is_drain });
+                }
             }
         }
     }
+    leaks
 }
 
 /// Puts flat things onto one place of a floor.

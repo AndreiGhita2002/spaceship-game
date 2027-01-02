@@ -1,14 +1,15 @@
 //! What time did to the walls of streets, and what people painted onto them: rust below the joints of pipes, stains
-//! below vents, cracks at corners, and numbers. Each is a flat plate on a wall. What is on it is worked out by
-//! `decal` in `scene.wgsl`, from noise, so there are no pictures to load. All of them are placeholders.
+//! below vents, cracks at corners, and numbers. Floors have puddles and stains. Each is a flat plate. What is on it is
+//! worked out by `decal` and `spill` in `scene.wgsl`, from noise, so there are no pictures to load. All of them are placeholders.
 
 use glam::{Vec2, Vec3, vec2, vec3};
-use sim::{Rng, Structure};
+use sim::{Rng, Slat, Structure};
 
 use crate::{
     decor::Detail,
-    scene::Instance,
+    scene::{Instance, Layer, instance},
     street_decor::{Made, Spot, is_free, rng_at},
+    street_floors::{Leak, Taken},
     street_pipes::{AREA, Pipes},
 };
 
@@ -17,10 +18,22 @@ const RUST: Vec3 = vec3(0.17, 0.085, 0.04);
 const GRIME: Vec3 = vec3(0.04, 0.04, 0.038);
 const CRACK: Vec3 = vec3(0.035, 0.035, 0.04);
 const PAINT: Vec3 = vec3(0.56, 0.56, 0.52);
+const WATER: Vec3 = vec3(0.05, 0.06, 0.07);
+const OIL: Vec3 = vec3(0.05, 0.045, 0.04);
+
+/// How faint the faintest are. The others are anywhere between that and 1.
+const FAINTEST_RUST: f32 = 0.3;
+const FAINTEST_STAIN: f32 = 0.3;
+const FAINTEST_CRACK: f32 = 0.35;
+const FAINTEST_SPILL: f32 = 0.45;
 
 /// How likely there is rust below a joint, and a crack at the end of a wall.
 const RUSTY: f32 = 0.55;
 const CRACKED: f32 = 0.3;
+/// How likely there is a puddle below a rusty joint, one at a drain, and a stain around a hatch or a port.
+const DRIPPING: f32 = 0.2;
+const FLOODED: f32 = 0.5;
+const SPILT: f32 = 0.4;
 /// A try for a number every so many metres of street, and how likely it is.
 const NUMBERS_APART: f32 = 12.0;
 const NUMBERED: f32 = 0.5;
@@ -30,12 +43,14 @@ const THIN: f32 = 0.003;
 const GLYPH: Vec2 = vec2(0.13, 0.23);
 const GAP: f32 = 0.03;
 
-/// Must match `decal` in `scene.wgsl`. From 16 on they are glyphs.
+/// Must match `decal` and `shade` in `scene.wgsl`. From 16 on they are glyphs.
 #[derive(Clone, Copy)]
 enum Kind {
     Rust = 1,
     Stain = 2,
     Crack = 3,
+    Puddle = 4,
+    Spill = 5,
 }
 
 /// Where a pipe may leak.
@@ -53,6 +68,10 @@ fn plate(spot: Spot, at: Vec2, size: Vec2, color: Vec3, kind: f32, seed: f32) ->
     Instance { torn: [0.0, 0.0, 0.0, kind], wear: seed, ..shape }
 }
 
+fn faded(shape: Instance, faintest: f32, rng: &mut Rng) -> Instance {
+    Instance { opacity: rng.range(faintest, 1.0), ..shape }
+}
+
 fn add(made: &mut Vec<Made>, detail: Detail, shape: Instance) {
     made.push(Made { detail, round: false, shape });
 }
@@ -63,13 +82,14 @@ pub fn stain(made: &mut Vec<Made>, spot: Spot, low: f32, wide: f32, rng: &mut Rn
     if high > 0.1 {
         let size = vec2(wide, high);
         let shape = plate(spot, vec2(0.0, low - high), size, GRIME, Kind::Stain as u8 as f32, seed);
-        add(made, Detail::Medium, shape);
+        add(made, Detail::Medium, faded(shape, FAINTEST_STAIN, rng));
     }
 }
 
-/// After the pipes, and before everything that needs free walls.
-pub fn mark(structure: &Structure, pipes: &mut Pipes, made: &mut Vec<Made>) {
+/// After the pipes, and before everything that needs free walls. Returns where water drips onto the floor.
+pub fn mark(structure: &Structure, pipes: &mut Pipes, made: &mut Vec<Made>) -> Vec<Spot> {
     let seed = structure.layout.seed;
+    let mut drips = Vec::new();
     for Joint { spot, low, thick } in &pipes.joints {
         let mut rng = rng_at(seed, spot.at, 70);
         if rng.unit() < RUSTY {
@@ -77,11 +97,73 @@ pub fn mark(structure: &Structure, pipes: &mut Pipes, made: &mut Vec<Made>) {
             // It starts behind the pipe.
             let at = vec2(0.0, low + thick * 0.5 - size.y);
             let shape = plate(*spot, at, size, RUST, Kind::Rust as u8 as f32, rng.unit());
-            add(made, Detail::Medium, shape);
+            add(made, Detail::Medium, faded(shape, FAINTEST_RUST, &mut rng));
+            if rng.unit() < DRIPPING {
+                drips.push(*spot);
+            }
         }
     }
     cracks(structure, pipes, made);
     numbers(structure, pipes, made);
+    drips
+}
+
+/// Puddles below pipes that drip and at drains, and stains around what is in floors. Large ones, but never beyond the floor
+/// that they are on.
+pub fn spill(structure: &Structure, drips: &[Spot], leaks: &[Leak], made: &mut Vec<Made>) {
+    let Some(burrow) = &structure.layout.burrow else { return };
+    let seed = structure.layout.seed;
+    let mut taken = Taken::default();
+    let mut add = |place: Option<Slat>, kind: Kind, color: Vec3, at_wall: bool, rng: &mut Rng| {
+        let Some(place) = place.filter(|place| taken.take(*place)) else { return };
+        let size = (place.half * 2.0).extend(THIN);
+        let yaw = place.along.to_angle();
+        let shape = instance(place.middle.extend(0.0), size, yaw, color, Layer::Platform);
+        let noise = rng.unit() + 0.01;
+        let wear = if at_wall { -noise } else { noise };
+        let shape = Instance { torn: [0.0, 0.0, 0.0, kind as u8 as f32], wear, ..shape };
+        add(made, Detail::Medium, faded(shape, FAINTEST_SPILL, rng));
+    };
+    for spot in drips {
+        let mut rng = rng_at(seed, spot.at, 75);
+        let half = vec2(rng.range(0.9, 2.2), rng.range(0.5, 1.1));
+        let middle = spot.at + spot.out() * half.y;
+        let near = spot.at + spot.out() * 0.1;
+        let is_parallel = |floor: &Slat| {
+            let along = floor.along.dot(spot.along).abs();
+            !(0.001..0.999).contains(&along)
+        };
+        let mut floors = burrow.floors.iter().filter(|floor| floor.contains(near));
+        let floor = floors.find(|floor| is_parallel(floor));
+        let place = floor.and_then(|floor| fit(floor, Slat { middle, along: spot.along, half }));
+        add(place, Kind::Puddle, WATER, true, &mut rng);
+    }
+    for leak in leaks {
+        let mut rng = rng_at(seed, leak.at, 76);
+        let (chance, long, wide) = (rng.unit(), rng.range(1.0, 2.3), rng.range(0.7, 1.7));
+        let floor = &burrow.floors[leak.floor];
+        let place =
+            fit(floor, Slat { middle: leak.at, along: floor.along, half: vec2(long, wide) });
+        let (kind, color, likely) = match leak.is_drain {
+            true => (Kind::Puddle, WATER, FLOODED),
+            false => (Kind::Spill, if rng.unit() < 0.3 { RUST } else { OIL }, SPILT),
+        };
+        if chance < likely {
+            add(place, kind, color, false, &mut rng);
+        }
+    }
+}
+
+/// Smaller and moved, if needed, so that it is all on this floor. They have to be parallel.
+fn fit(floor: &Slat, place: Slat) -> Option<Slat> {
+    let is_along = floor.along.dot(place.along).abs() > 0.5;
+    let free = if is_along { floor.half } else { vec2(floor.half.y, floor.half.x) };
+    let half = place.half.min(free);
+    let room = if is_along { floor.half - half } else { floor.half - vec2(half.y, half.x) };
+    let (off, side) = (place.middle - floor.middle, floor.along.perp());
+    let at = vec2(off.dot(floor.along), off.dot(side)).clamp(-room, room);
+    let middle = floor.middle + floor.along * at.x + side * at.y;
+    (half.min_element() > 0.25).then_some(Slat { middle, half, ..place })
 }
 
 fn cracks(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) {
@@ -104,7 +186,7 @@ fn cracks(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) {
                 let seed = if from_start { seed + 0.01 } else { -seed - 0.01 };
                 let kind = Kind::Crack as u8 as f32;
                 let shape = plate(spot, vec2(0.0, low), size, CRACK, kind, seed);
-                add(made, Detail::Medium, shape);
+                add(made, Detail::Medium, faded(shape, FAINTEST_CRACK, &mut rng));
             }
         }
     }
@@ -227,18 +309,21 @@ mod tests {
     fn there_are_some_of_each_and_all_are_flat() {
         let mut world = World::demo(2);
         world.change_biome(Biome::MaintenanceAccess);
-        let mut counts = [0; 5];
+        let mut counts = [0; 7];
         for on in world.surfaces() {
             for Made { shape, .. } in make(&world.entities.structures[on]) {
                 let kind = shape.torn[3] as usize;
-                counts[kind.min(4)] += 1;
-                if kind > 0 {
+                counts[kind.min(6)] += 1;
+                if kind == Kind::Puddle as usize || kind == Kind::Spill as usize {
+                    assert!(shape.size.z == THIN && shape.pos.z == 0.0);
+                    assert!(shape.size.truncate().min_element() > 0.49);
+                } else if kind > 0 {
                     assert!(shape.size.y == THIN && shape.torn[0] == 0.0);
                     assert!(shape.pos.z >= -0.001 && shape.pos.z + shape.size.z < 1.3);
                 }
             }
         }
-        println!("{counts:?} of nothing, rust, stains, cracks and glyphs");
+        println!("{counts:?} of nothing, rust, stains, cracks, puddles, spills and glyphs");
         assert!(counts.iter().all(|count| *count > 50), "{counts:?}");
     }
 }

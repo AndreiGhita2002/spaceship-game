@@ -497,6 +497,8 @@ fn add(out: &mut Decorations, decks: &[Vec<Decoration>], layout: &Layout, key: &
                 && is_near(decoration)
         });
         for Decoration { shape, round, .. } in shown {
+            // Marks on walls and floors are faint themselves.
+            let opacity = opacity * shape.opacity;
             let mut shape = Instance { frame: key.frame as f32, opacity, ..*shape };
             shape.pos.z += Layout::deck_z(deck);
             if let Some(hull) = key.hull {

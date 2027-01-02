@@ -70,8 +70,9 @@ pub fn make(structure: &Structure) -> Vec<Made> {
     let Some(tunnels) = &structure.tunnels else { return Vec::new() };
     let mut made = Vec::new();
     let Some(mut pipes) = street_pipes::lay(structure, &mut made) else { return made };
-    street_decals::mark(structure, &mut pipes, &mut made);
-    street_floors::lay(structure, &pipes, &mut made);
+    let drips = street_decals::mark(structure, &mut pipes, &mut made);
+    let leaks = street_floors::lay(structure, &pipes, &mut made);
+    street_decals::spill(structure, &drips, &leaks, &mut made);
     street_hanging::hang(structure, &pipes, &mut made);
     street_props::add(structure, &mut pipes, &mut made);
     for (i, wall) in tunnels.walls[..tunnels.inside].iter().enumerate() {
@@ -231,6 +232,17 @@ mod tests {
         assert!(len(&at(1.0, Detail::Low)) < len(&first));
         assert!(len(&at(1.0, Detail::Off)) == 0);
         assert!(len(&at(9000.0, Detail::High)) == 0);
+    }
+
+    #[test]
+    fn some_marks_are_fainter_than_others() {
+        let mut world = World::demo(2);
+        world.change_biome(Biome::MaintenanceAccess);
+        let shown = look(&mut Decorator::default(), &world, Detail::High, vec2(-9.0, 52.0));
+        let marks = || shown.cubes.iter().filter(|shape| (1.0..6.0).contains(&shape.torn[3]));
+        assert!(marks().any(|shape| shape.opacity < 0.6) && marks().any(|s| s.opacity > 0.8));
+        let others = shown.cubes.iter().filter(|shape| shape.torn[3] == 0.0);
+        assert!(others.into_iter().all(|shape| shape.opacity == 1.0));
     }
 
     #[test]
