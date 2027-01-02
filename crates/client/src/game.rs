@@ -58,6 +58,20 @@ const ROOF_TIME: f32 = 0.35;
 /// Seconds for people on other floors to appear or disappear.
 const APPEAR_TIME: f32 = 0.15;
 
+/// Seconds until the tall walls of the void are there, or gone.
+const WALLS_TIME: f32 = 0.8;
+
+/// 1 for everyone who isn't in a street. Docks are in the void.
+fn void_walls(world: &World, who: Entity) -> f32 {
+    let Some(place) = world.entities.places.get(who) else { return 1.0 };
+    let burrow = world.entities.structures[place.on].layout.burrow.as_ref();
+    let in_street = burrow.is_some_and(|burrow| {
+        !burrow.platforms.iter().any(|dock| dock.contains(place.pos))
+            && burrow.floors.iter().any(|floor| floor.contains(place.pos))
+    });
+    f32::from(!in_street)
+}
+
 /// How dangerous it is where someone is, 0 or 1. For now only ships are safe.
 fn danger(world: &World, who: Entity) -> f32 {
     let on = world.entities.places[who].on;
@@ -176,6 +190,8 @@ pub struct Game {
     wall: Option<f32>,
     /// 0 where the player is safe, 1 elsewhere, and in between for a moment after a change.
     danger: f32,
+    /// 0..1, how much of the tall walls of the void is there: none for those in streets, as they would be all around.
+    void_walls: f32,
     /// Look here instead of at the player. Only for testing.
     pub focus: Option<Vec2>,
     /// How far the camera is above the floor after falling, and which floor that was: what it
@@ -233,6 +249,7 @@ impl Game {
     fn with(client: Client<World>) -> Option<Self> {
         let world = client.now()?;
         let danger = danger(world, world.player(client.me()?)?);
+        let void_walls = void_walls(world, world.player(client.me()?)?);
         Some(Self {
             client,
             alone: None,
@@ -244,6 +261,7 @@ impl Game {
             orbit: Orbit::default(),
             wall: None,
             danger,
+            void_walls,
             focus: None,
             fallen: (0.0, None),
             zoom: Zoom { target: 7.5, current: 7.5 },
@@ -399,6 +417,8 @@ impl Game {
 
         self.follow_turn();
         self.follow_fall();
+        let change = void_walls(self.world(), self.me()) - self.void_walls;
+        self.void_walls += change.clamp(-dt / WALLS_TIME, dt / WALLS_TIME);
         let change = danger(self.world(), self.me()) - self.danger;
         self.danger += change.clamp(-dt / DANGER_TIME, dt / DANGER_TIME);
         let mut view = self.interpolated();
@@ -799,7 +819,7 @@ impl Game {
         scene.add_obstacles(view, &base);
         PassageLook::update(&mut self.passages, view);
         if let Some(look) = &self.passages {
-            scene.add_void_edges(look, &base, eye);
+            scene.add_void_edges(look, &base, eye, self.void_walls);
             if settings.debug {
                 let on_foot = entities.structures[place.on].tunnels.is_some();
                 scene.add_passage_plan(look, &base, eye, on_foot);
@@ -842,6 +862,10 @@ impl Game {
         let roof = ship.and_then(|(on, _)| entities.structures[*on].roof.as_ref());
 
         let looks_from = base.to_local(entities.frames[place.on].to_world(view.eyes(me)));
+        let mut visibility = vision::visibility_map(&view.space(&base), looks_from);
+        if let Some(look) = &self.passages {
+            look.end_sight(&mut visibility, looks_from, &base);
+        }
         // It should ease in and out as slowly as it moves.
         let danger = self.danger * self.danger * (3.0 - 2.0 * self.danger);
         Picture {
@@ -854,7 +878,7 @@ impl Game {
             time,
             eye,
             facing: Vec2::from_angle(aim),
-            visibility: vision::visibility_map(&view.space(&base), looks_from),
+            visibility,
             light_maps,
             see_all: settings.debug,
             biome: view.biome,

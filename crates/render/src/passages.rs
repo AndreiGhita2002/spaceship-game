@@ -3,13 +3,13 @@
 
 use std::{
     collections::BTreeMap,
-    f32::consts::{FRAC_PI_2, SQRT_2},
+    f32::consts::{FRAC_PI_2, PI, SQRT_2, TAU},
 };
 
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{
-    Biome, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line, Passages,
-    SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
+    Biome, BlockKind, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
+    Passages, SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
     megastructure::LANDING_Z,
 };
 
@@ -29,6 +29,15 @@ const LAMP_UP: f32 = 9.0;
 const STRIP: f32 = 0.3;
 const STRIP_HEIGHT: f32 = 0.8;
 const STRIP_DEPTH: f32 = 3.0;
+
+/// How high the walls of the void go on above `TOP`. Further than the picture at the usual zoom. Matches scene.wgsl.
+const WALLS: f32 = 35.0;
+/// They are cut into pieces that are at most this long.
+const PIECE: f32 = 12.0;
+/// Around a piece, to find out which way the wall faces as a whole.
+const AROUND: f32 = 14.0;
+/// Is added to that angle, as 0 stands for nothing. Matches scene.wgsl.
+const ANGLE: f32 = 10.0;
 
 /// How high the floors of streets are. Matches scene.wgsl.
 const STREETS: f32 = LANDING_Z;
@@ -62,10 +71,50 @@ const FRAME: Vec3 = vec3(0.3, 0.31, 0.34);
 const SHUT: Vec3 = vec3(1.0, 0.68, 0.08);
 const OPEN: Vec3 = vec3(0.3, 0.85, 0.35);
 
+/// A part of the edge of the void. Everything solid is cut off at `TOP`, to look into streets. These go on above
+/// that, and the shader leaves them out where they face away or would cover something (`void_wall_shown`).
+struct VoidWall {
+    ends: [Vec2; 2],
+    /// Towards the void.
+    out: Vec2,
+    /// The same for the wall around it, as slanted ones are made of many steps.
+    faces: f32,
+}
+
+impl VoidWall {
+    fn all(edges: &[([Vec2; 2], Vec2)]) -> Vec<Self> {
+        let pieces: Vec<([Vec2; 2], Vec2)> = edges
+            .iter()
+            .flat_map(|([from, to], out)| {
+                let count = (from.distance(*to) / PIECE).ceil();
+                let at = move |i: usize| from.lerp(*to, i as f32 / count);
+                (0..count as usize).map(move |i| ([at(i), at(i + 1)], *out))
+            })
+            .collect();
+        let middle = |ends: [Vec2; 2]| ends[0].midpoint(ends[1]);
+        let faces = |here: Vec2, out: Vec2| {
+            // Not the other side of something thin.
+            let near = pieces.iter().filter(|(_, other)| other.dot(out) > -0.5);
+            let sum = near.map(|(ends, other)| {
+                let close = 1.0 - middle(*ends).distance(here) / AROUND;
+                *other * ends[0].distance(ends[1]) * close.max(0.0)
+            });
+            sum.sum::<Vec2>().to_angle()
+        };
+        let walls = pieces.iter().map(|(ends, out)| Self {
+            ends: *ends,
+            out: *out,
+            faces: faces(middle(*ends), *out),
+        });
+        walls.collect()
+    }
+}
+
 pub struct PassageLook {
     node: SectorNode,
     map: Passages,
     strips: Vec<Slat>,
+    walls: Vec<VoidWall>,
     lamps: Vec<Vec2>,
 }
 
@@ -77,6 +126,32 @@ impl PassageLook {
             return;
         }
         *old = (node.biome == Biome::MaintenanceAccess).then(|| Self::new(node));
+    }
+
+    /// Nobody sees through the walls of the void. Streets that are in sight have walls of their own. `map` is made by
+    /// `visibility_map`, and like `eye` relative to `base`.
+    pub fn end_sight(&self, map: &mut [f32], eye: Vec3, base: &Frame) {
+        /// Around an opening.
+        const OPENING: f32 = 3.0;
+        let from = base.to_world(eye);
+        let in_streets = (STREETS..STREETS + BlockKind::Wall.height()).contains(&from.z);
+        let count = map.len() as f32;
+        for (i, reach) in map.iter_mut().enumerate() {
+            let angle = (i as f32 + 0.5) / count * TAU - PI + base.heading;
+            let (from, dir) = (from.truncate(), Vec2::from_angle(angle));
+            let Some(far) = self.map.cells.raycast(from, dir) else { return };
+            let at = from + dir * far;
+            // Docks are partly in solid squares.
+            let is_open = || {
+                let streets = &self.map.streets;
+                in_streets
+                    && (streets.openings.iter().any(|opening| opening.distance(at) < OPENING)
+                        || streets.docks.iter().any(|dock| dock.platform.grow(1.0).contains(at)))
+            };
+            if far < *reach && !is_open() {
+                *reach = far;
+            }
+        }
     }
 
     fn new(node: SectorNode) -> Self {
@@ -98,7 +173,7 @@ impl PassageLook {
                 }
             }
         }
-        Self { node, strips: strips.collect(), lamps, map }
+        Self { node, strips: strips.collect(), walls: VoidWall::all(&edges), lamps, map }
     }
 }
 
@@ -387,12 +462,32 @@ impl Scene {
         }
     }
 
-    pub fn add_void_edges(&mut self, look: &PassageLook, base: &Frame, eye: Vec3) {
+    /// `walls` is how much of the tall walls is there, from 0 to 1.
+    pub fn add_void_edges(&mut self, look: &PassageLook, base: &Frame, eye: Vec3, walls: f32) {
         let eye = base.to_world(eye).truncate();
         let near = |shape: &&Slat| shape.distance(eye) < VIEW_DISTANCE;
         for strip in look.strips.iter().filter(near) {
             let z = TOP - STRIP_DEPTH;
             self.add_flat(base, strip, z, STRIP_HEIGHT, LAMP_COLOR, Layer::OutsideGlow);
+        }
+        /// Like everything solid, see `add_obstacles`.
+        const COLOR: Vec3 = vec3(0.36, 0.38, 0.40);
+        const THICK: f32 = 0.1;
+        for wall in look.walls.iter().filter(|_| walls > 0.0) {
+            let [from, to] = wall.ends;
+            let middle = from.midpoint(to);
+            if middle.distance(eye) > VIEW_DISTANCE {
+                continue;
+            }
+            let at = base.to_local((middle - wall.out * THICK * 0.5).extend(TOP));
+            let size = vec3(from.distance(to), THICK, WALLS);
+            // Its +Y is towards the void.
+            let yaw = wall.out.to_angle() - FRAC_PI_2 - base.heading;
+            let mut shape = instance(at, size, yaw, COLOR, Layer::VoidWall);
+            let faces = Vec2::from_angle(wall.faces - base.heading).to_angle();
+            shape.torn[2] = faces + ANGLE;
+            shape.opacity = walls;
+            self.solid_cubes.push(shape);
         }
         self.lamps.extend(look.lamps.iter().map(|pos| Light {
             pos: base.to_local(pos.extend(SOLID_TOP + LAMP_UP)),
@@ -487,6 +582,14 @@ mod tests {
         PassageLook::update(&mut look, &world);
         let found = look.as_ref().unwrap();
         assert!(found.lamps.len() > 20 && found.strips.len() > 50);
+        assert!(found.walls.len() > 100);
+        for wall in &found.walls {
+            let middle = wall.ends[0].midpoint(wall.ends[1]);
+            let is_solid = |at| world.entities.obstacles.values().any(|o| o.shape.contains(at));
+            assert!(!is_solid(middle + wall.out * 0.5), "{middle} {}", wall.out);
+            let turned = wall.out.angle_to(Vec2::from_angle(wall.faces)).abs();
+            assert!(turned < 1.3, "{middle}: {turned}");
+        }
         for lamp in &found.lamps {
             assert!(world.entities.obstacles.values().all(|o| !o.shape.contains(*lamp)), "{lamp}");
         }

@@ -100,6 +100,7 @@ const STREET_WALL: i32 = 17;
 const STREET_DOOR: i32 = 18;
 const STREET_DETAIL: i32 = 19;
 const STREET_HANGING: i32 = 20;
+const VOID_WALL: i32 = 21;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;
