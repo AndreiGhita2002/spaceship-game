@@ -40,28 +40,6 @@ impl Cells {
         self.index(pos).map_or(Cell::Solid, |i| self.cells[i])
     }
 
-    /// How far it is through the void to the first solid square, or `None` for whoever starts in one. `dir` must be normalised.
-    pub fn raycast(&self, from: Vec2, dir: Vec2) -> Option<f32> {
-        let start = (from - self.min) / CELL;
-        let mut at = start.floor();
-        let step = vec2(1.0_f32.copysign(dir.x), 1.0_f32.copysign(dir.y));
-        // Between two lines, and to the first ones.
-        let apart = vec2(1.0 / dir.x.abs().max(1e-6), 1.0 / dir.y.abs().max(1e-6));
-        let mut next = ((at - start) * step + step.max(Vec2::ZERO)) * apart;
-        let is_void = |at: Vec2| self.at(self.min + (at + 0.5) * CELL) == Cell::Void;
-        let mut far = 0.0;
-        if !is_void(at) {
-            return None;
-        }
-        while is_void(at) {
-            let axis = usize::from(next.y < next.x);
-            far = next[axis];
-            next[axis] += apart[axis];
-            at[axis] += step[axis];
-        }
-        Some(far * CELL)
-    }
-
     pub(crate) fn index(&self, pos: Vec2) -> Option<usize> {
         let at = ((pos - self.min) / CELL).floor();
         let inside =
@@ -305,23 +283,6 @@ impl Cells {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rays_end_at_the_first_solid_square() {
-        let mut cells = Cells::new(Rect { min: Vec2::ZERO, max: vec2(200.0, 100.0) });
-        cells.fill(Rect::new(vec2(20.0, 20.0), vec2(80.0, 60.0)), Cell::Void, |_| true);
-        let from = vec2(33.0, 41.5);
-        assert_eq!(cells.raycast(vec2(10.0, 10.0), Vec2::X), None);
-        for (dir, far) in [(Vec2::X, 47.0), (-Vec2::X, 13.0), (Vec2::Y, 18.5), (-Vec2::Y, 21.5)] {
-            assert!((cells.raycast(from, dir).unwrap() - far).abs() < 1e-3, "{dir}");
-        }
-        for i in 0..200 {
-            let dir = Vec2::from_angle(i as f32 * 0.0317);
-            let far = cells.raycast(from, dir).unwrap();
-            assert_eq!(cells.at(from + dir * (far - 0.01)), Cell::Void, "{dir}");
-            assert_eq!(cells.at(from + dir * (far + 0.01)), Cell::Solid, "{dir}");
-        }
-    }
 
     #[test]
     fn ways_are_as_wide_as_their_narrowest_place() {

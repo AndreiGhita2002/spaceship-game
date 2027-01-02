@@ -73,9 +73,6 @@ pub enum Layer {
     /// Hangs from the ceiling of streets, which is higher than what is drawn of them. Only above floors that the player sees.
     /// Has to be among `Decorations::hanging`, so that it never covers people.
     StreetHanging = 20,
-    /// The upper part of the walls of the void, see `VoidWall` in `passages.rs`. Like `Outside`, but only there where it faces
-    /// the camera and covers nothing that matters. `torn` has the direction that it faces.
-    VoidWall = 21,
 }
 
 /// Instead of `Instance::wear`, for `Layer::Creature`, `Glow` and `Heard`: they are on another level, where the player sees
@@ -122,8 +119,7 @@ pub struct Light {
     /// Nothing further away than this is lit. Negative for those outside, which no floors are in the way of.
     pub range: f32,
     pub color: Vec3,
-    /// How much the frame that it belongs to is turned, if it has a light map. For `Scene::lamps`, which have none, it is how
-    /// much of their light comes back from everything around, 0..1.
+    /// How much the frame that it belongs to is turned. Only matters if it has a light map.
     pub turn: f32,
 }
 

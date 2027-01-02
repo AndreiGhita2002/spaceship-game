@@ -124,18 +124,6 @@ fn vs_scene(
             out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         }
     }
-    if out.layer == VOID_WALL {
-        let middle = rotate(frame.turn, pos_layer.xyz) + frame.pos.xyz;
-        let to_camera = normalize(globals.camera.xy - middle.xy);
-        let away = rotate(frame.turn, rotate(rotation, vec3<f32>(0.0, 1.0, 0.0)));
-        let angle = torn.z - 10.0;
-        // The wall as a whole fades when the camera turns around it. Cameras of ships see all of them.
-        let faces = smoothstep(0.27, 0.37, dot(to_camera, vec2<f32>(cos(angle), sin(angle))));
-        out.color.a *= select(faces, 1.0, globals.feed.y >= 0.0);
-        if dot(to_camera, away.xy) <= 0.0 || out.color.a <= 0.0 {
-            out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-        }
-    }
     if out.layer == STREET_DETAIL && torn.w > 0.0 {
         // See `decal`: metres to the right and up from the middle of its lower edge, and its size.
         out.surface = vec2<f32>(-pos.x, pos.z) * size_opacity.xz;
@@ -390,21 +378,17 @@ fn concrete_ambient() -> vec3<f32> {
 
 // Light from lamps on the megastructure.
 fn lamp_light(p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    // A bit where no big lamp is near, or ships would be black.
-    var sum = select(vec3<f32>(0.0), vec3<f32>(0.1, 0.105, 0.12), globals.lamps[0].color.w > 0.0);
+    var sum = vec3<f32>(0.0);
     for (var i = 0; i < MAX_LIGHTS; i++) {
         let lamp = globals.lamps[i];
         let offset = lamp.pos_range.xyz - p;
         let dist = length(offset);
         if dist < lamp.pos_range.w {
-            // Some of it comes back from everything around, so that what faces away isn't black.
-            let facing = max(dot(normal, offset / dist), 0.0) + lamp.color.w;
-            let light = lamp.color.rgb * facing * lamp_strength(dist, lamp.pos_range.w) * 5.0;
-            // The wall right behind a big lamp would be nothing but white.
-            sum += light / (1.0 + select(0.0, 0.12, lamp.color.w > 0.0) * light.r);
+            let facing = max(dot(normal, offset / dist), 0.0);
+            sum += lamp.color.rgb * facing * lamp_strength(dist, lamp.pos_range.w);
         }
     }
-    return sum;
+    return sum * 5.0;
 }
 
 // 0..1: can the player see this point outside the ship? Negative if it should not be drawn.
@@ -505,7 +489,7 @@ fn is_opened(p: vec3<f32>) -> bool {
 
 // Doors in sight are never covered, no matter what else is there.
 fn is_before_door(p: vec3<f32>, pixel: vec2<f32>) -> bool {
-    if p.z < STREETS || globals.feed.y >= 0.0 {
+    if !in_streets() || p.z < STREETS || globals.feed.y >= 0.0 {
         return false;
     }
     let away = p - globals.camera.xyz;
@@ -637,69 +621,6 @@ fn spill(at: vec2<f32>, size: vec2<f32>, seed: f32) -> f32 {
     return 1.0 - length(q) - rough * smoothstep(0.0, 0.5, length(q));
 }
 
-// Matches `TOP` and `WALLS` in passages.rs.
-const VOID_WALLS_FROM: f32 = STREETS + 1.32;
-const VOID_WALLS: f32 = 35.0;
-
-// 0..1: how much of the tall walls of the void is there. They must never cover the player, their ship, or anything that they
-// could see, and fade a long way before that.
-fn void_wall_shown(at: vec3<f32>, torn: vec4<f32>) -> f32 {
-    // Lamps fade with the wall that they are on, and not for what is beside them.
-    let angle = torn.z - 10.0;
-    let p = at - select(vec3<f32>(0.0), vec3<f32>(cos(angle), sin(angle), 0.0) * 3.2, torn.w > 0.0);
-    var shown = 1.0 - smoothstep(0.7, 1.0, (p.z - VOID_WALLS_FROM) / VOID_WALLS);
-    if globals.feed.y >= 0.0 {
-        return shown;
-    }
-    let camera = globals.camera.xyz;
-    let away = p - camera;
-    let level = normalize(away.xy);
-    // What it covers on the level of the player.
-    let eye = globals.params.z;
-    let covered = p.xy + away.xy * ((p.z - eye) / max(-away.z, 0.01));
-    // Walls behind them don't cover them.
-    let to_player = smoothstep(4.0, 12.0, distance(covered, globals.viewer.xy));
-    shown = min(shown, max(to_player, smoothstep(-2.0, 0.0, dot(p.xy - globals.viewer.xy, level))));
-    let on_ship = to_hull(vec3<f32>(covered, 0.0)).xy;
-    let closest = clamp(on_ship, globals.hull.xy, globals.hull.zw);
-    let own = to_hull(vec3<f32>(p.xy, 0.0)).xy;
-    let to_ship = smoothstep(1.0, 8.0, distance(on_ship, closest));
-    let is_behind = dot(own - closest, normalize(own - to_hull(vec3<f32>(camera.xy, 0.0)).xy));
-    shown = min(shown, max(to_ship, smoothstep(-2.0, 0.0, is_behind)));
-    // From a bit above the player down to the lowest floors.
-    let first = p.xy + away.xy * (max(p.z - eye - 3.0, 0.0) / max(-away.z, 0.01));
-    let last = p.xy + away.xy * ((p.z - STREETS) / max(-away.z, 0.01));
-    for (var i = 0; i < 8; i++) {
-        let offset = mix(first, last, f32(i) / 7.0) - globals.viewer.xy;
-        let inside = sight_reach(offset, 0, 0.0) - length(offset);
-        shown = min(shown, 1.0 - smoothstep(0.5, 5.0, inside));
-    }
-    return shown * (1.0 - window_to_door(p));
-}
-
-// 0..1: how far the tall walls are open here, to show a door in sight behind them. Its edge is soft.
-fn window_to_door(p: vec3<f32>) -> f32 {
-    let ahead = normalize(p - globals.camera.xyz);
-    var open = 0.0;
-    for (var i = 0; i < MAX_UNCOVERED; i++) {
-        let door = globals.doors[i];
-        if door.at.z <= 0.0 {
-            break;
-        }
-        let to_door = vec3<f32>(door.at.xy, STREETS + door.at.z * 0.5) - p;
-        let far = dot(to_door, ahead);
-        // Walls behind it don't cover it.
-        if far > 0.0 {
-            let offset = ahead * far - to_door;
-            let along = door.shape.xy;
-            let own = vec3<f32>(dot(offset.xy, along), dot(offset.xy, vec2<f32>(-along.y, along.x)), offset.z);
-            let beside = length(max(abs(own) - vec3<f32>(door.shape.zw, door.at.z * 0.5), vec3<f32>(0.0)));
-            open = max(open, door.at.w * (1.0 - smoothstep(0.3, 1.2, beside)));
-        }
-    }
-    return open;
-}
-
 // Is the player on the same level as the streets?
 fn in_streets() -> bool {
     return abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5;
@@ -710,7 +631,7 @@ fn in_streets() -> bool {
 // `DoorsInSight` in passages.rs.
 fn is_door_left_out(p: vec3<f32>, wear: f32, pixel: vec2<f32>) -> bool {
     if !in_streets() {
-        return p.z > STREETS + 1.3 && globals.output.w < 0.5 && wear <= dither(pixel);
+        return p.z > STREETS + 1.3;
     }
     return (globals.output.w < 0.5 && wear <= dither(pixel)) || is_over_player(p, pixel);
 }
@@ -785,7 +706,7 @@ fn is_platform(layer: i32) -> bool {
 
 fn is_outside(layer: i32) -> bool {
     return layer == OUTSIDE || layer == OUTSIDE_GLOW || layer == GROUND || layer == DRIFTING
-        || layer == WALL || is_platform(layer) || layer == SOLID || layer == VOID_WALL;
+        || layer == WALL || is_platform(layer) || layer == SOLID;
 }
 
 // Moving things would give away what is going on out of sight.
@@ -834,9 +755,6 @@ fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
-        discard;
-    }
-    if in.layer == VOID_WALL && void_wall_shown(in.world, in.torn) < 0.5 {
         discard;
     }
     if !is_outside(in.layer) {
@@ -1035,9 +953,6 @@ fn cut_out(in: VsOut) -> f32 {
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
         discard;
     }
-    if in.layer == VOID_WALL && void_wall_shown(in.world, in.torn) <= dither(floor(in.clip.xy)) {
-        discard;
-    }
     if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
         discard;
     }
@@ -1091,7 +1006,7 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
     let sunlight = 0.35 + 0.65 * max(dot(normal, SUN), 0.0);
     var color = surface.color;
     let outdoors = in.layer == OUTSIDE || in.layer == HULL || in.layer == DRIFTING || is_platform(in.layer)
-        || in.layer == SOLID || in.layer == VOID_WALL;
+        || in.layer == SOLID;
     let full_bright = globals.outside.w > 0.5 && in.layer != GROUND && in.layer != WALL && in.layer != GLOW
         && in.layer != OUTSIDE_GLOW && in.layer != HEARD && in.layer != OVERLAY;
     if full_bright {
@@ -1155,9 +1070,6 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
             if in.layer == STREET_DOOR && in_streets() {
                 // Only if someone could see all of it is it drawn at all.
                 visible = select(faced(in.world.xy - globals.viewer.xy), 1.0, globals.output.w > 0.5);
-            } else if in.layer == STREET_DOOR && visible >= 0.0 && globals.feed.y < 0.0 {
-                // From a ship they can also be in sight, but below it they are always there.
-                visible = max(visible, in.material.y * faced(in.world.xy - globals.viewer.xy));
             }
         } else {
             visible = outside_visibility(in.world);
@@ -1166,18 +1078,11 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
             discard;
         }
         color = mix(color, fog_color(), fog_amount(in.world));
-        if in.layer == VOID_WALL {
-            // Up into the dark.
-            color *= 1.0 - 0.8 * smoothstep(0.2, 0.85, (in.world.z - VOID_WALLS_FROM) / VOID_WALLS);
-            // The glass of lamps. Their metal is 1.
-            color = select(color, surface.color, in.torn.w > 1.5);
-        }
         if in.world.z < DUST_TOP {
             color = behind_dust(color, in.clip.xy, distance(in.world, camera));
         }
-        if in.layer == SOLID && outer.z > 0.5 && in_streets() {
+        if in.layer == SOLID && in.world.z > STREETS && abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5 {
             // What covers the streets is darker than their floors, and never in sight from there.
-            // Its sides are the walls of the void.
             color = outside_color(color, 0.0) * COVER_LIGHT;
         } else {
             color = outside_color(color, visible);

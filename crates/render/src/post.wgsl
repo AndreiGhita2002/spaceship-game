@@ -223,8 +223,7 @@ fn fs_post(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     if feed >= 0 {
         color = through_screen(feed, place, cell);
     } else if post.second.z > 0.0 {
-        // None out of sight: what fades there is made of dots, and those would turn into coloured bands.
-        let shift = from_center * corner * post.second.z * post.scene.y * 0.008 * smoothstep(0.3, 0.9, visible);
+        let shift = from_center * corner * post.second.z * post.scene.y * 0.008;
         color.r = smooth_color(place + shift).r;
         color.b = smooth_color(place - shift).b;
     }

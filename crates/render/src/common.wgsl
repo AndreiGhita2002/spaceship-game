@@ -8,7 +8,7 @@ const MAX_PANES: i32 = 16;
 struct Light {
     // w: how far it reaches, or 0 if unused. Negative if it reaches other decks
     pos_range: vec4<f32>,
-    // w: angle that its row of `visibility` is turned by. For `lamps`: how much of it comes back from everything around
+    // w: angle that its row of `visibility` is turned by
     color: vec4<f32>,
 }
 
@@ -100,7 +100,6 @@ const STREET_WALL: i32 = 17;
 const STREET_DOOR: i32 = 18;
 const STREET_DETAIL: i32 = 19;
 const STREET_HANGING: i32 = 20;
-const VOID_WALL: i32 = 21;
 
 // Light reaches this far into walls, so they show up. Matches the wall thickness.
 const WALL_DEPTH: f32 = 0.3;

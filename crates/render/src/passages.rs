@@ -3,47 +3,32 @@
 
 use std::{
     collections::BTreeMap,
-    f32::consts::{FRAC_PI_2, PI, SQRT_2, TAU},
+    f32::consts::{FRAC_PI_2, SQRT_2},
 };
 
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{
-    Biome, BlockKind, Burrow, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
-    Passages, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
+    Biome, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line, Passages,
+    SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
     megastructure::LANDING_Z,
 };
 
 use crate::{
-    scene::EYE_HEIGHT,
     scene::{Instance, LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
     street_furniture,
     street_surfaces::StreetSurfaces,
     vision::LIGHT_HEIGHT,
 };
 
-/// At least this far between the big lamps of the void, in metres. In between it is dark.
-const LAMPS_APART: f32 = 75.0;
-/// From lamps to openings and docks, which have lights of their own.
-const LAMP_TO_OPENING: f32 = 9.0;
+/// Between lamps, in metres.
+const LAMPS_APART: f32 = 42.0;
 /// How far they are in front of the edge and above it.
 const LAMP_OUT: f32 = 3.0;
-/// How high they hang, above everything that people walk on.
-const LAMP_HEIGHT: f32 = 3.0;
-
-/// How high the walls of the void go on above `TOP`. Further than the picture at the usual zoom. Matches scene.wgsl.
-const WALLS: f32 = 35.0;
-/// They are cut into pieces that are at most this long.
-const PIECE: f32 = 12.0;
-/// Around a piece, to find out which way the wall faces as a whole.
-const AROUND: f32 = 14.0;
-/// Is added to that angle, as 0 stands for nothing. Matches scene.wgsl.
-const ANGLE: f32 = 10.0;
-
-const LAMP_RANGE: f32 = 75.0;
-const LAMP_POWER: f32 = 2.0;
-/// How much of their light comes back from the other walls.
-const LAMP_BOUNCE: f32 = 0.1;
-const GLASS: Vec3 = vec3(1.0, 0.95, 0.84);
+const LAMP_UP: f32 = 9.0;
+/// Of the strips of light: how thick and high they are, and how far below the top.
+const STRIP: f32 = 0.3;
+const STRIP_HEIGHT: f32 = 0.8;
+const STRIP_DEPTH: f32 = 3.0;
 
 /// How high the floors of streets are. Matches scene.wgsl.
 const STREETS: f32 = LANDING_Z;
@@ -77,116 +62,11 @@ const FRAME: Vec3 = vec3(0.3, 0.31, 0.34);
 const SHUT: Vec3 = vec3(1.0, 0.68, 0.08);
 const OPEN: Vec3 = vec3(0.3, 0.85, 0.35);
 
-/// A part of the edge of the void. Everything solid is cut off at `TOP`, to look into streets. These go on above
-/// that, and the shader leaves them out where they face away or would cover something (`void_wall_shown`).
-struct VoidWall {
-    ends: [Vec2; 2],
-    /// Towards the void.
-    out: Vec2,
-    /// The same for the wall around it, as slanted ones are made of many steps.
-    faces: f32,
-}
-
-impl VoidWall {
-    fn all(edges: &[([Vec2; 2], Vec2)]) -> Vec<Self> {
-        let pieces: Vec<([Vec2; 2], Vec2)> = edges
-            .iter()
-            .flat_map(|([from, to], out)| {
-                let count = (from.distance(*to) / PIECE).ceil();
-                let at = move |i: usize| from.lerp(*to, i as f32 / count);
-                (0..count as usize).map(move |i| ([at(i), at(i + 1)], *out))
-            })
-            .collect();
-        let middle = |ends: [Vec2; 2]| ends[0].midpoint(ends[1]);
-        let faces = |here: Vec2, out: Vec2| {
-            // Not the other side of something thin.
-            let near = pieces.iter().filter(|(_, other)| other.dot(out) > -0.5);
-            let sum = near.map(|(ends, other)| {
-                let close = 1.0 - middle(*ends).distance(here) / AROUND;
-                *other * ends[0].distance(ends[1]) * close.max(0.0)
-            });
-            sum.sum::<Vec2>().to_angle()
-        };
-        let walls = pieces.iter().map(|(ends, out)| Self {
-            ends: *ends,
-            out: *out,
-            faces: faces(middle(*ends), *out),
-        });
-        walls.collect()
-    }
-}
-
-/// A big lamp on a wall of the void. Its light comes from right in front of it.
-struct Floodlight {
-    /// On the wall.
-    at: Vec2,
-    out: Vec2,
-    /// As the wall, so that both fade together.
-    faces: f32,
-}
-
-impl Floodlight {
-    fn all(map: &Passages, walls: &[VoidWall]) -> Vec<Self> {
-        let streets = &map.streets;
-        let mut all: Vec<Self> = Vec::new();
-        // Rather in the middle of long walls than between corners.
-        for shortest in [8.0, 3.9] {
-            for wall in walls.iter().filter(|wall| wall.ends[0].distance(wall.ends[1]) > shortest) {
-                let at = wall.ends[0].midpoint(wall.ends[1]);
-                let is_free = all.iter().all(|other| other.at.distance(at) > LAMPS_APART)
-                    && streets.openings.iter().all(|pos| pos.distance(at) > LAMP_TO_OPENING)
-                    && streets.docks.iter().all(|d| d.platform.distance(at) > LAMP_TO_OPENING);
-                if is_free {
-                    all.push(Self { at, out: wall.out, faces: wall.faces });
-                }
-            }
-        }
-        all
-    }
-
-    fn light(&self) -> Vec3 {
-        (self.at + self.out * LAMP_OUT).extend(LAMP_HEIGHT - 0.5)
-    }
-
-    /// In the world: a plate on the wall with two arms, and a wide box with two panes of glass.
-    fn parts(&self) -> Vec<Instance> {
-        const METAL: Vec3 = vec3(0.2, 0.21, 0.22);
-        const RIM: Vec3 = vec3(0.3, 0.29, 0.26);
-        /// Up a bit, so that the camera sees the glass.
-        const TILT: f32 = 0.35;
-        let turn = Quat::from_rotation_z(self.out.to_angle() - FRAC_PI_2);
-        let tilted = turn * Quat::from_rotation_x(TILT);
-        let wall = self.at.extend(LAMP_HEIGHT);
-        let head = wall + turn * vec3(0.0, LAMP_OUT - 1.1, 0.0);
-        // `kind` is 1 for metal and 2 for what glows, see scene.wgsl.
-        let part = |from: Vec3, turn: Quat, at: Vec3, size: Vec3, color: Vec3, kind: f32| {
-            let part = tumbling(from + turn * at, size, turn, color, Layer::VoidWall);
-            Instance { torn: [0.0, 0.0, 0.0, kind], ..part }
-        };
-        let on_wall = |at, size, color| part(wall, turn, at, size, color, 1.0);
-        let on_head = |at, size, color| part(head, tilted, at, size, color, 1.0);
-        let mut parts = vec![
-            on_wall(vec3(0.0, 0.1, 0.0), vec3(2.6, 0.2, 2.4), METAL),
-            on_head(Vec3::ZERO, vec3(3.4, 0.9, 1.7), METAL),
-            on_head(vec3(0.0, 0.4, 0.9), vec3(3.72, 0.5, 0.12), RIM),
-            on_head(vec3(0.0, 0.4, -0.9), vec3(3.72, 0.5, 0.12), RIM),
-            on_head(vec3(0.0, 0.4, 0.0), vec3(0.14, 0.3, 1.7), RIM),
-        ];
-        for side in [-1.0, 1.0] {
-            parts.push(on_wall(vec3(side, 0.9, 0.0), vec3(0.22, 1.6, 0.3), RIM));
-            parts.push(on_head(vec3(side * 1.8, 0.4, 0.0), vec3(0.12, 0.5, 1.9), RIM));
-            let (at, size) = (vec3(side * 0.85, 0.47, 0.0), vec3(1.55, 0.08, 1.55));
-            parts.push(part(head, tilted, at, size, GLASS, 2.0));
-        }
-        parts
-    }
-}
-
 pub struct PassageLook {
     node: SectorNode,
     map: Passages,
-    walls: Vec<VoidWall>,
-    lamps: Vec<Floodlight>,
+    strips: Vec<Slat>,
+    lamps: Vec<Vec2>,
 }
 
 impl PassageLook {
@@ -199,37 +79,26 @@ impl PassageLook {
         *old = (node.biome == Biome::MaintenanceAccess).then(|| Self::new(node));
     }
 
-    /// Nobody sees through the walls of the void. Streets that are in sight have walls of their own. `map` is made by
-    /// `visibility_map`, and like `eye` relative to `base`.
-    pub fn end_sight(&self, map: &mut [f32], eye: Vec3, base: &Frame) {
-        /// Around an opening.
-        const OPENING: f32 = 3.0;
-        let from = base.to_world(eye);
-        let in_streets = (STREETS..STREETS + BlockKind::Wall.height()).contains(&from.z);
-        let count = map.len() as f32;
-        for (i, reach) in map.iter_mut().enumerate() {
-            let angle = (i as f32 + 0.5) / count * TAU - PI + base.heading;
-            let (from, dir) = (from.truncate(), Vec2::from_angle(angle));
-            let Some(far) = self.map.cells.raycast(from, dir) else { return };
-            let at = from + dir * far;
-            // Docks are partly in solid squares.
-            let is_open = || {
-                let streets = &self.map.streets;
-                in_streets
-                    && (streets.openings.iter().any(|opening| opening.distance(at) < OPENING)
-                        || streets.docks.iter().any(|dock| dock.platform.grow(1.0).contains(at)))
-            };
-            if far < *reach && !is_open() {
-                *reach = far;
-            }
-        }
-    }
-
     fn new(node: SectorNode) -> Self {
         let map = Passages::new(node);
         let edges = map.cells.edges();
-        let walls = VoidWall::all(&edges);
-        Self { node, lamps: Floodlight::all(&map, &walls), walls, map }
+        let strips = edges.iter().map(|([from, to], _)| {
+            // Half of it is inside the wall. A bit longer, so that they join at corners.
+            let strip = Slat::between(*from, *to, STRIP * 2.0);
+            Slat { half: strip.half + Vec2::new(STRIP, 0.0), ..strip }
+        });
+        let mut lamps: Vec<Vec2> = Vec::new();
+        for ([from, to], out) in &edges {
+            let count = (from.distance(*to) / LAMPS_APART).ceil();
+            for i in 0..count as usize {
+                let pos = from.lerp(*to, (i as f32 + 0.5) / count) + *out * LAMP_OUT;
+                // Edges that aren't straight have many short parts.
+                if lamps.iter().all(|other| other.distance(pos) > LAMPS_APART * 0.8) {
+                    lamps.push(pos);
+                }
+            }
+        }
+        Self { node, strips: strips.collect(), lamps, map }
     }
 }
 
@@ -277,9 +146,7 @@ impl DoorsInSight {
     pub fn update(&mut self, world: &World, on: Entity, viewer: Viewer, dt: f32) {
         self.0.retain(|door, _| world.entities.doors.has(*door));
         let space = world.space(&world.entities.frames[on]);
-        // As high above their own floor as in the streets, for those on ships.
-        let eyes = viewer.eye + Vec3::Z * (LIGHT_HEIGHT - EYE_HEIGHT);
-        let eye = eyes.truncate();
+        let eye = viewer.eye.truncate();
         for (entity, (door, place)) in (&world.entities.doors, &world.entities.places).join() {
             let DoorKind::Street(door) = door.kind else { continue };
             if place.on != on {
@@ -289,7 +156,7 @@ impl DoorsInSight {
                 self.0.remove(&entity);
                 continue;
             }
-            let goal = f32::from(is_in_sight(&space, &door, eyes));
+            let goal = f32::from(is_in_sight(&space, &door, eye));
             // Those that weren't there before are as they should be.
             let shown = self.0.entry(entity).or_insert(goal);
             *shown += (goal - *shown).clamp(-dt / Self::TIME, dt / Self::TIME);
@@ -297,18 +164,8 @@ impl DoorsInSight {
     }
 
     /// Those on a network that is there.
-    pub fn uncovered(
-        &self,
-        world: &World,
-        on: Entity,
-        viewer: Viewer,
-        frame: &Frame,
-    ) -> Vec<Uncovered> {
-        /// Of the floor in front of a door.
-        const FLAT: f32 = 0.05;
+    pub fn uncovered(&self, world: &World, on: Entity, frame: &Frame) -> Vec<Uncovered> {
         let entities = &world.entities;
-        let burrow = entities.structures[on].layout.burrow.as_ref();
-        let in_streets = (viewer.eye.z - EYE_HEIGHT).abs() < 0.5;
         let mut all = Vec::new();
         for (entity, shown) in self.0.iter().filter(|(_, shown)| **shown > 0.0) {
             let (door, place) = (&entities.doors[*entity], entities.places[*entity]);
@@ -326,31 +183,12 @@ impl DoorsInSight {
             let half = Vec2::new(shape.half.x, POST_DEPTH + BEAM_OUT);
             add(Slat { half, ..shape }, frame_height(door, style) + 0.04);
             // Heavy ones swing away from there.
-            if let Some(leaf) = door.leaf().filter(|_| door.open > 0.0) {
+            if let Some(leaf) = door.leaf() {
                 add(leaf, leaf.half.x * 2.0 + SILL);
-            }
-            // In streets the floor is open wherever it is in sight.
-            if let Some(burrow) = burrow.filter(|_| !in_streets && style == DoorStyle::Heavy)
-                && let Some(floor) = floor_before(burrow, &shape, viewer.eye.truncate())
-            {
-                add(floor, FLAT);
             }
         }
         all
     }
-}
-
-/// The floor from a door to the void, if that is on the same side as `eye`.
-fn floor_before(burrow: &Burrow, door: &Slat, eye: Vec2) -> Option<Slat> {
-    const STEP: f32 = 0.25;
-    /// A bit more than the furthest that doors are from the void.
-    const FURTHEST: usize = 48;
-    let out = door.along.perp();
-    let out = if (eye - door.middle).dot(out) < 0.0 { -out } else { out };
-    let is_floor = |at| burrow.floors.iter().any(|floor| floor.contains(at));
-    let steps = (1..=FURTHEST).find(|i| !is_floor(door.middle + out * *i as f32 * STEP))?;
-    let half = steps as f32 * STEP * 0.5;
-    Some(Slat { middle: door.middle + out * half, half: Vec2::new(door.half.x, half), ..*door })
 }
 
 /// How high the posts of a door are. They are a bit higher than what covers the streets, or nobody would see the top. The
@@ -363,18 +201,18 @@ fn frame_height(door: &Door, style: DoorStyle) -> f32 {
     }
 }
 
-/// Could someone see a door from here, if they looked there? They see all of it or nothing, so that both of
+/// Could someone in the streets see a door from here, if they looked there? They see all of it or nothing, so that both of
 /// its lights always show. It ends what they see, so this is about places in front of it.
-fn is_in_sight(space: &Space, door: &StreetDoor, eye: Vec3) -> bool {
+fn is_in_sight(space: &Space, door: &StreetDoor, eye: Vec2) -> bool {
     /// Further than any door sticks out while it is shut.
     const IN_FRONT: f32 = 0.42;
     let Slat { middle, along, half } = door.shape;
     let out = along.perp();
-    let side = if (eye.truncate() - middle).dot(out) < 0.0 { -out } else { out };
+    let side = if (eye - middle).dot(out) < 0.0 { -out } else { out };
     [0.0, -0.3, 0.3, -0.6, 0.6].iter().any(|off| {
         let at = middle + along * half.x * off + side * IN_FRONT;
         let line = Line::Sight(Cover::Low);
-        space.is_clear(eye, at.extend(LIGHT_HEIGHT), line)
+        space.is_clear(eye.extend(LIGHT_HEIGHT), at.extend(LIGHT_HEIGHT), line)
     })
 }
 
@@ -549,46 +387,18 @@ impl Scene {
         }
     }
 
-    /// `walls` is how much of the tall walls is there, from 0 to 1.
-    pub fn add_void_edges(&mut self, look: &PassageLook, base: &Frame, eye: Vec3, walls: f32) {
+    pub fn add_void_edges(&mut self, look: &PassageLook, base: &Frame, eye: Vec3) {
         let eye = base.to_world(eye).truncate();
-        /// Like everything solid, see `add_obstacles`.
-        const COLOR: Vec3 = vec3(0.36, 0.38, 0.40);
-        const THICK: f32 = 0.1;
-        let faces = |angle: f32| Vec2::from_angle(angle - base.heading).to_angle() + ANGLE;
-        for wall in look.walls.iter().filter(|_| walls > 0.0) {
-            let [from, to] = wall.ends;
-            let middle = from.midpoint(to);
-            if middle.distance(eye) > VIEW_DISTANCE {
-                continue;
-            }
-            let at = base.to_local((middle - wall.out * THICK * 0.5).extend(TOP));
-            let size = vec3(from.distance(to), THICK, WALLS);
-            // Its +Y is towards the void.
-            let yaw = wall.out.to_angle() - FRAC_PI_2 - base.heading;
-            let mut shape = instance(at, size, yaw, COLOR, Layer::VoidWall);
-            shape.torn[2] = faces(wall.faces);
-            shape.opacity = walls;
-            self.solid_cubes.push(shape);
+        let near = |shape: &&Slat| shape.distance(eye) < VIEW_DISTANCE;
+        for strip in look.strips.iter().filter(near) {
+            let z = TOP - STRIP_DEPTH;
+            self.add_flat(base, strip, z, STRIP_HEIGHT, LAMP_COLOR, Layer::OutsideGlow);
         }
-        let to_scene = base.rotation().inverse();
-        for lamp in look.lamps.iter().filter(|_| walls > 0.0) {
-            if lamp.at.distance(eye) > VIEW_DISTANCE {
-                continue;
-            }
-            self.solid_cubes.extend(lamp.parts().into_iter().map(|mut part| {
-                part.pos = base.to_local(part.pos);
-                part.rotation = (to_scene * Quat::from_array(part.rotation)).to_array();
-                part.torn[2] = faces(lamp.faces);
-                part.opacity = walls;
-                part
-            }));
-        }
-        self.lamps.extend(look.lamps.iter().map(|lamp| Light {
-            pos: base.to_local(lamp.light()),
-            range: LAMP_RANGE,
-            color: LAMP_COLOR * LAMP_POWER,
-            turn: LAMP_BOUNCE,
+        self.lamps.extend(look.lamps.iter().map(|pos| Light {
+            pos: base.to_local(pos.extend(SOLID_TOP + LAMP_UP)),
+            range: 90.0,
+            color: LAMP_COLOR * 1.5,
+            turn: 0.0,
         }));
     }
 
@@ -667,36 +477,6 @@ impl Scene {
 mod tests {
     use super::*;
 
-    /// All that is uncovered for someone with their eyes here.
-    fn uncovered_from(world: &World, eye: Vec3) -> Vec<Uncovered> {
-        let entities = &world.entities;
-        let networks = entities.structures.iter().filter(|(_, s)| s.tunnels.is_some());
-        let found = networks.flat_map(|(on, _)| {
-            let frame = &entities.frames[on];
-            let eye = frame.to_local(eye);
-            let viewer =
-                Viewer { deck: 0, floor_z: eye.z - EYE_HEIGHT, eye, camera: eye, yaw: 0.0 };
-            let mut doors = DoorsInSight::default();
-            doors.update(world, on, viewer, 1.0);
-            doors.uncovered(world, on, viewer, frame)
-        });
-        found.collect()
-    }
-
-    #[test]
-    fn heavy_doors_are_uncovered_for_those_on_ships() {
-        let mut world = World::demo(2);
-        world.change_biome(Biome::MaintenanceAccess);
-        // Above the roof of the ship.
-        let found = uncovered_from(&world, vec3(0.0, 0.0, 4.5));
-        let (floors, doors): (Vec<&Uncovered>, Vec<&Uncovered>) =
-            found.iter().partition(|one| one.height < 0.1);
-        assert!(!doors.is_empty() && floors.len() == doors.len(), "{found:?}");
-        for (floor, door) in floors.iter().zip(&doors) {
-            assert!(floor.shape.distance(door.shape.middle) < 0.1);
-        }
-    }
-
     #[test]
     fn lamps_are_over_the_void_and_only_made_for_this_biome() {
         let mut world = World::demo(1);
@@ -706,21 +486,9 @@ mod tests {
         world.change_biome(Biome::MaintenanceAccess);
         PassageLook::update(&mut look, &world);
         let found = look.as_ref().unwrap();
-        assert!(found.lamps.len() > 10);
-        assert!(found.walls.len() > 100);
-        for wall in &found.walls {
-            let middle = wall.ends[0].midpoint(wall.ends[1]);
-            let is_solid = |at| world.entities.obstacles.values().any(|o| o.shape.contains(at));
-            assert!(!is_solid(middle + wall.out * 0.5), "{middle} {}", wall.out);
-            let turned = wall.out.angle_to(Vec2::from_angle(wall.faces)).abs();
-            assert!(turned < 1.3, "{middle}: {turned}");
-        }
-        for (i, lamp) in found.lamps.iter().enumerate() {
-            let at = lamp.light();
-            let mut solid = world.entities.obstacles.values();
-            assert!(solid.all(|o| !o.shape.contains(at.truncate())), "{at}");
-            let mut others = found.lamps[..i].iter();
-            assert!(others.all(|other| other.at.distance(lamp.at) > LAMPS_APART), "{at}");
+        assert!(found.lamps.len() > 20 && found.strips.len() > 50);
+        for lamp in &found.lamps {
+            assert!(world.entities.obstacles.values().all(|o| !o.shape.contains(*lamp)), "{lamp}");
         }
         world.change_biome(Biome::Towers);
         PassageLook::update(&mut look, &world);
@@ -779,7 +547,6 @@ mod tests {
             for door in &doors {
                 let seen = [-1.0, 1.0].map(|side| {
                     let eye = door.shape.middle + door.shape.along.perp() * side;
-                    let eye = eye.extend(LIGHT_HEIGHT);
                     assert!(is_in_sight(&space, door, eye), "{door:?} from {side}");
                     doors.iter().filter(|other| is_in_sight(&space, other, eye)).count()
                 });
