@@ -7,7 +7,7 @@ use sim::{Rect, Rng, Slat, Structure};
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
-    street_floors, street_hanging, street_pipes, street_props,
+    street_decals, street_floors, street_hanging, street_pipes, street_props,
 };
 
 /// Nothing sticks out of walls further than this, in metres.
@@ -70,6 +70,7 @@ pub fn make(structure: &Structure) -> Vec<Made> {
     let Some(tunnels) = &structure.tunnels else { return Vec::new() };
     let mut made = Vec::new();
     let Some(mut pipes) = street_pipes::lay(structure, &mut made) else { return made };
+    street_decals::mark(structure, &mut pipes, &mut made);
     street_floors::lay(structure, &pipes, &mut made);
     street_hanging::hang(structure, &pipes, &mut made);
     street_props::add(structure, &mut pipes, &mut made);
@@ -89,7 +90,10 @@ pub fn make(structure: &Structure) -> Vec<Made> {
             // Below the pipes.
             let space = pipes.free_below(i, at, size.x * 0.5 + 0.1) - 0.15 - size.y;
             if chance < VENTS && space >= 0.0 && is_free(structure, i, spot, size.x * 0.5) {
-                vent(&mut made, spot, size, 0.1 + up * space);
+                // Rather high, as stains run down from them.
+                let low = 0.1 + (0.4 + up * 0.6) * space;
+                street_decals::stain(&mut made, spot, low, size.x, &mut rng);
+                vent(&mut made, spot, size, low);
             }
         }
     }

@@ -16,6 +16,7 @@ use sim::{Burrow, DoorKind, Grid, Rect, Rng, Slat, Structure, Tunnels, around, o
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
+    street_decals::Joint,
     street_decor::{Made, Spot, is_free, rng_at},
 };
 
@@ -69,7 +70,7 @@ const WHEEL: Vec3 = vec3(0.38, 0.38, 0.36);
 /// How many pieces have another colour, which is the same for all of them in an area this large, in metres. So people
 /// remember where they are by it. Nothing red, amber or green, like the lights of doors.
 const ACCENTED: f32 = 0.22;
-const AREA: f32 = 42.0;
+pub const AREA: f32 = 42.0;
 const ACCENTS: [Vec3; 5] = [
     vec3(0.17, 0.19, 0.215),
     vec3(0.165, 0.205, 0.21),
@@ -293,7 +294,7 @@ pub struct Run {
     /// Up to where there is what.
     stretches: Vec<(f32, u16)>,
     /// What it is at the side of.
-    floor: Option<usize>,
+    pub floor: Option<usize>,
     /// Is it at the side of a floor, and not at its end?
     pub beside: bool,
     pub is_room: bool,
@@ -308,6 +309,12 @@ impl Run {
 
     pub fn spot(&self, at: f32) -> Spot {
         Spot { at: self.start + self.along * at, along: self.along }
+    }
+
+    /// Not right at a corner, where what runs down would be on two walls.
+    fn joint(&self, at: f32, low: f32, thick: f32) -> Option<Joint> {
+        let is_on_it = at > 0.25 && at < self.length - 0.25;
+        is_on_it.then(|| Joint { spot: self.spot(at), low, thick })
     }
 
     fn lanes_at(&self, at: f32) -> u16 {
@@ -597,6 +604,9 @@ pub struct Pipes {
     boxes: Vec<Vec<(f32, f32)>>,
     /// In floors.
     pub grates: Vec<Slat>,
+    pub joints: Vec<Joint>,
+    /// Walls with a box beside the entrance of a room, and where on them.
+    pub feeds: Vec<(usize, f32)>,
     flows: Vec<Flow>,
 }
 
@@ -617,6 +627,12 @@ impl Pipes {
     /// To how many rooms a floor leads at this place, in metres from its middle.
     pub fn rooms_from(&self, floor: usize, at: f32) -> u32 {
         self.flows[floor].at(at)
+    }
+
+    /// Does a wall end there, instead of going straight on as another one? 0 is its start, and 1 its end.
+    pub fn is_corner(&self, run: &Run, end: usize) -> bool {
+        let next = if end == 0 { run.before } else { run.after };
+        next.is_none_or(|next| self.runs[next].along.dot(run.along) < 0.98)
     }
 
     /// Nothing else goes there from now on.
@@ -643,15 +659,17 @@ struct Plumber<'a> {
     grilles: Vec<Vec<[f32; 2]>>,
     ends: Vec<Vec<End>>,
     flows: Vec<Flow>,
-    /// Rooms with a box at their entrance.
+    /// Rooms with a box at their entrance, and where those are.
     fed: Vec<usize>,
+    feeds: Vec<(usize, f32)>,
+    joints: Vec<Joint>,
     seed: u64,
     made: &'a mut Vec<Made>,
 }
 
 pub fn lay(structure: &Structure, made: &mut Vec<Made>) -> Option<Pipes> {
-    let Plumber { runs, boxes, grates, flows, .. } = plumb(structure, made)?;
-    Some(Pipes { runs, boxes, grates, flows })
+    let Plumber { runs, boxes, grates, flows, joints, feeds, .. } = plumb(structure, made)?;
+    Some(Pipes { runs, boxes, grates, joints, feeds, flows })
 }
 
 fn plumb<'a>(structure: &'a Structure, made: &'a mut Vec<Made>) -> Option<Plumber<'a>> {
@@ -672,6 +690,8 @@ fn plumb<'a>(structure: &'a Structure, made: &'a mut Vec<Made>) -> Option<Plumbe
         ends,
         flows,
         fed: Vec::new(),
+        feeds: Vec::new(),
+        joints: Vec::new(),
         seed: structure.layout.seed,
         made,
     };
@@ -875,6 +895,7 @@ impl Plumber<'_> {
             let low = cables - 0.1 - SIZE.z;
             self.boxes[i].push((at, SIZE.x * 0.5));
             self.fed.push(room);
+            self.feeds.push((i, at));
             self.made.push(spot.made(Detail::Low, vec2(0.0, low), SIZE, GREY));
             let lid = vec3(SIZE.x - 0.05, SIZE.y + 0.012, SIZE.z - 0.05);
             self.made.push(spot.made(Detail::Low, vec2(0.0, low + 0.025), lid, FEED));
@@ -1017,6 +1038,7 @@ impl Plumber<'_> {
                     let end = run.spot(middle + length * 0.5);
                     let shape = end.place(vec2(0.0, low - 0.0125), size, color * 0.8);
                     self.made.push(Made { detail, round: true, shape: away(shape, gap - 0.0125) });
+                    self.joints.extend(run.joint(middle + length * 0.5, low, thick));
                 }
             };
             match lane {
@@ -1029,6 +1051,7 @@ impl Plumber<'_> {
                     let flanges = (length / 2.4).ceil() as usize;
                     for flange in 0..flanges {
                         let at = ((flange as f32 + 0.5) / flanges as f32 - 0.5) * length;
+                        self.joints.extend(run.joint(middle + at, low, thick));
                         for (wider, long, shade) in [(0.008, 0.26, 0.85), (0.018, 0.07, 1.15)] {
                             let (low, gap) = (low - wider * 0.5, gap - wider * 0.5);
                             let spot = run.spot(middle + at);
@@ -1145,6 +1168,8 @@ impl Plumber<'_> {
                 // Not all next to each other.
                 let along = (connector as f32 + 0.3 + n as f32 * 0.13) * length / connectors as f32;
                 let spot = run.spot(middle - length * 0.5 + along);
+                // What leaks from the others runs down behind the lowest one.
+                self.joints.extend(run.joint(middle - length * 0.5 + along, BUNDLE[0][0], thick));
                 for (wider, long, shade) in [(0.012, 0.16, 0.85), (0.024, 0.05, 1.15)] {
                     let (low, gap) = (low - wider * 0.5, gap - wider * 0.5);
                     let detail = detail.max(Detail::Medium);

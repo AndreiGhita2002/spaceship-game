@@ -109,6 +109,11 @@ fn vs_scene(
             out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         }
     }
+    if out.layer == STREET_DETAIL && torn.w > 0.0 {
+        // See `decal`: metres to the right and up from the middle of its lower edge, and its size.
+        out.surface = vec2<f32>(-pos.x, pos.z) * size_opacity.xz;
+        out.turn = vec4<f32>(size_opacity.xz, 0.0, 0.0);
+    }
     if out.layer == HEARD {
         out.attached = pos * 2.0;
         if material.y < 0.5 || material.y > 2.5 {
@@ -539,6 +544,43 @@ fn is_hanging_left_out(p: vec3<f32>, pixel: vec2<f32>) -> bool {
     return globals.output.w < 0.5 && length(offset) > sight_reach(offset, 0, 0.0) + 0.02;
 }
 
+// How much a flat plate on a wall covers what is behind it. Must match street_decals.rs. `at` is in metres to the
+// right and up from the middle of its lower edge, and `seed` makes each one different.
+fn decal(kind: i32, at: vec2<f32>, size: vec2<f32>, seed: f32, far: f32) -> f32 {
+    let q = at + abs(seed) * vec2<f32>(37.0, 53.0);
+    if kind >= 16 {
+        // Paint that came off in places.
+        let square = vec2<i32>(clamp(vec2<f32>(at.x / size.x + 0.5, at.y / size.y) * vec2<f32>(3.0, 5.0), vec2<f32>(0.0), vec2<f32>(2.9, 4.9)));
+        let bit = ((kind - 16) >> u32(square.y * 3 + square.x)) & 1;
+        let worn = bumps(q * 34.0) * 0.6 + bumps(q * 11.0) * 0.4;
+        return f32(bit) * (0.35 + 0.55 * smoothstep(0.2, 0.36, worn));
+    }
+    if kind == 3 {
+        // From a corner along the wall, up or down, with a branch. `along` goes from 0 to 1.
+        let along = select(0.5 + at.x / size.x, 0.5 - at.x / size.x, seed > 0.0);
+        let rises = fract(abs(seed) * 7.0) < 0.5;
+        let up = select(1.0 - at.y / size.y, at.y / size.y, rises);
+        let bends = (bumps(vec2<f32>(along * 5.0, seed * 91.0)) - 0.5) * 0.4 + (bumps(vec2<f32>(along * 19.0, seed * 57.0)) - 0.5) * 0.14;
+        let main = abs(up - 0.2 - along * 0.5 - bends * smoothstep(0.0, 0.2, along));
+        let other = abs(up - 0.4 - (along - 0.35) * 1.3 - bends * 0.6) + select(0.0, 9.0, along < 0.35);
+        // Never thinner than a pixel, but fainter then.
+        let pixel = pixel_size(far);
+        let wide = mix(0.011, 0.002, along);
+        let edge = max(wide, pixel * 0.7);
+        let near = min(main, other + 0.004) * size.y;
+        let fades = 1.0 - smoothstep(0.75, 1.0, along);
+        return fades * (1.0 - smoothstep(edge * 0.5, edge, near)) * clamp(wide / pixel * 1.6, 0.45, 1.0);
+    }
+    // Runs down, in some places further than in others.
+    let down = 1.0 - at.y / size.y;
+    let fine = select(11.0, 30.0, kind == 1);
+    let side = 1.0 - smoothstep(0.55, 1.0, abs(at.x) / size.x * 2.0);
+    let reach = 0.35 + 0.9 * bumps(vec2<f32>(q.x * fine, seed * 91.0));
+    let runs = 1.0 - smoothstep(reach * 0.5, reach, down);
+    let patches = 0.7 + 0.3 * bumps(q * vec2<f32>(45.0, 9.0));
+    return side * runs * patches * select(0.8, 0.95, kind == 1);
+}
+
 // Is the player on the same level as the streets?
 fn in_streets() -> bool {
     return abs(globals.params.z - EYE_HEIGHT - STREETS) < 0.5;
@@ -884,7 +926,14 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
     }
     var seen_at = in.world;
     var facing = outer;
+    var alpha = 1.0;
     if in.layer == STREET_DETAIL {
+        if in.torn.w > 0.0 {
+            alpha = decal(i32(in.torn.w), in.surface, in.turn.xy, in.material.y, distance(in.world, camera));
+            if alpha < 0.02 {
+                discard;
+            }
+        }
         seen_at = on_street_wall(in.world, in.on_wall);
         facing = in.on_wall.xyz;
     }
@@ -896,7 +945,6 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, normal: vec3<f32>,
         // The lamps are lower.
         color = max(color, surface.color * (0.25 + 0.15 * outer.z));
     }
-    var alpha = 1.0;
     var visible = 1.0;
 
     if is_outside(in.layer) {

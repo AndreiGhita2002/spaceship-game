@@ -614,6 +614,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   pipes end beside them (`Plumber::grilles`). What is higher than the cover is only drawn where the wall is in sight (`sticks_out` in `scene.wgsl`).
   Fans are turned by the shader (`spinning`), so nothing is sent for them.
 - `street_props.rs` puts hatches, fans, cabinets and so on onto walls, below the pipes, and tells `Pipes` what it takes (`take`), before the vents.
+- `street_decals.rs` puts rust below joints of pipes (`Pipes::joints`), stains below vents and fans, cracks at corners, and numbers onto walls. Each is a
+  very thin plate, whose pattern is worked out in `decal` in `scene.wgsl` by its kind in `torn.w`. Everything has a cause, so add new ones where something
+  is that explains them. Rooms have an R and their number at the entrance, and streets the letter of their area. None of it is known to the sim yet.
 - `street_floors.rs` puts flat things into floors. `street_hanging.rs` has what hangs from the ceiling, which is higher than the walls are drawn. That is
   `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody. It
   fades around the player (`is_hanging_left_out` in `scene.wgsl`).

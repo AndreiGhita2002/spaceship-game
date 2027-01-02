@@ -14,6 +14,7 @@ pub mod picture;
 pub mod renderer;
 mod roof;
 pub mod scene;
+mod street_decals;
 mod street_decor;
 mod street_floors;
 mod street_hanging;

@@ -7,6 +7,7 @@ use sim::{Rng, Structure};
 use crate::{
     decor::Detail,
     scene::Instance,
+    street_decals,
     street_decor::{Made, Spot, is_free, rng_at},
     street_pipes::{
         COPPER, DARK, GREY, PAINTED, Pipes, STEEL, WALL_TOP, accent, away, spinning, tilted,
@@ -162,6 +163,7 @@ impl Prop<'_> {
                 self.bolts(low, 0.035);
             }
             Kind::Fan => {
+                street_decals::stain(self.made, self.spot, low, wide, rng);
                 self.cuboid(Detail::Low, vec3(0.0, low, 0.0), vec3(wide, 0.05, high), color * 0.9);
                 let hole = vec3(wide - 0.1, 0.055, high - 0.1);
                 self.cuboid(Detail::Low, vec3(0.0, low + 0.05, 0.0), hole, DARK * 0.6);
