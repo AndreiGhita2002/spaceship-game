@@ -16,6 +16,7 @@ use render::{
     picture::{Picture, Unseen, clock, room_lights},
     renderer::Renderer,
     scene::{CAMERA_YAW, Camera, EYE_HEIGHT, Layer, Scene, Viewer},
+    street_surfaces::StreetSurfaces,
     vision::{LightMaps, RAYS, Vision},
 };
 use sim::{DECK_HEIGHT, Entity, Frame, Layout, RoofShape, TICK_RATE, World};
@@ -270,8 +271,13 @@ impl ShipView {
         scene.decorations = self.decorator.get(world, &[shown], Detail::default());
         scene.add_outside(world, &base, camera.eye);
         scene.pick_lamps(focus);
-        let (lights, light_maps) =
-            room_lights(world, &[(ship, place)], focus, &mut self.light_maps);
+        let (lights, light_maps) = room_lights(
+            world,
+            &[(ship, place)],
+            focus,
+            &mut self.light_maps,
+            &StreetSurfaces::default(),
+        );
         scene.ceiling_lights = lights;
         Some(Picture {
             camera,

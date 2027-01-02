@@ -1102,7 +1102,7 @@ impl Renderer {
         self.street_cylinders.write(device, queue, &frame.scene.street_cylinders);
         self.street_wedges.write(device, queue, &frame.scene.street_wedges);
         if !Arc::ptr_eq(&self.shown_decorations, &frame.scene.decorations) {
-            let Decorations { cubes, cylinders, hanging } = &*frame.scene.decorations;
+            let Decorations { cubes, cylinders, hanging, drips: _ } = &*frame.scene.decorations;
             self.decorations.write(device, queue, cubes);
             self.round_decorations.write(device, queue, cylinders);
             for (buffer, shapes) in self.hanging.iter_mut().zip(hanging) {

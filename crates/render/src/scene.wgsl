@@ -65,7 +65,13 @@ fn vs_scene(
         own = vec3<f32>(turn.y * (radius - own.y), radius - turn.x * (radius - own.y), own.z);
         own_normal = vec3<f32>(turn.x * normal.x - turn.y * normal.y, turn.y * normal.x + turn.x * normal.y, normal.z);
     }
-    if i32(pos_layer.w) == STREET_DETAIL && torn.z != 0.0 {
+    var falls = 0.0;
+    if i32(pos_layer.w) == STREET_DETAIL && torn.z > 100.0 && torn.z < 200.0 {
+        // Drops of water, which start every `torn.z - 100` seconds. See `Drip` in street_lamps.rs.
+        let period = torn.z - 100.0;
+        let since = fract(globals.params.y / period + material.y) * period;
+        falls = 4.9 * since * since;
+    } else if i32(pos_layer.w) == STREET_DETAIL && torn.z != 0.0 && torn.z < 100.0 {
         // Fans turn around their middle, `torn.z` radians in a second. See `spinning` in street_pipes.rs.
         let angle = torn.z * globals.params.y;
         let turn = vec2<f32>(cos(angle), sin(angle));
@@ -74,7 +80,7 @@ fn vs_scene(
         own = vec3<f32>(turn.x * own.x + turn.y * up, own.y, turn.x * up - turn.y * own.x + middle);
         own_normal = vec3<f32>(turn.x * normal.x + turn.y * normal.z, normal.y, turn.x * normal.z - turn.y * normal.x);
     }
-    let local = rotate(rotation, own) + pos_layer.xyz;
+    let local = rotate(rotation, own) + pos_layer.xyz - vec3<f32>(0.0, 0.0, falls);
     let local_normal = rotate(rotation, own_normal);
     out.world = rotate(frame.turn, local) + frame.pos.xyz;
     out.normal = rotate(frame.turn, local_normal);
@@ -114,7 +120,7 @@ fn vs_scene(
         out.on_wall = vec4<f32>(away, depth);
         // The walls that face away from the camera aren't drawn either.
         let middle = rotate(frame.turn, pos_layer.xyz) + frame.pos.xyz;
-        if dot(globals.camera.xy - middle.xy, away.xy) <= 0.0 {
+        if dot(globals.camera.xy - middle.xy, away.xy) <= 0.0 || falls > pos_layer.z {
             out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         }
     }
@@ -643,6 +649,16 @@ fn is_over_player(p: vec3<f32>, pixel: vec2<f32>) -> bool {
     return 1.0 - smoothstep(0.5, 1.1, length(to_pixel - ahead * along)) > dither(pixel);
 }
 
+// How bright a lamp in streets is. Must match `power` in street_lamps.rs.
+fn lamp_power(fault: f32) -> f32 {
+    if fault < 0.01 {
+        return 1.0;
+    }
+    let period = 5.0 + fault * 6.0;
+    let step = u32(fract(globals.params.y / period + fault * 7.3) * period * 7.0);
+    return select(1.0, 0.3, step < 7u && ((0x65u >> step) & 1u) == 1u);
+}
+
 // Grilles are higher than what covers the streets. That part is only there where someone sees the wall behind it.
 fn sticks_out(p: vec3<f32>, on_wall: vec4<f32>) -> bool {
     if p.z < STREETS + 1.3 {
@@ -1025,6 +1041,12 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
             if alpha < 0.02 {
                 discard;
             }
+        }
+        if in.torn.z >= 200.0 {
+            // The tube of a lamp. Paler than its light, as it is too bright to see its colour.
+            color = mix(surface.color, vec3<f32>(1.0), 0.45) * lamp_power(in.torn.z - 200.0);
+        } else if in.torn.z > 100.0 {
+            color = max(color, surface.color * 0.5);
         }
         seen_at = on_street_wall(in.world, in.on_wall);
         facing = in.on_wall.xyz;

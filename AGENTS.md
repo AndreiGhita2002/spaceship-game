@@ -630,6 +630,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   On floors there are puddles below joints that drip and at drains, and stains around hatches and ports. Each is a very thin plate, whose pattern is
   worked out in `decal` and `spill` in `scene.wgsl` by its kind in `torn.w`. `opacity` is how faint it is. Everything has a cause, so add new ones where something
   is that explains them. Rooms have an R and their number at the entrance, and streets the letter of their area. None of it is known to the sim yet.
+- `street_lamps.rs` has the lamps of streets: tubes with a grille on the walls to both sides of each of `Deck::lights`, and on all walls of rooms, so that one always faces the camera. The light itself
+  stays in the middle. Each section has a tint (`TINTS`), from cold to warm, different from behind its doors. About one in seven flickers: `power` in there and `lamp_power` in
+  `scene.wgsl` must match, and never flash more than three times in a second. Drops fall from some joints into their puddles (`Drip`), moved by the shader. All of it follows from
+  the clock, so nothing is sent. What a `Layer::StreetDetail` does by itself is in `torn.z`: below 100 it spins, from 100 it drips, from 200 it is a tube. No steam in this biome.
 - `street_floors.rs` puts flat things into floors. `street_hanging.rs` has what hangs from the ceiling, which is higher than the walls are drawn. That is
   `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody. It
   fades around the player (`is_hanging_left_out` in `scene.wgsl`).

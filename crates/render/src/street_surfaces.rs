@@ -10,6 +10,7 @@ use crate::{
     passages::NEAR,
     scene::{Instance, Layer, Viewer, instance},
     street_decor::rng_at,
+    street_lamps::{StreetLight, TINTS},
     street_pipes::ROOM,
 };
 
@@ -57,10 +58,12 @@ struct Piece {
 }
 
 /// The sections of a network of streets.
-struct Sections {
+pub struct Sections {
     pieces: Vec<Piece>,
     /// Of each section, and the direction that its floor is laid in.
     looks: Vec<(Look, f32)>,
+    /// The colour of its lamps.
+    tints: Vec<Vec3>,
 }
 
 /// Cuts it where the heavy doors in it are.
@@ -97,7 +100,7 @@ fn overlap(a: &Slat, b: &Slat) -> bool {
 }
 
 impl Sections {
-    fn new(structure: &Structure) -> Option<(Self, Vec<StreetDoor>)> {
+    pub fn new(structure: &Structure) -> Option<(Self, Vec<StreetDoor>)> {
         let burrow = structure.layout.burrow.as_ref()?;
         let heavy = burrow.doors.iter().filter(|door| door.style == DoorStyle::Heavy);
         let heavy: Vec<StreetDoor> = heavy.copied().collect();
@@ -131,7 +134,7 @@ impl Sections {
             }
         }
 
-        let mut new = Self { pieces, looks: Vec::new() };
+        let mut new = Self { pieces, looks: Vec::new(), tints: Vec::new() };
         let beside: Vec<[usize; 2]> = heavy
             .iter()
             .map(|door| {
@@ -172,7 +175,23 @@ impl Sections {
         let looks = looks.into_iter().enumerate();
         new.looks =
             looks.map(|(i, look)| (look.unwrap_or(Look::Panels), new.direction(i))).collect();
+        let mut tints: Vec<Option<usize>> = vec![None; areas.len()];
+        for section in 0..areas.len() {
+            // Not the same as behind any of its doors, if possible.
+            let pairs = beside.iter().filter(|pair| pair.contains(&section));
+            let others: Vec<usize> = pairs.flatten().filter_map(|other| tints[*other]).collect();
+            let free: Vec<usize> = (0..TINTS.len()).filter(|i| !others.contains(i)).collect();
+            let first = new.pieces.iter().find(|piece| piece.section == section);
+            let at = first.map_or(Vec2::ZERO, |piece| piece.shape.middle);
+            let pick = rng_at(structure.layout.seed, at, 81).below(TINTS.len() as u32) as usize;
+            tints[section] = Some(free.get(pick % free.len().max(1)).copied().unwrap_or(pick));
+        }
+        new.tints = tints.into_iter().map(|tint| TINTS[tint.unwrap_or(0)]).collect();
         Some((new, heavy))
+    }
+
+    pub fn tint_at(&self, pos: Vec2) -> Vec3 {
+        self.tints.get(self.section_at(pos)).copied().unwrap_or(Vec3::ONE)
     }
 
     /// That of most of its floor. All of it is laid the same way, as streets lie over each other where they meet.
@@ -208,6 +227,8 @@ struct Made {
     walls: Vec<(Slat, Instance)>,
     /// Below the floors. Plain.
     below: Vec<(Slat, Instance)>,
+    /// In the same order as in the layout.
+    lights: Vec<StreetLight>,
 }
 
 impl Made {
@@ -217,8 +238,10 @@ impl Made {
             floors: Vec::new(),
             walls: Vec::new(),
             below: Vec::new(),
+            lights: Vec::new(),
         };
         let Some((sections, heavy)) = Sections::new(structure) else { return made };
+        made.lights = StreetLight::all(structure, &sections);
         let cube = |shape: Slat, [bottom, top]: [f32; 2], color: Vec3, layer: Layer| {
             let size = (shape.half * 2.0).extend(top - bottom);
             instance(shape.middle.extend(bottom), size, shape.along.to_angle(), color, layer)
@@ -269,6 +292,12 @@ impl StreetSurfaces {
             }
             self.0.push(Made::new(structure));
         }
+    }
+
+    /// Those of a network that is known, and otherwise none.
+    pub fn lights(&self, structure: &Structure) -> &[StreetLight] {
+        let made = self.0.iter().find(|made| made.structure == *structure);
+        made.map_or(&[], |made| &made.lights)
     }
 
     /// Those close by, for `Scene::street_cubes`, and what is plain.

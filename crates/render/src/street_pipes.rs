@@ -616,12 +616,17 @@ impl Pipes {
         let run = &self.runs[wall];
         let at = (at - run.start).dot(run.along);
         let is_on_it = at > half && at + half < run.length;
-        let is_clear =
-            self.boxes[wall].iter().all(|(other, wide)| (other - at).abs() > half + wide);
         let pieces = run.pieces([(at - half).max(0.0), (at + half).min(run.length)]);
         let lanes = pieces.iter().fold(0, |all, (_, lanes)| all | lanes);
         let top = all_heights(lanes)[0].min(WALL_TOP);
-        if is_on_it && is_clear { top } else { 0.0 }
+        if is_on_it && self.is_clear(wall, run.start + run.along * at, half) { top } else { 0.0 }
+    }
+
+    /// Are there only pipes, this far to both sides of a place?
+    pub fn is_clear(&self, wall: usize, at: Vec2, half: f32) -> bool {
+        let run = &self.runs[wall];
+        let at = (at - run.start).dot(run.along);
+        self.boxes[wall].iter().all(|(other, wide)| (other - at).abs() > half + wide)
     }
 
     /// To how many rooms a floor leads at this place, in metres from its middle.

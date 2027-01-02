@@ -17,6 +17,7 @@ use sim::{
 use crate::{
     scene::{Instance, Layer, Viewer, instance, worn},
     street_decor::{self, Made},
+    street_lamps::Drip,
 };
 
 /// How many decorations to show. Each has all of those before it, so nothing moves when it changes.
@@ -416,6 +417,8 @@ pub struct Decorations {
     /// Boxes and cylinders below the ceiling of streets, from the lowest to the highest. They are drawn in this order, as
     /// they don't cover anything by themselves.
     pub hanging: [Vec<Instance>; 2],
+    /// What drips close to the player, and in which network. They are among the cubes too.
+    pub drips: Vec<(Entity, Drip)>,
 }
 
 /// Remembers the decorations, as they are the same in almost every frame.
@@ -427,6 +430,11 @@ pub struct Decorator {
 }
 
 impl Decorator {
+    /// Those of the last time.
+    pub fn shown(&self) -> Arc<Decorations> {
+        self.shown.clone()
+    }
+
     /// Always the same `Arc` while nothing has changed.
     pub fn get(&mut self, world: &World, shown: &[Shown], detail: Detail) -> Arc<Decorations> {
         let decorated = |shown: &&Shown| {
@@ -497,6 +505,9 @@ fn add(out: &mut Decorations, decks: &[Vec<Decoration>], layout: &Layout, key: &
                 && is_near(decoration)
         });
         for Decoration { shape, round, .. } in shown {
+            if key.part.is_some() {
+                out.drips.extend(Drip::of(shape).map(|drip| (key.on, drip)));
+            }
             // Marks on walls and floors are faint themselves.
             let opacity = opacity * shape.opacity;
             let mut shape = Instance { frame: key.frame as f32, opacity, ..*shape };

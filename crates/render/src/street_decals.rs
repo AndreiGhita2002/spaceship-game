@@ -10,6 +10,7 @@ use crate::{
     scene::{Instance, Layer, instance},
     street_decor::{Made, Spot, is_free, rng_at},
     street_floors::{Leak, Taken},
+    street_lamps::Drip,
     street_pipes::{AREA, Pipes},
 };
 
@@ -100,6 +101,7 @@ pub fn mark(structure: &Structure, pipes: &mut Pipes, made: &mut Vec<Made>) -> V
             add(made, Detail::Medium, faded(shape, FAINTEST_RUST, &mut rng));
             if rng.unit() < DRIPPING {
                 drips.push(*spot);
+                Drip::add(made, *spot, *low, thick * 0.5, &mut rng);
             }
         }
     }

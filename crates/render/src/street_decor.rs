@@ -7,7 +7,8 @@ use sim::{Rect, Rng, Slat, Structure};
 use crate::{
     decor::Detail,
     scene::{Instance, Layer, instance},
-    street_decals, street_floors, street_furniture, street_hanging, street_pipes, street_props,
+    street_decals, street_floors, street_furniture, street_hanging, street_lamps, street_pipes,
+    street_props,
 };
 
 /// Nothing sticks out of walls further than this, in metres.
@@ -70,6 +71,8 @@ pub fn make(structure: &Structure) -> Vec<Made> {
     let Some(tunnels) = &structure.tunnels else { return Vec::new() };
     let mut made = Vec::new();
     let Some(mut pipes) = street_pipes::lay(structure, &mut made) else { return made };
+    // They are higher than furniture.
+    street_lamps::add(structure, &pipes, &mut made);
     pipes.hide_behind(structure);
     street_furniture::add(structure, &mut made);
     let drips = street_decals::mark(structure, &mut pipes, &mut made);

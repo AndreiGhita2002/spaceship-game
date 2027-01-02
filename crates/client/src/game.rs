@@ -958,7 +958,8 @@ impl Game {
     fn room_lights(&mut self, stage: &Stage) -> (Vec<Light>, Arc<[f32]>) {
         let Stage { view, eye, structures, ref watcher, .. } = *stage;
         let entities = &view.entities;
-        let (mut lights, light_maps) = room_lights(view, structures, eye, &mut self.light_maps);
+        let (mut lights, light_maps) =
+            room_lights(view, structures, eye, &mut self.light_maps, &self.street_surfaces);
         let mut maps = light_maps[..lights.len() * vision::RAYS].to_vec();
         let mut extra = 0;
         // Shots light up the room, and throw shadows.

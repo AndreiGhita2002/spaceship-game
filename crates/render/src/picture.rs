@@ -8,6 +8,7 @@ use sim::{Biome, DT, Entity, Frame, Layout, Rect, World};
 use crate::{
     look::Look,
     scene::{CEILING_LIGHT_HEIGHT, Camera, Light, MAX_LIGHTS, Scene, light_color, room_light},
+    street_surfaces::StreetSurfaces,
     vision::{DeckLight, LIGHT_RANGE, LightMaps},
 };
 
@@ -64,23 +65,28 @@ pub fn clock(tick: u64, now: f32) -> f32 {
 }
 
 /// The closest ceiling lights, with a light map for each. `structures` are what they can be in, and where
-/// that is, as `eye` is, relative to `Picture::base`.
+/// that is, as `eye` is, relative to `Picture::base`. `streets` knows the lamps of those that are streets.
 pub fn room_lights(
     world: &World,
     structures: &[(Entity, Frame)],
     eye: Vec3,
     maps: &mut LightMaps,
+    streets: &StreetSurfaces,
 ) -> (Vec<Light>, Arc<[f32]>) {
     let entities = &world.entities;
     let mut lights = Vec::new();
     for (on, frame) in structures {
         let power = if entities.ships.has(*on) { room_light(world, *on) } else { 1.0 };
+        let in_streets = streets.lights(&entities.structures[*on]);
         for (deck, floor) in entities.structures[*on].layout.decks.iter().enumerate() {
             for (index, light) in floor.lights.iter().enumerate() {
                 let height = Layout::deck_z(deck) + CEILING_LIGHT_HEIGHT;
                 let pos = frame.to_world(light.extend(height));
                 let kind = floor.room_at(*light).map(|room| room.finish.light);
-                let color = light_color(kind.unwrap_or_default()) * power;
+                let color = match in_streets.get(index) {
+                    Some(lamp) => lamp.tint * lamp.power(clock(world.tick, 0.0)),
+                    None => light_color(kind.unwrap_or_default()) * power,
+                };
                 let light = Light { pos, range: LIGHT_RANGE, color, turn: frame.heading };
                 lights.push((DeckLight { on: *on, deck, index }, light));
             }

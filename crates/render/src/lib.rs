@@ -19,6 +19,7 @@ mod street_decor;
 mod street_floors;
 mod street_furniture;
 mod street_hanging;
+pub mod street_lamps;
 mod street_pipes;
 mod street_props;
 pub mod street_surfaces;
