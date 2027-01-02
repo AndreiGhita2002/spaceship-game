@@ -1,0 +1,835 @@
+{
+  "version": 5,
+  "floorplan": {
+    "name": "Player Ship",
+    "outline": [
+      {
+        "at": [
+          -7.0,
+          -5.0
+        ],
+        "bend": 0.65449846
+      },
+      {
+        "at": [
+          0.0,
+          -7.3762
+        ],
+        "bend": 0.65449846
+      },
+      {
+        "at": [
+          7.0,
+          -5.0
+        ],
+        "bend": 0.0
+      },
+      {
+        "at": [
+          7.0,
+          10.0
+        ],
+        "bend": 0.8
+      },
+      {
+        "at": [
+          0.0,
+          13.0
+        ],
+        "bend": 0.8
+      },
+      {
+        "at": [
+          -7.0,
+          10.0
+        ],
+        "bend": 0.0
+      }
+    ],
+    "hull": "Reinforced",
+    "decks": [
+      {
+        "rooms": [
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  10.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  10.0
+                ],
+                "bend": 0.8
+              },
+              {
+                "at": [
+                  0.0,
+                  13.0
+                ],
+                "bend": 0.8
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Gunnery",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  4.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  4.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  8.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  8.5
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Corridor",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  7.0,
+                  8.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  4.0,
+                  8.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  4.0,
+                  4.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  4.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Corridor",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  4.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  -0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  -0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  4.0
+                ],
+                "bend": -0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Quarters",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  4.0,
+                  4.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  4.0,
+                  -0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  4.0
+                ],
+                "bend": -0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Quarters",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  -0.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  -0.5
+                ],
+                "bend": -0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Quarters",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  4.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  -0.5
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  4.0,
+                  -0.5
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Quarters",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -0.0,
+                  8.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -2.5,
+                  5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -2.5,
+                  -1.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  0.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  2.5,
+                  -1.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  2.5,
+                  5.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Bridge",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -7.0,
+                  8.5
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  8.5
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -2.5,
+                  5.0
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  -0.0,
+                  8.5
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  2.5,
+                  5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  4.0,
+                  5.0
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  4.0,
+                  8.5
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  8.5
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  7.0,
+                  10.0
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  10.0
+                ],
+                "bend": 0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Corridor",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  -4.0,
+                  5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -4.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  0.0,
+                  -5.0
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  -2.5,
+                  -1.5
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  -2.5,
+                  5.0
+                ],
+                "bend": -0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Corridor",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  2.5,
+                  -1.5
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  0.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  4.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  4.0,
+                  5.0
+                ],
+                "bend": -0.0
+              },
+              {
+                "at": [
+                  2.5,
+                  5.0
+                ],
+                "bend": -0.0
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Corridor",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          },
+          {
+            "outline": [
+              {
+                "at": [
+                  0.0,
+                  -7.3761797
+                ],
+                "bend": 0.65449846
+              },
+              {
+                "at": [
+                  7.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  0.0,
+                  -5.0
+                ],
+                "bend": 0.0
+              },
+              {
+                "at": [
+                  -7.0,
+                  -5.0
+                ],
+                "bend": 0.65449846
+              }
+            ],
+            "can_be": [
+              {
+                "kind": "Gunnery",
+                "weight": 10.0
+              }
+            ],
+            "finish": null,
+            "floor": null,
+            "handmade": true
+          }
+        ],
+        "openings": [
+          {
+            "kind": "Door",
+            "at": [
+              -3.0,
+              -5.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              3.0,
+              -5.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -4.0,
+              -1.5
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              4.0,
+              -1.5
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              4.0,
+              3.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -4.0,
+              3.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -4.0,
+              7.5
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              4.0,
+              7.5
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -3.0,
+              10.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              3.0,
+              10.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              -2.5,
+              3.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Door",
+            "at": [
+              2.5,
+              3.0
+            ],
+            "width": 1.8
+          },
+          {
+            "kind": "Hatch",
+            "at": [
+              -7.0,
+              9.5
+            ],
+            "width": 1.4
+          },
+          {
+            "kind": "Hatch",
+            "at": [
+              7.0,
+              10.0
+            ],
+            "width": 1.4
+          }
+        ],
+        "walls": [
+          {
+            "at": [
+              2.95,
+              5.0
+            ],
+            "kind": null
+          },
+          {
+            "at": [
+              -3.55,
+              5.0
+            ],
+            "kind": null
+          }
+        ],
+        "materials": [],
+        "mounts": [
+          {
+            "kind": {
+              "Camera": 0
+            },
+            "at": [
+              -6.2015,
+              10.7425
+            ]
+          },
+          {
+            "kind": {
+              "Camera": 1
+            },
+            "at": [
+              6.0793,
+              10.8424
+            ]
+          }
+        ],
+        "props": [],
+        "fittings": [
+          {
+            "Station": {
+              "kind": "Helm",
+              "pos": [
+                -0.0,
+                4.0
+              ]
+            }
+          },
+          {
+            "Display": {
+              "kind": "EnvironmentMap",
+              "rect": {
+                "min": [
+                  -1.3,
+                  -1.8
+                ],
+                "max": [
+                  1.3,
+                  0.8
+                ]
+              }
+            }
+          },
+          {
+            "Station": {
+              "kind": "Radar",
+              "pos": [
+                -2.0,
+                1.0
+              ]
+            }
+          },
+          {
+            "Display": {
+              "kind": "Telemetry",
+              "rect": {
+                "min": [
+                  -1.7,
+                  4.65
+                ],
+                "max": [
+                  1.7,
+                  6.35
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "stairs": [],
+    "outer_ways": [],
+    "roof": {
+      "edge": {
+        "Round": {
+          "height": 1.2,
+          "width": 2.9
+        }
+      },
+      "material": null,
+      "parts": [],
+      "items": []
+    },
+    "needs": []
+  }
+}
