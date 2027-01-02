@@ -390,17 +390,21 @@ fn concrete_ambient() -> vec3<f32> {
 
 // Light from lamps on the megastructure.
 fn lamp_light(p: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
+    // A bit where no big lamp is near, or ships would be black.
+    var sum = select(vec3<f32>(0.0), vec3<f32>(0.1, 0.105, 0.12), globals.lamps[0].color.w > 0.0);
     for (var i = 0; i < MAX_LIGHTS; i++) {
         let lamp = globals.lamps[i];
         let offset = lamp.pos_range.xyz - p;
         let dist = length(offset);
         if dist < lamp.pos_range.w {
-            let facing = max(dot(normal, offset / dist), 0.0);
-            sum += lamp.color.rgb * facing * lamp_strength(dist, lamp.pos_range.w);
+            // Some of it comes back from everything around, so that what faces away isn't black.
+            let facing = max(dot(normal, offset / dist), 0.0) + lamp.color.w;
+            let light = lamp.color.rgb * facing * lamp_strength(dist, lamp.pos_range.w) * 5.0;
+            // The wall right behind a big lamp would be nothing but white.
+            sum += light / (1.0 + select(0.0, 0.12, lamp.color.w > 0.0) * light.r);
         }
     }
-    return sum * 5.0;
+    return sum;
 }
 
 // 0..1: can the player see this point outside the ship? Negative if it should not be drawn.
@@ -639,7 +643,10 @@ const VOID_WALLS: f32 = 35.0;
 
 // 0..1: how much of the tall walls of the void is there. They must never cover the player, their ship, or anything that they
 // could see, and fade a long way before that.
-fn void_wall_shown(p: vec3<f32>) -> f32 {
+fn void_wall_shown(at: vec3<f32>, torn: vec4<f32>) -> f32 {
+    // Lamps fade with the wall that they are on, and not for what is beside them.
+    let angle = torn.z - 10.0;
+    let p = at - select(vec3<f32>(0.0), vec3<f32>(cos(angle), sin(angle), 0.0) * 3.2, torn.w > 0.0);
     var shown = 1.0 - smoothstep(0.7, 1.0, (p.z - VOID_WALLS_FROM) / VOID_WALLS);
     if globals.feed.y >= 0.0 {
         return shown;
@@ -829,7 +836,7 @@ fn fs_distance(in: VsOut) -> @location(0) vec4<f32> {
     if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
         discard;
     }
-    if in.layer == VOID_WALL && void_wall_shown(in.world) < 0.5 {
+    if in.layer == VOID_WALL && void_wall_shown(in.world, in.torn) < 0.5 {
         discard;
     }
     if !is_outside(in.layer) {
@@ -1028,7 +1035,7 @@ fn cut_out(in: VsOut) -> f32 {
     if in.layer != HEARD && in.color.a <= dither(floor(in.clip.xy)) {
         discard;
     }
-    if in.layer == VOID_WALL && void_wall_shown(in.world) <= dither(floor(in.clip.xy)) {
+    if in.layer == VOID_WALL && void_wall_shown(in.world, in.torn) <= dither(floor(in.clip.xy)) {
         discard;
     }
     if in.layer == HULL && hides_player(in.world, floor(in.clip.xy)) {
@@ -1162,6 +1169,8 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
         if in.layer == VOID_WALL {
             // Up into the dark.
             color *= 1.0 - 0.8 * smoothstep(0.2, 0.85, (in.world.z - VOID_WALLS_FROM) / VOID_WALLS);
+            // The glass of lamps. Their metal is 1.
+            color = select(color, surface.color, in.torn.w > 1.5);
         }
         if in.world.z < DUST_TOP {
             color = behind_dust(color, in.clip.xy, distance(in.world, camera));

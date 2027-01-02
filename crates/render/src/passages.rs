@@ -9,7 +9,7 @@ use std::{
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{
     Biome, BlockKind, Burrow, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
-    Passages, SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
+    Passages, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
     megastructure::LANDING_Z,
 };
 
@@ -21,15 +21,14 @@ use crate::{
     vision::LIGHT_HEIGHT,
 };
 
-/// Between lamps, in metres.
-const LAMPS_APART: f32 = 42.0;
+/// At least this far between the big lamps of the void, in metres. In between it is dark.
+const LAMPS_APART: f32 = 75.0;
+/// From lamps to openings and docks, which have lights of their own.
+const LAMP_TO_OPENING: f32 = 9.0;
 /// How far they are in front of the edge and above it.
 const LAMP_OUT: f32 = 3.0;
-const LAMP_UP: f32 = 9.0;
-/// Of the strips of light: how thick and high they are, and how far below the top.
-const STRIP: f32 = 0.3;
-const STRIP_HEIGHT: f32 = 0.8;
-const STRIP_DEPTH: f32 = 3.0;
+/// How high they hang, above everything that people walk on.
+const LAMP_HEIGHT: f32 = 3.0;
 
 /// How high the walls of the void go on above `TOP`. Further than the picture at the usual zoom. Matches scene.wgsl.
 const WALLS: f32 = 35.0;
@@ -39,6 +38,12 @@ const PIECE: f32 = 12.0;
 const AROUND: f32 = 14.0;
 /// Is added to that angle, as 0 stands for nothing. Matches scene.wgsl.
 const ANGLE: f32 = 10.0;
+
+const LAMP_RANGE: f32 = 75.0;
+const LAMP_POWER: f32 = 2.0;
+/// How much of their light comes back from the other walls.
+const LAMP_BOUNCE: f32 = 0.1;
+const GLASS: Vec3 = vec3(1.0, 0.95, 0.84);
 
 /// How high the floors of streets are. Matches scene.wgsl.
 const STREETS: f32 = LANDING_Z;
@@ -111,12 +116,77 @@ impl VoidWall {
     }
 }
 
+/// A big lamp on a wall of the void. Its light comes from right in front of it.
+struct Floodlight {
+    /// On the wall.
+    at: Vec2,
+    out: Vec2,
+    /// As the wall, so that both fade together.
+    faces: f32,
+}
+
+impl Floodlight {
+    fn all(map: &Passages, walls: &[VoidWall]) -> Vec<Self> {
+        let streets = &map.streets;
+        let mut all: Vec<Self> = Vec::new();
+        // Rather in the middle of long walls than between corners.
+        for shortest in [8.0, 3.9] {
+            for wall in walls.iter().filter(|wall| wall.ends[0].distance(wall.ends[1]) > shortest) {
+                let at = wall.ends[0].midpoint(wall.ends[1]);
+                let is_free = all.iter().all(|other| other.at.distance(at) > LAMPS_APART)
+                    && streets.openings.iter().all(|pos| pos.distance(at) > LAMP_TO_OPENING)
+                    && streets.docks.iter().all(|d| d.platform.distance(at) > LAMP_TO_OPENING);
+                if is_free {
+                    all.push(Self { at, out: wall.out, faces: wall.faces });
+                }
+            }
+        }
+        all
+    }
+
+    fn light(&self) -> Vec3 {
+        (self.at + self.out * LAMP_OUT).extend(LAMP_HEIGHT - 0.5)
+    }
+
+    /// In the world: a plate on the wall with two arms, and a wide box with two panes of glass.
+    fn parts(&self) -> Vec<Instance> {
+        const METAL: Vec3 = vec3(0.2, 0.21, 0.22);
+        const RIM: Vec3 = vec3(0.3, 0.29, 0.26);
+        /// Up a bit, so that the camera sees the glass.
+        const TILT: f32 = 0.35;
+        let turn = Quat::from_rotation_z(self.out.to_angle() - FRAC_PI_2);
+        let tilted = turn * Quat::from_rotation_x(TILT);
+        let wall = self.at.extend(LAMP_HEIGHT);
+        let head = wall + turn * vec3(0.0, LAMP_OUT - 1.1, 0.0);
+        // `kind` is 1 for metal and 2 for what glows, see scene.wgsl.
+        let part = |from: Vec3, turn: Quat, at: Vec3, size: Vec3, color: Vec3, kind: f32| {
+            let part = tumbling(from + turn * at, size, turn, color, Layer::VoidWall);
+            Instance { torn: [0.0, 0.0, 0.0, kind], ..part }
+        };
+        let on_wall = |at, size, color| part(wall, turn, at, size, color, 1.0);
+        let on_head = |at, size, color| part(head, tilted, at, size, color, 1.0);
+        let mut parts = vec![
+            on_wall(vec3(0.0, 0.1, 0.0), vec3(2.6, 0.2, 2.4), METAL),
+            on_head(Vec3::ZERO, vec3(3.4, 0.9, 1.7), METAL),
+            on_head(vec3(0.0, 0.4, 0.9), vec3(3.72, 0.5, 0.12), RIM),
+            on_head(vec3(0.0, 0.4, -0.9), vec3(3.72, 0.5, 0.12), RIM),
+            on_head(vec3(0.0, 0.4, 0.0), vec3(0.14, 0.3, 1.7), RIM),
+        ];
+        for side in [-1.0, 1.0] {
+            parts.push(on_wall(vec3(side, 0.9, 0.0), vec3(0.22, 1.6, 0.3), RIM));
+            parts.push(on_head(vec3(side * 1.8, 0.4, 0.0), vec3(0.12, 0.5, 1.9), RIM));
+            let (at, size) = (vec3(side * 0.85, 0.47, 0.0), vec3(1.55, 0.08, 1.55));
+            parts.push(part(head, tilted, at, size, GLASS, 2.0));
+        }
+        parts
+    }
+}
+
 pub struct PassageLook {
     node: SectorNode,
     map: Passages,
-    strips: Vec<Slat>,
     walls: Vec<VoidWall>,
-    lamps: Vec<Vec2>,
+    lamps: Vec<Floodlight>,
 }
 
 impl PassageLook {
@@ -158,23 +228,8 @@ impl PassageLook {
     fn new(node: SectorNode) -> Self {
         let map = Passages::new(node);
         let edges = map.cells.edges();
-        let strips = edges.iter().map(|([from, to], _)| {
-            // Half of it is inside the wall. A bit longer, so that they join at corners.
-            let strip = Slat::between(*from, *to, STRIP * 2.0);
-            Slat { half: strip.half + Vec2::new(STRIP, 0.0), ..strip }
-        });
-        let mut lamps: Vec<Vec2> = Vec::new();
-        for ([from, to], out) in &edges {
-            let count = (from.distance(*to) / LAMPS_APART).ceil();
-            for i in 0..count as usize {
-                let pos = from.lerp(*to, (i as f32 + 0.5) / count) + *out * LAMP_OUT;
-                // Edges that aren't straight have many short parts.
-                if lamps.iter().all(|other| other.distance(pos) > LAMPS_APART * 0.8) {
-                    lamps.push(pos);
-                }
-            }
-        }
-        Self { node, strips: strips.collect(), walls: VoidWall::all(&edges), lamps, map }
+        let walls = VoidWall::all(&edges);
+        Self { node, lamps: Floodlight::all(&map, &walls), walls, map }
     }
 }
 
@@ -497,14 +552,10 @@ impl Scene {
     /// `walls` is how much of the tall walls is there, from 0 to 1.
     pub fn add_void_edges(&mut self, look: &PassageLook, base: &Frame, eye: Vec3, walls: f32) {
         let eye = base.to_world(eye).truncate();
-        let near = |shape: &&Slat| shape.distance(eye) < VIEW_DISTANCE;
-        for strip in look.strips.iter().filter(near) {
-            let z = TOP - STRIP_DEPTH;
-            self.add_flat(base, strip, z, STRIP_HEIGHT, LAMP_COLOR, Layer::OutsideGlow);
-        }
         /// Like everything solid, see `add_obstacles`.
         const COLOR: Vec3 = vec3(0.36, 0.38, 0.40);
         const THICK: f32 = 0.1;
+        let faces = |angle: f32| Vec2::from_angle(angle - base.heading).to_angle() + ANGLE;
         for wall in look.walls.iter().filter(|_| walls > 0.0) {
             let [from, to] = wall.ends;
             let middle = from.midpoint(to);
@@ -516,16 +567,28 @@ impl Scene {
             // Its +Y is towards the void.
             let yaw = wall.out.to_angle() - FRAC_PI_2 - base.heading;
             let mut shape = instance(at, size, yaw, COLOR, Layer::VoidWall);
-            let faces = Vec2::from_angle(wall.faces - base.heading).to_angle();
-            shape.torn[2] = faces + ANGLE;
+            shape.torn[2] = faces(wall.faces);
             shape.opacity = walls;
             self.solid_cubes.push(shape);
         }
-        self.lamps.extend(look.lamps.iter().map(|pos| Light {
-            pos: base.to_local(pos.extend(SOLID_TOP + LAMP_UP)),
-            range: 90.0,
-            color: LAMP_COLOR * 1.5,
-            turn: 0.0,
+        let to_scene = base.rotation().inverse();
+        for lamp in look.lamps.iter().filter(|_| walls > 0.0) {
+            if lamp.at.distance(eye) > VIEW_DISTANCE {
+                continue;
+            }
+            self.solid_cubes.extend(lamp.parts().into_iter().map(|mut part| {
+                part.pos = base.to_local(part.pos);
+                part.rotation = (to_scene * Quat::from_array(part.rotation)).to_array();
+                part.torn[2] = faces(lamp.faces);
+                part.opacity = walls;
+                part
+            }));
+        }
+        self.lamps.extend(look.lamps.iter().map(|lamp| Light {
+            pos: base.to_local(lamp.light()),
+            range: LAMP_RANGE,
+            color: LAMP_COLOR * LAMP_POWER,
+            turn: LAMP_BOUNCE,
         }));
     }
 
@@ -643,7 +706,7 @@ mod tests {
         world.change_biome(Biome::MaintenanceAccess);
         PassageLook::update(&mut look, &world);
         let found = look.as_ref().unwrap();
-        assert!(found.lamps.len() > 20 && found.strips.len() > 50);
+        assert!(found.lamps.len() > 10);
         assert!(found.walls.len() > 100);
         for wall in &found.walls {
             let middle = wall.ends[0].midpoint(wall.ends[1]);
@@ -652,8 +715,12 @@ mod tests {
             let turned = wall.out.angle_to(Vec2::from_angle(wall.faces)).abs();
             assert!(turned < 1.3, "{middle}: {turned}");
         }
-        for lamp in &found.lamps {
-            assert!(world.entities.obstacles.values().all(|o| !o.shape.contains(*lamp)), "{lamp}");
+        for (i, lamp) in found.lamps.iter().enumerate() {
+            let at = lamp.light();
+            let mut solid = world.entities.obstacles.values();
+            assert!(solid.all(|o| !o.shape.contains(at.truncate())), "{at}");
+            let mut others = found.lamps[..i].iter();
+            assert!(others.all(|other| other.at.distance(lamp.at) > LAMPS_APART), "{at}");
         }
         world.change_biome(Biome::Towers);
         PassageLook::update(&mut look, &world);

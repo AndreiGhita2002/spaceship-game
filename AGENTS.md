@@ -615,6 +615,8 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - The walls of the void go on above that (`VoidWall` in `passages.rs`), only for those who aren't in a street, and only where they face the camera. `void_wall_shown`
   in `scene.wgsl` fades them at the top, around the player and the ship, and wherever they would cover something in sight. They are only visual.
   `Space::level`, which makes the map of what players see, knows no `Obstacle`s, so `PassageLook::end_sight` ends it at the edge of the void.
+- The void is lit by a few big lamps on its walls (`Floodlight`), at least `LAMPS_APART` from each other and away from openings and docks, and is dark in between. Their light
+  comes from right in front of them. They fade with their wall, but the light stays. `Light::turn` of lamps outside is how much comes back from other walls.
 - Heavy doors stand a bit behind the edge of the void, so those walls have a window with a soft edge in front of each one that is in sight (`window_to_door`), from ships too. It
   uses the same boxes as `is_before_door` (`Uncovered`), with one for the floor between the door and the void (`floor_before`). Lamps at openings could do the same.
 - `street_decor.rs` in `render` makes the decorations of streets, by the same rules as on ships, and `Decorator` shows both. They are made
@@ -643,7 +645,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `street_floors.rs` puts flat things into floors. `street_hanging.rs` has what hangs from the ceiling, which is higher than the walls are drawn. That is
   `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody. It
   fades around the player (`is_hanging_left_out` in `scene.wgsl`).
-- `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
+- `passages.rs` in `render` lights the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
   the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.
 
