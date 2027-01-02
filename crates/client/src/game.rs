@@ -14,6 +14,7 @@ use sim::{
 };
 
 use crate::{
+    ambience::{self, Ambient},
     bodies::{self, Look, Motions},
     decor::{Decorator, Shown},
     displays::{Hanging, PanelId},
@@ -445,6 +446,7 @@ impl Game {
         input.forget_presses();
         self.show(events);
         self.notice_steps();
+        self.notice_streets();
         if let Some((server, _)) = &mut self.alone {
             server.tick();
         }
@@ -526,6 +528,11 @@ impl Game {
 
     /// `at` is relative to the frame of `on`.
     fn hear(&mut self, sound: Sound, volume: f32, speed: f32, on: Entity, at: Vec3) {
+        let speed = speed * self.rng.range(0.94, 1.06);
+        self.hear_exactly(sound, volume, speed, on, at);
+    }
+
+    fn hear_exactly(&mut self, sound: Sound, volume: f32, speed: f32, on: Entity, at: Vec3) {
         let frames = &self.world().entities.frames;
         let Some(frame) = frames.get(on) else { return };
         let me = self.my_place();
@@ -536,8 +543,7 @@ impl Game {
         let volume = volume * muffled / (1.0 + (away.length() / 7.0).powi(2));
         let right = Vec2::from_angle(self.orbit.yaw());
         let pan = (away.truncate().dot(right) / 9.0).clamp(-0.8, 0.8);
-        let speed = speed * self.rng.range(0.94, 1.06);
-        if volume > 0.01 {
+        if volume > 0.002 {
             self.noises.push(Playing { sound, volume, pan, speed });
         }
     }
@@ -575,6 +581,22 @@ impl Game {
         let world = self.world();
         let steps: Vec<Noise> = world.steps(world.tick.saturating_sub(1)).collect();
         steps.into_iter().for_each(|noise| self.notice(noise));
+    }
+
+    fn notice_streets(&mut self) {
+        let (world, place) = (self.world(), self.my_place());
+        let Some(structure) = world.entities.structures.get(place.on) else { return };
+        let lights = self.street_surfaces.lights(structure);
+        if lights.is_empty() {
+            return;
+        }
+        let found = ambience::starting(world, self.me(), lights, &self.decorator.shown());
+        for Ambient { sound, volume, at } in found {
+            // The next hum has to fit to the last one.
+            let varies = if sound == Sound::Hum { 0.0 } else { 0.12 };
+            let speed = 1.0 + self.rng.range(-varies, varies);
+            self.hear_exactly(sound, volume, speed, place.on, at);
+        }
     }
 
     /// Bullets of others that nearly hit the player.

@@ -634,6 +634,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   stays in the middle. Each section has a tint (`TINTS`), from cold to warm, different from behind its doors. About one in seven flickers: `power` in there and `lamp_power` in
   `scene.wgsl` must match, and never flash more than three times in a second. Drops fall from some joints into their puddles (`Drip`), moved by the shader. All of it follows from
   the clock, so nothing is sent. What a `Layer::StreetDetail` does by itself is in `torn.z`: below 100 it spins, from 100 it drips, from 200 it is a tube. No steam in this biome.
+- `ambience.rs` in the client plays what is always to be heard there: lamps hum, bad ones buzz, drops land. These aren't `Noise`s, so enemies don't hear them and nothing is drawn.
 - `street_floors.rs` puts flat things into floors. `street_hanging.rs` has what hangs from the ceiling, which is higher than the walls are drawn. That is
   `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody. It
   fades around the player (`is_hanging_left_out` in `scene.wgsl`).

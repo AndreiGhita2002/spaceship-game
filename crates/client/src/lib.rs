@@ -1,5 +1,6 @@
 //! Window, input and rendering for the game. All rules live in the `sim` crate.
 
+mod ambience;
 mod app;
 mod bodies;
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,7 +21,10 @@ mod ship_file;
 mod sighting;
 mod sounds;
 
-use render::{decor, displays, look, passages, picture, renderer, scene, street_surfaces, vision};
+use render::{
+    decor, displays, look, passages, picture, renderer, scene, street_lamps, street_surfaces,
+    vision,
+};
 
 pub fn run() {
     #[cfg(target_arch = "wasm32")]

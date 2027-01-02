@@ -36,10 +36,16 @@ pub enum Sound {
     Step,
     /// A door slides open or closed.
     Door,
+    /// Of lamps, for a while. It fades in and out, so that it goes on when the next one starts in its middle.
+    Hum,
+    /// A lamp that comes on again.
+    Buzz,
+    /// A drop lands.
+    Drip,
 }
 
 impl Sound {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::Pistol,
         Self::Rifle,
         Self::Shotgun,
@@ -54,6 +60,9 @@ impl Sound {
         Self::Break,
         Self::Step,
         Self::Door,
+        Self::Hum,
+        Self::Buzz,
+        Self::Drip,
     ];
 
     pub fn shot(gun: Item) -> Self {
@@ -306,6 +315,38 @@ fn make(sound: Sound) -> Vec<f32> {
             tape.tone(0.27, 0.5, 0.03, [140.0, 80.0], 0.015);
             tape.finish(1.2)
         }
+        Sound::Hum => {
+            const LENGTH: f32 = 2.4;
+            let mut tape = Tape::new(LENGTH, seed);
+            let mut rng = Rng(seed);
+            let mut air = 0.0;
+            tape.add(0.0, |t| {
+                // All of these fit into half of it, so nothing jumps where two of them overlap.
+                let tones = [(100.0, 0.5), (200.0, 0.3), (300.0, 0.12), (600.0, 0.05)];
+                let hum: f32 = tones.iter().map(|(pitch, v)| (t * pitch * TAU).sin() * v).sum();
+                air += (rng.range(-1.0, 1.0) - air) * smoothing(900.0);
+                (hum + air * 0.15) * (t / LENGTH * TAU * 0.5).sin().powi(2)
+            });
+            tape.finish(0.5)
+        }
+        Sound::Buzz => {
+            let mut tape = Tape::new(0.3, seed);
+            click(&mut tape, 0.0, 0.5, 3100.0);
+            tape.add(0.0, |t| {
+                let teeth = (t * 100.0).fract() - 0.5;
+                teeth * 0.9 * (-t / 0.07).exp()
+            });
+            tape.noise(0.0, 0.3, 0.05, [1800.0, 7000.0], 4.0);
+            tape.finish(1.2)
+        }
+        Sound::Drip => {
+            let mut tape = Tape::new(0.7, seed);
+            tape.noise(0.0, 0.35, 0.004, [900.0, 6000.0], 6.0);
+            tape.tone(0.004, 1.0, 0.03, [780.0, 1500.0], 0.025);
+            tape.tone(0.045, 0.35, 0.02, [1300.0, 1900.0], 0.02);
+            tape.echo(0.28, 0.35);
+            tape.finish(1.0)
+        }
     }
 }
 
@@ -505,7 +546,7 @@ mod tests {
             let peak = |part: &[f32]| part.iter().fold(0.0_f32, |max, s| max.max(s.abs()));
             assert!(samples.iter().all(|s| s.is_finite() && s.abs() <= 1.3), "{sound:?}");
             let start = peak(&samples[..RATE as usize / 50]);
-            assert!(start > 0.1, "{sound:?} starts with {start}");
+            assert!(start > 0.1 || sound == Sound::Hum, "{sound:?} starts with {start}");
             assert!(peak(&samples[samples.len() - 20..]) < 0.02, "{sound:?}");
         }
     }
