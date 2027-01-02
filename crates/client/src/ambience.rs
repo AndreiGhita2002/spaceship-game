@@ -13,7 +13,7 @@ const DRIP_REACH: f32 = 10.0;
 /// The sound is twice as long, so each hum fades into the next one.
 const HUM_TICKS: u64 = TICK_RATE as u64 * 6 / 5;
 /// Of lamps.
-const HEIGHT: f32 = 1.4;
+const HEIGHT: f32 = 2.1;
 
 pub struct Ambient {
     pub sound: Sound,

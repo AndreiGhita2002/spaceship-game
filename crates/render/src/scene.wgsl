@@ -554,7 +554,7 @@ fn on_street_wall(p: vec3<f32>, on_wall: vec4<f32>) -> vec3<f32> {
 }
 
 // Things below the ceiling are there where the floor below them is in sight, and doors always show.
-fn is_hanging_left_out(p: vec3<f32>, pixel: vec2<f32>) -> bool {
+fn is_hanging_left_out(p: vec3<f32>, is_lamp: bool, pixel: vec2<f32>) -> bool {
     if !in_streets() || is_before_door(p, pixel) {
         return true;
     }
@@ -563,7 +563,9 @@ fn is_hanging_left_out(p: vec3<f32>, pixel: vec2<f32>) -> bool {
     let to_player = vec3<f32>(globals.viewer.xy, globals.params.z) - globals.camera.xyz;
     let ahead = normalize(p - globals.camera.xyz);
     let beside = length(to_player - ahead * dot(to_player, ahead));
-    if smoothstep(1.2, 3.4, min(length(offset), beside)) <= dither(pixel) {
+    // Lamps are small, so they only do in front of them.
+    let shown = select(smoothstep(1.2, 3.4, min(length(offset), beside)), smoothstep(0.45, 0.9, beside), is_lamp);
+    if shown <= dither(pixel) {
         return true;
     }
     return globals.output.w < 0.5 && length(offset) > sight_reach(offset, 0, 0.0) + 0.02;
@@ -944,7 +946,7 @@ fn cut_out(in: VsOut) -> f32 {
     if edge < 0.0 || is_replaced(in.world, in.layer) || (in.layer == SOLID && (is_opened(in.world) || is_before_door(in.world, floor(in.clip.xy))))
         || (in.layer == STREET_WALL && is_in_front(in.world, 0.06))
         || (in.layer == STREET_DETAIL && (is_in_front(on_street_wall(in.world, in.on_wall), 0.06) || sticks_out(in.world, in.on_wall)))
-        || (in.layer == STREET_HANGING && is_hanging_left_out(in.world, floor(in.clip.xy)))
+        || (in.layer == STREET_HANGING && is_hanging_left_out(in.world, in.torn.z >= 200.0, floor(in.clip.xy)))
         || (in.layer == STREET_DOOR && is_door_left_out(in.world, in.material.y, floor(in.clip.xy))) {
         discard;
     }
@@ -1042,10 +1044,7 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
                 discard;
             }
         }
-        if in.torn.z >= 200.0 {
-            // The tube of a lamp. Paler than its light, as it is too bright to see its colour.
-            color = mix(surface.color, vec3<f32>(1.0), 0.45) * lamp_power(in.torn.z - 200.0);
-        } else if in.torn.z > 100.0 {
+        if in.torn.z > 100.0 {
             color = max(color, surface.color * 0.5);
         }
         seen_at = on_street_wall(in.world, in.on_wall);
@@ -1058,6 +1057,10 @@ fn shade(in: VsOut, front: bool, edge: f32, outer: vec3<f32>, bumpy: vec3<f32>, 
     if in.layer == STREET_HANGING {
         // The lamps are lower.
         color = max(color, surface.color * (0.25 + 0.15 * outer.z));
+        if in.torn.z >= 200.0 && in.torn.z < 300.0 {
+            // The tube of a lamp. Paler than its light, as it is too bright to see its colour.
+            color = mix(surface.color, vec3<f32>(1.0), 0.45) * lamp_power(in.torn.z - 200.0);
+        }
     }
     var visible = 1.0;
 

@@ -10,6 +10,7 @@ use crate::{
     scene::{Instance, Layer, instance},
     street_decor::{Made, rng_at},
     street_floors::Taken,
+    street_lamps,
     street_pipes::{COPPER, DARK, GREY, PAINTED, Pipes, ROOM, STEEL, accent},
 };
 
@@ -21,6 +22,8 @@ const TRAYS: f32 = 0.9;
 /// The same for those that go across.
 const ACROSS_APART: f32 = 9.0;
 const ACROSS: f32 = 0.35;
+/// From the middle of a street, to pass its lamps.
+const BESIDE: f32 = 0.41;
 /// How long they are, unless there is a wall before that.
 const LENGTH: [f32; 2] = [5.0, 15.0];
 /// Nobody bumps their head.
@@ -45,6 +48,8 @@ pub fn hang(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) {
     // For each height.
     let mut taken = [(); 3].map(|_| Taken::default());
     let mut hanging = Vec::new();
+    // Those across are higher than lamps.
+    street_lamps::hang(structure, &mut taken[..2], &mut hanging);
     for (number, floor) in burrow.floors.iter().enumerate() {
         if floor.half.y > ROOM {
             continue;
@@ -56,22 +61,33 @@ pub fn hang(structure: &Structure, pipes: &Pipes, made: &mut Vec<Made>) {
             let (chance, is_tray) = (rng.unit(), rng.unit() < 0.5);
             let (x, side) = (rng.range(-1.0, 1.0), rng.range(-0.55, 0.55));
             let most = rng.range(LENGTH[0], LENGTH[1]);
-            let at = floor.middle + along * x * floor.half.x + across * side * floor.half.y;
-            let [back, ahead] =
-                [-along, along].map(|dir| to_end(burrow, tunnels, at, dir, most * 0.5));
-            let shape = Slat::between(at - along * back, at + along * ahead, 0.4);
-            let leads = |at: f32| pipes.rooms_from(number, x * floor.half.x + at) > 0;
-            let likely = match is_tray {
-                true if leads(-back) && leads(ahead) => TRAYS,
-                true => 0.0,
-                false => LIKELY,
-            };
-            if chance < likely && back + ahead > 2.5 && taken[usize::from(is_tray)].take(shape) {
+            // Beside the lamps if there is one in the way.
+            let beside = [BESIDE, -BESIDE].into_iter().filter(|off| off.abs() + 0.2 < floor.half.y);
+            for off in [side * floor.half.y].into_iter().chain(beside) {
+                let at = floor.middle + along * x * floor.half.x + across * off;
+                let [back, ahead] =
+                    [-along, along].map(|dir| to_end(burrow, tunnels, at, dir, most * 0.5));
+                let shape = Slat::between(at - along * back, at + along * ahead, 0.4);
+                let leads = |at: f32| pipes.rooms_from(number, x * floor.half.x + at) > 0;
+                let likely = match is_tray {
+                    true if leads(-back) && leads(ahead) => TRAYS,
+                    true => 0.0,
+                    false => LIKELY,
+                };
+                let is_wanted = chance < likely && back + ahead > 2.5;
+                if !is_wanted || !taken[usize::from(is_tray)].take(shape) {
+                    continue;
+                }
                 let from = at - along * back;
                 let length = back + ahead;
                 let mut it = Hanging { from, along, length, seed, made: &mut hanging };
                 let ends = [back, ahead].map(|far| far >= most * 0.5);
-                if is_tray { it.tray(ends) } else { it.pipes(ends) }
+                if is_tray {
+                    it.tray(ends)
+                } else {
+                    it.pipes(ends)
+                }
+                break;
             }
         }
         for _ in 0..(length / ACROSS_APART) as usize {
