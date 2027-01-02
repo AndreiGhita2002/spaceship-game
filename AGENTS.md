@@ -574,7 +574,7 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   bullets hit them up to `FurnitureKind::height`, but nobody is hidden behind them. Doors, the middle of rooms and `Room::resources` stay free, and people get everywhere.
   Later there will be items on and around them. What they look like is in `street_furniture.rs` of `render`. The parts that are `Detail::Off` are always drawn, as everyone
   has to see what is solid, and the others are decorations. A new kind needs a height, a size, a place in `PURPOSES` and a model. Look at them with
-  `cargo run -- --biome maintenance_access --seed 2 --network 1 --pos 23.85,-173.1`.
+  `cargo run -- --biome maintenance_access --seed 2 --network 1 --pos -45.78,-103.01`.
 - `networks.rs` makes what people walk on from the same map: a `Network` is all streets, rooms and docks that people can walk to from each
   other, and gets one surface (`Passages::floors`). The one closest to the entrance comes first. Start in any of them with
   `cargo run -- --biome maintenance_access --network 2`; `--outside` is number 0.
@@ -592,7 +592,11 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   rooms and at about two thirds of the side streets where they leave a main street. Streets with rooms have some more at their other ends: split ones, or light ones in
   narrow streets. How likely each is, is at its start. Try them with
   `cargo run -- --biome maintenance_access --seed 2` and `--network 0 --pos -1.02,1.03` for a heavy one, `--network 0 --pos -17.72,76.25`
-  for one to another section, `--network 0 --pos -15.35,14.67` for a split one, and `--network 0 --pos -23.49,6.61` for a light one.
+  for one to another section, `--network 0 --pos -5.06,5.12` for a split one, and `--network 0 --pos -22.17,41.98` for a light one.
+- `street_surfaces.rs` in `render` gives each section a look of its own (`Look`), which changes exactly at heavy doors, so people notice where they are. It finds the sections
+  by what floors touch, and remembers all walls and floors. How they look is in `streets.wgsl`, in a shader of its own (`fs_street`) with a few cheap patterns, as all
+  materials together are too slow in Chrome: there these take 0.2 ms at most. Keep it that way, and never use red, amber or green. Floors lie over each other where streets meet, so
+  a section has one direction for all of its streets, or they would flicker. Rooms have their own, and are a millimetre higher.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask `Space` (see Lines).

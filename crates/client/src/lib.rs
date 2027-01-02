@@ -20,7 +20,7 @@ mod ship_file;
 mod sighting;
 mod sounds;
 
-use render::{decor, displays, look, passages, picture, renderer, scene, vision};
+use render::{decor, displays, look, passages, picture, renderer, scene, street_surfaces, vision};
 
 pub fn run() {
     #[cfg(target_arch = "wasm32")]

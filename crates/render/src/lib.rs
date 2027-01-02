@@ -21,4 +21,5 @@ mod street_furniture;
 mod street_hanging;
 mod street_pipes;
 mod street_props;
+pub mod street_surfaces;
 pub mod vision;

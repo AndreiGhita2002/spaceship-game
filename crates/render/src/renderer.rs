@@ -510,6 +510,8 @@ pub struct Renderer {
     feed_pipelines: [wgpu::RenderPipeline; 2],
     feeds: [FeedGlobals; MAX_FEEDS],
     walls_pipeline: wgpu::RenderPipeline,
+    /// By themselves, and through screens.
+    street_pipelines: [wgpu::RenderPipeline; 2],
     /// For what is made of other materials: solid things, and those with holes.
     material_pipelines: [wgpu::RenderPipeline; 2],
     material_feed_pipelines: [wgpu::RenderPipeline; 2],
@@ -525,6 +527,7 @@ pub struct Renderer {
     wall: Mesh,
     wedge: Mesh,
     solid_cubes: DynamicBuffer,
+    street_cubes: DynamicBuffer,
     decorations: DynamicBuffer,
     round_decorations: DynamicBuffer,
     /// Boxes and cylinders.
@@ -603,6 +606,7 @@ impl Renderer {
             include_str!("common.wgsl"),
             include_str!("materials.wgsl"),
             include_str!("walls.wgsl"),
+            include_str!("streets.wgsl"),
             include_str!("scene.wgsl")
         ));
         let dust_shader = shader(concat!(include_str!("common.wgsl"), include_str!("dust.wgsl")));
@@ -741,6 +745,11 @@ impl Renderer {
         let material_pipelines = both("materials", "fs_material", blend);
         let material_feed_pipelines = both("materials in feed", "fs_material", None);
 
+        let street_pipelines = [blend, None].map(|blend| {
+            let [solid, _] = both("streets", "fs_street", blend);
+            solid
+        });
+
         let screens_pipeline = Pipeline {
             label: "screens",
             layouts: &[Some(&globals_layout)],
@@ -797,6 +806,7 @@ impl Renderer {
             wall: Mesh::new(&device, mesh::wall()),
             wedge: Mesh::new(&device, mesh::wedge()),
             solid_cubes: DynamicBuffer::new(&device),
+            street_cubes: DynamicBuffer::new(&device),
             decorations: DynamicBuffer::new(&device),
             round_decorations: DynamicBuffer::new(&device),
             hanging: [(); 2].map(|_| DynamicBuffer::new(&device)),
@@ -829,6 +839,7 @@ impl Renderer {
             material_feed_pipelines,
             feeds,
             walls_pipeline,
+            street_pipelines,
             screens_pipeline,
             post_pipeline,
             post_layout,
@@ -881,6 +892,7 @@ impl Renderer {
             for globals in views() {
                 pass.set_bind_group(0, globals, &[]);
                 draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
+                draw_mesh(&mut pass, &self.cube, &self.street_cubes);
                 draw_mesh(&mut pass, &self.wall, &self.walls);
                 draw_mesh(&mut pass, &self.wedge, &self.wedges);
                 draw_mesh(&mut pass, &self.wall, &self.material_walls);
@@ -918,6 +930,8 @@ impl Renderer {
                 draw_mesh(pass, &self.wedge, &self.material_wedges);
             };
             draw_materials(&mut pass, &self.material_pipelines);
+            pass.set_pipeline(&self.street_pipelines[0]);
+            draw_mesh(&mut pass, &self.cube, &self.street_cubes);
             pass.set_pipeline(&self.scene_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
             // Not in the other passes: they are in front of walls and floors, and people hardly
@@ -946,6 +960,8 @@ impl Renderer {
                 pass.set_pipeline(hollow);
                 draw_mesh(&mut pass, &self.wall, &self.walls);
                 draw_materials(&mut pass, &self.material_feed_pipelines);
+                pass.set_pipeline(&self.street_pipelines[1]);
+                draw_mesh(&mut pass, &self.cube, &self.street_cubes);
                 pass.set_pipeline(solid);
                 draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
                 draw_mesh(&mut pass, &self.wedge, &self.wedges);
@@ -1072,6 +1088,7 @@ impl Renderer {
         }
         let (device, queue) = (&self.device, &self.queue);
         self.solid_cubes.write(device, queue, &frame.scene.solid_cubes);
+        self.street_cubes.write(device, queue, &frame.scene.street_cubes);
         if !Arc::ptr_eq(&self.shown_decorations, &frame.scene.decorations) {
             let Decorations { cubes, cylinders, hanging } = &*frame.scene.decorations;
             self.decorations.write(device, queue, cubes);

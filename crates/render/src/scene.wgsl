@@ -879,6 +879,30 @@ fn fs_material(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     return shade(in, front, edge, outer, normal, surface);
 }
 
+// Walls and floors of streets, which are only made of what is in streets.wgsl. The material is the number of their look.
+@fragment
+fn fs_street(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
+    let edge = cut_out(in);
+    let outer = normalize(select(-in.normal, in.normal, front));
+    var normal = outer;
+    var surface = Surface(in.color.rgb, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
+    let is_floor = in.layer == PLATFORM && outer.z > 0.5;
+    if front && (is_floor || (in.layer == STREET_WALL && outer.z < 0.5)) {
+        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+        var spot = spot_at(in.attached, in.surface, rotate(back, outer), distance(in.world, globals.camera.xyz));
+        if is_floor {
+            // Along the streets of its section.
+            let angle = in.material.y;
+            spot.u = vec3<f32>(cos(angle), sin(angle), 0.0);
+            spot.v = vec3<f32>(-sin(angle), cos(angle), 0.0);
+            spot.at = vec2<f32>(dot(in.attached, spot.u), dot(in.attached, spot.v));
+        }
+        surface = street_surface(i32(in.material.x), is_floor, spot);
+        normal = rotate(in.turn, surface.normal);
+    }
+    return shade(in, front, edge, outer, normal, surface);
+}
+
 // Leaves out what isn't there, and returns how far it is to the edge of what is.
 fn cut_out(in: VsOut) -> f32 {
     var edge = 1.0;

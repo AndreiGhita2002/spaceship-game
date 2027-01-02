@@ -8,14 +8,15 @@ use std::{
 
 use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use sim::{
-    Biome, BlockKind, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line,
-    Passages, SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
+    Biome, Cover, Door, DoorKind, DoorStyle, Entity, Frame, Join, Layout, Line, Passages,
+    SOLID_TOP, SectorNode, Slat, Space, Street, StreetDoor, Structure, World,
     megastructure::LANDING_Z,
 };
 
 use crate::{
     scene::{Instance, LAMP_COLOR, Layer, Light, Scene, VIEW_DISTANCE, Viewer, instance, tumbling},
     street_furniture,
+    street_surfaces::StreetSurfaces,
     vision::LIGHT_HEIGHT,
 };
 
@@ -196,34 +197,14 @@ fn is_in_sight(space: &Space, door: &StreetDoor, eye: Vec2) -> bool {
 
 impl Scene {
     /// Floors dug into something solid, with their walls.
-    pub fn add_streets(&mut self, structure: &Structure, viewer: Viewer) {
-        /// How far people see into walls, so there must be something.
-        const BELOW_WALLS: f32 = 0.35;
-        let (Some(burrow), Some(tunnels)) = (&structure.layout.burrow, &structure.tunnels) else {
-            return;
-        };
-        let mut add = |shape: Slat, bottom: f32, top: f32, color: Vec3, layer: Layer| {
-            if shape.distance(viewer.eye.truncate()) < NEAR {
-                let size = (shape.half * 2.0).extend(top - bottom);
-                let (at, yaw) = (shape.middle.extend(bottom), shape.along.to_angle());
-                self.solid_cubes.push(instance(at, size, yaw, color, layer));
-            }
-        };
-        let color = vec3(0.34, 0.33, 0.32);
-        for floor in &burrow.platforms {
-            add(*floor, -1.0, 0.0, color, Layer::Platform);
-        }
-        for floor in &burrow.floors {
-            add(*floor, -0.5, 0.0, color, Layer::Platform);
-            add(floor.grow(BELOW_WALLS), -0.5, -0.03, color * 0.3, Layer::Platform);
-        }
-        // Only those facing the camera, as the others would cover the streets.
-        let height = BlockKind::Wall.shown_height();
-        for wall in &tunnels.walls[..tunnels.inside] {
-            if wall.along.perp().dot(viewer.camera.truncate() - wall.middle) > 0.0 {
-                add(*wall, 0.0, height, color * 0.8, Layer::StreetWall);
-            }
-        }
+    pub fn add_streets(
+        &mut self,
+        structure: &Structure,
+        viewer: Viewer,
+        surfaces: &StreetSurfaces,
+    ) {
+        let Some(burrow) = &structure.layout.burrow else { return };
+        surfaces.add(structure, viewer, &mut self.street_cubes, &mut self.solid_cubes);
         // Everyone has to see what is solid. The rest of it is among the decorations.
         let eye = viewer.eye.truncate();
         let near = burrow.furniture.iter().filter(|piece| piece.shape.distance(eye) < NEAR);

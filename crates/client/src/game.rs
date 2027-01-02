@@ -30,6 +30,7 @@ use crate::{
     scene::{Camera, EYE_HEIGHT, Instance, Layer, Light, MAX_FRAMES, MAX_LIGHTS, Scene, Viewer},
     sighting::{Sighting, Watcher},
     sounds::{Playing, Sound},
+    street_surfaces::StreetSurfaces,
     vision::{self, LIGHT_HEIGHT, LightMaps},
 };
 
@@ -188,6 +189,7 @@ pub struct Game {
     /// How much of the roof of each ship is there, 0..1.
     roofs: BTreeMap<Entity, f32>,
     doors_in_sight: DoorsInSight,
+    street_surfaces: StreetSurfaces,
     effects: Effects,
     heard: Heard,
     held: Held,
@@ -250,6 +252,7 @@ impl Game {
             decorator: Decorator::default(),
             roofs: BTreeMap::new(),
             doors_in_sight: DoorsInSight::default(),
+            street_surfaces: StreetSurfaces::default(),
             effects: Effects::default(),
             heard: Heard::default(),
             held: Held::default(),
@@ -743,12 +746,19 @@ impl Game {
                 hull: (roof == 1.0).then_some(hull),
             });
             if entities.structures[*on].tunnels.is_some() {
+                self.street_surfaces.update(&entities.structures[*on]);
                 self.doors_in_sight.update(view, *on, viewer, dt);
                 scene.uncovered.extend(self.doors_in_sight.uncovered(view, *on, frame));
             }
             scene.within(i + 1, |scene| {
                 if !is_ship {
-                    return scene.add_platform(view, *on, viewer, &self.doors_in_sight);
+                    return scene.add_platform(
+                        view,
+                        *on,
+                        viewer,
+                        &self.doors_in_sight,
+                        &self.street_surfaces,
+                    );
                 }
                 if roof < 1.0 {
                     scene.add_ship(view, *on, viewer);

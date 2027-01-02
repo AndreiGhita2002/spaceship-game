@@ -19,6 +19,7 @@ use sim::{
 
 use crate::feeds::Feed;
 use crate::passages::{self, DoorsInSight, Uncovered};
+use crate::street_surfaces::StreetSurfaces;
 use crate::{
     decor::Decorations,
     displays::{self, PanelId},
@@ -157,6 +158,8 @@ pub struct Scene {
     pub decorations: Arc<Decorations>,
     /// Drawn first.
     pub solid_cubes: Vec<Instance>,
+    /// Walls and floors of streets, see `street_surfaces.rs`.
+    pub street_cubes: Vec<Instance>,
     /// Drawn after everything solid, because creatures fade at the edge of vision.
     pub cubes: Vec<Instance>,
     pub cylinders: Vec<Instance>,
@@ -351,8 +354,9 @@ impl Scene {
         }
     }
 
-    fn instances(&mut self) -> [&mut Vec<Instance>; 9] {
+    fn instances(&mut self) -> [&mut Vec<Instance>; 10] {
         [
+            &mut self.street_cubes,
             &mut self.solid_cubes,
             &mut self.cubes,
             &mut self.cylinders,
@@ -447,10 +451,13 @@ impl Scene {
         platform: Entity,
         viewer: Viewer,
         doors: &DoorsInSight,
+        surfaces: &StreetSurfaces,
     ) {
         let opacity = viewer.deck_opacity(0);
         if opacity > 0.0 {
-            self.fading(opacity, |scene| scene.add_surface(world, platform, viewer, doors));
+            self.fading(opacity, |scene| {
+                scene.add_surface(world, platform, viewer, doors, surfaces);
+            });
         }
     }
 
@@ -460,10 +467,11 @@ impl Scene {
         platform: Entity,
         viewer: Viewer,
         doors: &DoorsInSight,
+        surfaces: &StreetSurfaces,
     ) {
         let layout = &world.entities.structures[platform].layout;
         if layout.burrow.is_some() {
-            self.add_streets(&world.entities.structures[platform], viewer);
+            self.add_streets(&world.entities.structures[platform], viewer, surfaces);
             return self.add_street_doors(world, platform, doors);
         }
         const DEPTH: f32 = 1.0;
