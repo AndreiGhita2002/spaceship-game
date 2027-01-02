@@ -343,6 +343,29 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   `how_dangerous_the_roof_is` in `tests/ways.rs` prints from how far away they notice people on the roof, and how long those survive.
 - Put one somewhere for pictures with `--enemy roof:6.2,-1` or `--enemy outside:-3.5,-5`.
 
+### Factions and NPC ships
+- Everyone who takes sides has a `Faction` (`factions.rs`), and ships too. Players are one like any other, so never ask whether someone is a
+  player to find out if they are an enemy: use `World::is_hostile`. Who is hostile to whom is a placeholder.
+- Stations only work for the faction of their ship (`World::may_use`), or for everyone if it has none. Whether people may take over ships is
+  undecided, and nothing else depends on it: `STATIONS_LOCKED` switches it off.
+- A ship with a `Captain` (`captains.rs`) does things by itself. That is no person, but what its crew agreed on. It has `orders`, which are `Goal`s, the
+  most important first. `World::goals` adds those that follow from how things are, like repairs and intruders.
+- Twice a second, goals become `Job`s, and each goes to whoever fits best (`World::assign`): importance, minus the way there, plus a bonus for who already
+  does it. The numbers are at the start of `captains.rs`. Each goal claims what it needs and the first one gets it, so `GoTo` before `Fight` is a ship that
+  defends itself while it travels, and the other way round it hunts.
+- Everyone in the crew has a `Duty` (`duties.rs`): the job and the way there. They use stations through `systems::operate`, with a `PlayerInput`, so
+  damage, dead pilots and occupied seats need no special cases. When they see or hear enemies, `minds.rs` takes over until they are calm. Those at stations
+  only report what they hear.
+- The crew has radios: what one of them knows about intruders, all do (`Captain::alarm`). Only some go and look.
+- **Whenever players get a new system on ships, add it for NPCs**: a `Job` in `World::jobs` if someone has to go there, and what they do in `at_station` in `duties.rs`.
+- Clone printers bring back dead crew of their own ship. Without one they stay dead.
+- No player close: `Captain::is_coarse`. Then the crew moves twice a second along the same routes (`World::leap`), without steps, and arrives at
+  the same time. Everything else stays the same. It depends on all players, as clients predict it.
+- `autopilot.rs` steers, with the same controls as players, around what is in the way.
+- Stubs, marked with TODO: gunners sit there but never shoot, `Scavenge` only flies close, nobody gets a `Fight` by themselves because radars don't show ships,
+  ships fly through each other, routes through tunnels, and fights that nobody sees. No sector has NPC ships yet.
+- Try it with `cargo run -- --debug --npc-ship -30,0:-30,80`, and `--state` prints what captains and crews are up to. The tests are in `tests/crews.rs`.
+
 ### Noises
 - `noises.rs` in the sim says what makes a `Noise`, where, in which direction and how far it reaches: `World::noise_of` for `Event`s, and
   `World::steps`. Nothing is stored. `World::hears` decides who hears it, the same for enemies and players: less far through walls, and

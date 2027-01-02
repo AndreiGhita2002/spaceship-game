@@ -7,9 +7,9 @@ use glam::Vec2;
 
 use crate::{
     DT, Debris, DoorKind, FlightMode, INVENTORY_SLOTS, Layout, Mood, Place, RadarMode, StationKind,
-    Usable, World, climb,
+    Usable, World, captains, climb,
     doors::AUTOMATIC_BLOCKED,
-    guns,
+    duties, guns,
     input::{Event, PlayerInput},
     limbs, minds, rope,
     ship::Hull,
@@ -31,7 +31,7 @@ const KNOCK_SPEED: f32 = 4.0;
 /// How far to the side those get at once who are thrown off something on a roof, in metres.
 const ROOF_DROP: f32 = 1.2;
 
-type Controls = BTreeMap<Entity, Steering>;
+pub(crate) type Controls = BTreeMap<Entity, Steering>;
 
 pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -> Vec<Event> {
     let mut events = Vec::new();
@@ -43,10 +43,12 @@ pub(crate) fn run(world: &mut World, inputs: &BTreeMap<PlayerId, PlayerInput>) -
             speeds.insert(person, std::mem::take(&mut body.vel)); // until they move
         }
     }
-    let controls = players(world, inputs, &speeds, &mut events);
+    let mut controls = players(world, inputs, &speeds, &mut events);
     let ways = Ways::default();
     npcs(world, &ways);
     events.extend(minds::act(world, &speeds, &ways));
+    captains::run(world);
+    events.extend(duties::run(world, &speeds, &ways, &mut controls));
     for (person, vel) in limbs::tumbles(world) {
         go(world, person, vel * DT);
     }
@@ -177,7 +179,9 @@ fn interact(world: &mut World, person: Entity) {
     }
     match world.in_reach(person) {
         Some((entity, Usable::Station(_))) => {
-            world.entities.stations[entity].user.get_or_insert(person);
+            if world.may_use(person, entity) {
+                world.entities.stations[entity].user.get_or_insert(person);
+            }
         }
         Some((entity, Usable::Door)) => {
             let door = &mut world.entities.doors[entity];
@@ -212,7 +216,8 @@ fn toggle_part(world: &mut World, person: Entity, part: usize) {
     }
 }
 
-fn operate(
+/// What someone at a station does with it. For players and NPCs.
+pub(crate) fn operate(
     world: &mut World,
     person: Entity,
     (station, kind): (Entity, StationKind),

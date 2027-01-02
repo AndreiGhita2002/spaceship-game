@@ -32,7 +32,7 @@ const STEP_IN: f32 = 2.0;
 
 /// Seconds to print someone.
 const PRINT_TIME: f32 = 10.0;
-/// Of players. When there are more, the oldest disappear.
+/// Of players, and the same number of NPCs. When there are more, the oldest disappear.
 const MAX_CORPSES: usize = 8;
 
 /// How much of a ship's air life support makes each second, how much is lost through each hole when
@@ -56,11 +56,19 @@ pub struct Turret {
     pub(crate) ready_at: u64,
 }
 
-/// Prints new bodies for dead players, one after the other.
+/// Who gets a new body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Printed {
+    Player(PlayerId),
+    /// An NPC in the crew of the ship, by their old body.
+    Crew(Entity),
+}
+
+/// Prints new bodies for dead players and the crew of NPC ships, one after the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Printer {
     /// Who is next, and how far it is, 0..1.
-    pub printing: Option<(PlayerId, f32)>,
+    pub printing: Option<(Printed, f32)>,
 }
 
 /// Keeps items, with the shots that are left in them.
@@ -102,7 +110,7 @@ impl World {
     /// How far the new body of a dead player is, 0..1, if one is being printed.
     pub fn printed(&self, player: PlayerId) -> Option<f32> {
         let mut jobs = self.entities.printers.values().filter_map(|printer| printer.printing);
-        jobs.find(|(who, _)| *who == player).map(|(_, progress)| progress)
+        jobs.find(|(who, _)| *who == Printed::Player(player)).map(|(_, progress)| progress)
     }
 }
 
@@ -219,29 +227,48 @@ pub(crate) fn swap(world: &mut World, person: Entity, locker: Entity, slot: usiz
     crew.shooting.reloading = None;
 }
 
-/// Dead players get new bodies. The old ones stay where they are.
+impl World {
+    /// Can this printer make a new body for someone: are they dead, and do they belong to the ship?
+    fn is_printable(&self, who: Printed, ship: Entity) -> bool {
+        match who {
+            Printed::Player(player) => self
+                .player(player)
+                .is_some_and(|person| !self.alive(person) && self.is_at_home(person, ship)),
+            Printed::Crew(person) => {
+                let duty = self.entities.duties.get(person);
+                duty.is_some_and(|duty| duty.ship == ship) && !self.alive(person)
+            }
+        }
+    }
+}
+
+/// The dead get new bodies, if their ship has a printer. The old ones stay where they are.
 pub(crate) fn printers(world: &mut World) {
     let all: Vec<Entity> = world.entities.printers.entities().collect();
     for entity in all {
         let before = world.entities.printers[entity].printing;
-        let is_dead = |world: &World, player: PlayerId| {
-            world.player(player).is_some_and(|person| !world.alive(person))
-        };
+        let ship = world.entities.places[entity].on;
         // They may have left, or started again without this.
-        let job = before.filter(|(player, _)| is_dead(world, *player)).or_else(|| {
-            let mut waiting = world.players.keys().copied();
-            let next =
-                waiting.find(|player| is_dead(world, *player) && world.printed(*player).is_none());
-            next.map(|player| (player, 0.0))
+        let job = before.filter(|(who, _)| world.is_printable(*who, ship)).or_else(|| {
+            let players = world.players.keys().map(|player| Printed::Player(*player));
+            let mut waiting = players.chain(world.crew_of(ship).map(Printed::Crew));
+            let is_next = |who: &Printed| {
+                let mut jobs = world.entities.printers.values().filter_map(|other| other.printing);
+                world.is_printable(*who, ship) && !jobs.any(|(other, _)| other == *who)
+            };
+            waiting.find(is_next).map(|who| (who, 0.0))
         });
-        let job = job.map(|(player, progress)| (player, progress + DT / PRINT_TIME));
+        let job = job.map(|(who, progress)| (who, progress + DT / PRINT_TIME));
         let done = job.filter(|(_, progress)| *progress >= 1.0);
         let printing = job.filter(|_| done.is_none());
         if printing != before {
             world.entities.printers[entity].printing = printing;
         }
-        if let Some((player, _)) = done {
-            print(world, player, world.entities.places[entity]);
+        let place = world.entities.places[entity];
+        match done {
+            Some((Printed::Player(player), _)) => print(world, player, place),
+            Some((Printed::Crew(person), _)) => print_crew(world, person, place),
+            None => {}
         }
     }
 }
@@ -260,6 +287,36 @@ fn print(world: &mut World, player: PlayerId, place: Place) {
     let bodies = world.entities.crews.iter().filter(|(_, crew)| crew.player.is_some());
     let corpses: Vec<Entity> =
         bodies.map(|(person, _)| person).filter(|person| !current.contains(person)).collect();
+    clear(world, &corpses);
+}
+
+/// The same for someone in the crew of an NPC ship.
+fn print_crew(world: &mut World, old: Entity, place: Place) {
+    let entities = &mut world.entities;
+    let (Some(duty), Some(faction)) = (entities.duties.remove(old), entities.factions.get(old))
+    else {
+        return;
+    };
+    let (faction, suit) = (*faction, entities.crews.get(old).map_or(0, |crew| crew.suit));
+    entities.minds.remove(old);
+    world.drop_carried(old);
+    let new = world.add_crewman(duty.ship, place, faction);
+    world.entities.crews[new].suit = suit;
+    if world.entities.bodies[old].is_lost() {
+        world.entities.despawn(old);
+    }
+    // Nobody else has neither a player nor a mind.
+    let entities = &world.entities;
+    let bodies = entities.crews.iter().filter(|(who, crew)| {
+        crew.player.is_none() && !entities.minds.has(*who) && !entities.duties.has(*who)
+    });
+    let corpses: Vec<Entity> =
+        bodies.map(|(who, _)| who).filter(|who| !world.alive(*who)).collect();
+    clear(world, &corpses);
+}
+
+/// Only the latest ones stay.
+fn clear(world: &mut World, corpses: &[Entity]) {
     for corpse in corpses.iter().take(corpses.len().saturating_sub(MAX_CORPSES)) {
         world.entities.despawn(*corpse);
     }

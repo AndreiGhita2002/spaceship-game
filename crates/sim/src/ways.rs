@@ -287,6 +287,33 @@ impl World {
         }
     }
 
+    /// Where someone gets to on their route within some time, without doing any steps.
+    pub(crate) fn leap(&self, person: Entity, route: &mut Route, pace: f32, seconds: f32) -> Place {
+        let mut here = self.entities.places[person];
+        let speed = self.speed(person) * pace;
+        let (layout, mut left) = (&self.entities.structures[here.on].layout, seconds);
+        while let Some(corner) = route.corners.first().copied().filter(|to| to.on == here.on) {
+            let way = corner.pos - here.pos;
+            let stairs = |place: Place| layout.stairs_at(place.deck, place.pos);
+            let speed = stairs(here).map_or(speed, |stairs| speed.min(stairs.fastest()));
+            // In short bits, as stairs can begin anywhere.
+            let bit = way.clamp_length_max((speed * left).min(0.25));
+            if speed * left < 1e-3 {
+                break;
+            }
+            left -= bit.length() / speed;
+            let next = self.walk(here, bit);
+            let stuck = next.pos.distance(here.pos) < bit.length() * 0.5;
+            here = next;
+            if way.distance(bit) < 1e-3 || stuck {
+                route.corners.remove(0);
+                let next = route.corners.first().copied();
+                route.corner_by = next.map_or(0, |next| self.due(person, here, next, pace));
+            }
+        }
+        here
+    }
+
     /// By when someone should have walked in a straight line, even if something held them up a bit.
     fn due(&self, person: Entity, from: Place, to: Place, pace: f32) -> u64 {
         let far = self.position(from).distance(self.position(to));

@@ -7,9 +7,9 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Anatomy, Body, Bullet, Burrow, Debris, Door, Feet, Frame, Layout, Locker, Machine, Mind,
-    NavMesh, NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof, RoofShape, Rope, Route,
-    Ship, Shooting, Slat, StationKind, Tunnels, Turret, Walls,
+    Anatomy, Body, Bullet, Burrow, Captain, Debris, Door, Duty, Faction, Feet, Frame, Layout,
+    Locker, Machine, Mind, NavMesh, NavPoint, OuterShape, Parts, Piece, Printer, Radar, Roof,
+    RoofShape, Rope, Route, Ship, Shooting, Slat, StationKind, Tunnels, Turret, Walls,
     megastructure::{Column, Obstacle},
     shapes::Shape,
     space::Solids,
@@ -17,11 +17,13 @@ use crate::{
 
 components! {
     /// Everything in the world. An entity is a
-    /// - ship: `Frame`, `Structure`, `Walls`, `Ship`, `Radar`
+    /// - ship: `Frame`, `Structure`, `Walls`, `Ship`, `Radar`, usually `Faction`, and `Captain` with a crew of NPCs
     /// - surface to walk on: `Frame`, `Structure`, `Walls`
     /// - person or creature: `Place`, `Anatomy`, `Parts`, `Body`, `Feet`, and `Crew` or `Npc`
     /// - person who is tied in: also `Rope`
+    /// - anyone who takes sides: also `Faction`
     /// - enemy: like a person, with all of `Crew`, `Npc` and `Mind`
+    /// - in the crew of an NPC ship: `Crew`, `Mind` and `Duty`
     /// - severed part: `Anatomy`, `Parts`, `Piece`, and `Place` unless someone carries it
     /// - station: `Place`, `Station`, and `Printer` or `Locker` for those
     /// - hatch or door: `Place`, `Door`
@@ -44,6 +46,9 @@ components! {
         ropes: Rope,
         npcs: Npc,
         minds: Mind,
+        factions: Faction,
+        captains: Captain,
+        duties: Duty,
         stations: Station,
         doors: Door,
         machines: Machine,
@@ -60,7 +65,8 @@ components! {
 // `Radar` and `Feet` have their own way.
 whole_components!(
     Frame, Structure, Walls, Ship, Place, Anatomy, Parts, Body, Piece, Crew, Rope, Npc, Mind,
-    Station, Door, Machine, Turret, Printer, Locker, Column, Obstacle, Debris, Bullet,
+    Faction, Captain, Duty, Station, Door, Machine, Turret, Printer, Locker, Column, Obstacle,
+    Debris, Bullet,
 );
 
 /// Where something is: on one of the entities with a `Structure`, relative to its `Frame`.

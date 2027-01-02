@@ -468,6 +468,7 @@ fn prompt(
         (Some((_, StationKind::Printer)), _) => "Leave clone printer",
         (Some((_, StationKind::Locker)), _) => "Close locker",
         (None, Some((station, Usable::Station(kind)))) => match kind {
+            _ if !world.may_use(me, station) => return Some("Locked".into()),
             _ if stations[station].user.is_some() => return Some("In use".into()),
             StationKind::Helm => "Pilot ship",
             StationKind::Radar => "Control radar",

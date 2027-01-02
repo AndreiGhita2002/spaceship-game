@@ -136,6 +136,9 @@ pub(crate) fn tumbles(world: &mut World) -> Vec<(Entity, Vec2)> {
 pub(crate) fn steps(world: &mut World) {
     let all: Vec<Entity> = world.entities.bodies.entities().collect();
     for person in all {
+        if world.is_coarse(person) {
+            continue;
+        }
         turn_hips(world, person);
         let (feet, cycle) = step(world, person);
         world.entities.bodies[person].cycle = cycle;
