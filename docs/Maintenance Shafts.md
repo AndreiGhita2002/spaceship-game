@@ -11,6 +11,17 @@ Things you encounter:
 - Sewer people (?)
 	- immune to acid
 
+Map gen constraints:
+- at least one 'main' path from entry to exit that trader vessels follow
+- a pirate hideout off the main paths
+	- send a smaller pirate vessel to patrol the paths looking for traders to plunder
+- a community of sewer people
+	- give you a quest to rescue their friends from the pirate hideout. If you do, you get permanent sewer people crewmate NPCs
+- A bug colony or two
+- a few old ship wrecks that can be scavenged
+	- a couple of small scavenger vessels that are looking for these wrecks and will start eating them if they find them
+
+
 Early map gen inspiration:
 ![[maintanance early gen.png]]
 ![[early world gen.png]]
