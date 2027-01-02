@@ -799,7 +799,8 @@ impl Game {
         scene.add_obstacles(view, &base);
         PassageLook::update(&mut self.passages, view);
         if let Some(look) = &self.passages {
-            scene.add_void_lights(&look.lights, &base, eye);
+            let time = clock(view.tick, self.now());
+            scene.add_void_lights(&look.lights, &base, eye, time);
             if settings.debug {
                 let on_foot = entities.structures[place.on].tunnels.is_some();
                 scene.add_passage_plan(look, &base, eye, on_foot);

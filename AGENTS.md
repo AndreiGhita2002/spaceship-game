@@ -638,7 +638,10 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
 - `street_floors.rs` puts flat things into floors. `street_hanging.rs` has what hangs from the ceiling, which is higher than the walls are drawn. That is
   `Layer::StreetHanging`, with a pipeline that doesn't write depth, drawn after floors and walls but before people, so it never covers anybody. It
   fades around the player (`is_hanging_left_out` in `scene.wgsl`).
-- `passages.rs` in `render` lights the edges of the void, and in debug mode draws where streets, rooms, docks (purple) and exits (red) will be. It makes
+- `void_lights.rs` in `render` lights the void: a few big panels along its edge (`big_lamps`), dark in between, and where streets reach it a small lamp
+  and markers, which are blue along the platforms of docks and white beside other openings (`Place`). Some are missing, dead or flicker (`State`). Only
+  the closest `MAX_LIGHTS` lamps give light (`Scene::pick_lamps`). Taller walls around the void were tried, and are on the branch `tall-walls`.
+- `passages.rs` in `render` draws the doors of streets, and in debug mode where streets, rooms, docks (purple) and exits (red) will be. It makes
   the map again from `World::sector`, and shows more than what is in the world. See a map from `mapgen` in the game with
   `cargo run -- --debug --biome maintenance_access --seed 2`.
 

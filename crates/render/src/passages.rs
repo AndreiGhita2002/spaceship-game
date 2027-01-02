@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// How high the floors of streets are. Matches scene.wgsl.
-const STREETS: f32 = LANDING_Z;
+pub const STREETS: f32 = LANDING_Z;
 /// Where everything solid is cut off, just above the walls of streets.
 pub const TOP: f32 = STREETS + 1.32;
 /// Streets further away than this aren't drawn.
@@ -65,12 +65,12 @@ impl PassageLook {
         if old.as_ref().is_some_and(|old| old.node == node) {
             return;
         }
-        *old = (node.biome == Biome::MaintenanceAccess).then(|| Self::new(node));
+        *old = (node.biome == Biome::MaintenanceAccess).then(|| Self::new(node, world));
     }
 
-    fn new(node: SectorNode) -> Self {
+    fn new(node: SectorNode, world: &World) -> Self {
         let map = Passages::new(node);
-        Self { node, lights: VoidLights::new(&map), map }
+        Self { node, lights: VoidLights::new(&map, world), map }
     }
 }
 

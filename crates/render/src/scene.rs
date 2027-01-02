@@ -1180,13 +1180,15 @@ impl Scene {
 
     /// Keeps only the lamps closest to the player, as the shaders can't handle all of them.
     pub fn pick_lamps(&mut self, eye: Vec3) {
-        self.lamps.sort_by(|a, b| a.pos.distance(eye).total_cmp(&b.pos.distance(eye)));
+        // From where they still reach. Small ones must not push out big ones that are further away.
+        let far = |lamp: &Light| lamp.pos.distance(eye) - lamp.range;
+        self.lamps.sort_by(|a, b| far(a).total_cmp(&far(b)));
         let Some(first_dropped) = self.lamps.get(MAX_LIGHTS) else { return };
         // Fade out by the distance where lamps get dropped, so they never pop.
-        let limit = first_dropped.pos.distance(eye);
+        let (limit, fade) = (far(first_dropped), first_dropped.pos.distance(eye) * 0.2);
         self.lamps.truncate(MAX_LIGHTS);
         for lamp in &mut self.lamps {
-            lamp.color *= ((1.0 - lamp.pos.distance(eye) / limit) * 5.0).min(1.0);
+            lamp.color *= ((limit - far(lamp)) / fade).min(1.0);
         }
     }
 
