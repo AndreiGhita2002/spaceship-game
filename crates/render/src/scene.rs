@@ -160,6 +160,9 @@ pub struct Scene {
     pub solid_cubes: Vec<Instance>,
     /// Walls and floors of streets, see `street_surfaces.rs`.
     pub street_cubes: Vec<Instance>,
+    /// Of doors there.
+    pub street_cylinders: Vec<Instance>,
+    pub street_wedges: Vec<Instance>,
     /// Drawn after everything solid, because creatures fade at the edge of vision.
     pub cubes: Vec<Instance>,
     pub cylinders: Vec<Instance>,
@@ -354,9 +357,11 @@ impl Scene {
         }
     }
 
-    fn instances(&mut self) -> [&mut Vec<Instance>; 10] {
+    fn instances(&mut self) -> [&mut Vec<Instance>; 12] {
         [
             &mut self.street_cubes,
+            &mut self.street_cylinders,
+            &mut self.street_wedges,
             &mut self.solid_cubes,
             &mut self.cubes,
             &mut self.cylinders,

@@ -102,6 +102,27 @@ impl PassageLook {
     }
 }
 
+/// What a part of a door is made of. Numbers must match `streets.wgsl`.
+#[derive(Clone, Copy)]
+enum Finish {
+    /// For lights.
+    Plain,
+    /// Paint that comes off at the edges.
+    Chipped,
+    Brushed,
+    /// Of frames and arms.
+    Rough,
+    /// Round, like on a lathe.
+    Turned,
+    Window,
+}
+
+impl Finish {
+    fn on(self, part: Instance) -> Instance {
+        Instance { material: self as u8 as f32, ..part }
+    }
+}
+
 /// How much of each door close to the player is drawn, from 0 to 1, so that they fade when they get into or out of sight.
 #[derive(Default)]
 pub struct DoorsInSight(BTreeMap<Entity, f32>);
@@ -222,20 +243,22 @@ impl Scene {
                 && place.on == on
                 && let Some(wear) = in_sight.0.get(&entity)
             {
-                let firsts = [self.solid_cubes.len(), self.cylinders.len(), self.wedges.len()];
+                let firsts = [&self.street_cubes, &self.street_cylinders, &self.street_wedges];
+                let firsts = firsts.map(Vec::len);
                 self.add_street_door(door, &street_door);
-                let cubes = self.solid_cubes[firsts[0]..].iter_mut();
-                let parts = cubes.chain(&mut self.cylinders[firsts[1]..]);
-                let parts = parts.chain(&mut self.wedges[firsts[2]..]);
+                let cubes = self.street_cubes[firsts[0]..].iter_mut();
+                let parts = cubes.chain(&mut self.street_cylinders[firsts[1]..]);
+                let parts = parts.chain(&mut self.street_wedges[firsts[2]..]);
                 parts.for_each(|part| part.wear = *wear);
             }
         }
     }
 
-    fn add_door_box(&mut self, shape: Slat, [from, to]: [f32; 2], color: Vec3) {
+    fn add_door_box(&mut self, shape: Slat, [from, to]: [f32; 2], color: Vec3, finish: Finish) {
         let (at, size) = (shape.middle.extend(from), (shape.half * 2.0).extend(to - from));
         let yaw = shape.along.to_angle();
-        self.solid_cubes.push(instance(at, size, yaw, color, Layer::StreetDoor));
+        let part = instance(at, size, yaw, color, Layer::StreetDoor);
+        self.street_cubes.push(finish.on(part));
     }
 
     fn add_street_door(&mut self, door: &Door, street_door: &StreetDoor) {
@@ -246,9 +269,9 @@ impl Scene {
         let lit = if door.opening { OPEN } else { SHUT };
         for post in street_door.posts() {
             let top = frame_height(door, *style);
-            self.add_door_box(post, [0.0, top], FRAME);
+            self.add_door_box(post, [0.0, top], FRAME, Finish::Rough);
             let light = Slat { half: post.half * Vec2::new(0.5, 0.6), ..post };
-            self.add_door_box(light, [top, top + 0.04], lit);
+            self.add_door_box(light, [top, top + 0.04], lit, Finish::Plain);
         }
         let threshold = (shape.half * Vec2::new(2.0, 3.6)).extend(0.02);
         let (at, yaw) = (shape.middle.extend(0.0), shape.along.to_angle());
@@ -262,29 +285,29 @@ impl Scene {
 
     /// Two thin panels with a window each.
     fn add_panels(&mut self, door: &Door, height: f32) {
-        const PANEL: Vec3 = vec3(0.5, 0.56, 0.58);
+        const PANEL: Vec3 = vec3(0.37, 0.415, 0.43);
         const WINDOW: Vec3 = vec3(0.1, 0.17, 0.2);
         for panel in door.solid() {
-            self.add_door_box(panel, [0.0, height], PANEL);
+            self.add_door_box(panel, [0.0, height], PANEL, Finish::Chipped);
             let window = panel.half * Vec2::new(0.6, 1.0) + Vec2::new(0.0, 0.008);
-            self.add_door_box(Slat { half: window, ..panel }, [0.62, 1.12], WINDOW);
+            self.add_door_box(Slat { half: window, ..panel }, [0.62, 1.12], WINDOW, Finish::Window);
         }
     }
 
     /// Two halves with a lock across the gap between them. It turns first, and then goes along with one of them.
     fn add_halves(&mut self, door: &Door, shape: &Slat, height: f32, lit: Vec3) {
         const LOCK: Vec3 = vec3(0.5, 0.12, 0.06);
-        const HALF: Vec3 = vec3(0.45, 0.3, 0.13);
+        const HALF: Vec3 = vec3(0.37, 0.25, 0.115);
         for half in door.solid() {
-            self.add_door_box(half, [0.0, LOW - LOCK.z], HALF);
-            self.add_door_box(half, [LOW, height], HALF);
+            self.add_door_box(half, [0.0, LOW - LOCK.z], HALF, Finish::Chipped);
+            self.add_door_box(half, [LOW, height], HALF, Finish::Chipped);
         }
         let turn = shape.along.to_angle() + door.unlocked() * FRAC_PI_2;
         let pos = shape.middle + shape.along * shape.half.x * door.apart();
         if door.apart() < 0.9 {
             for z in [LOW - LOCK.z, height] {
                 let lock = instance(pos.extend(z), LOCK, turn, lit, Layer::StreetDoor);
-                self.solid_cubes.push(lock);
+                self.street_cubes.push(lock);
             }
         }
     }
@@ -302,10 +325,10 @@ impl Scene {
         let [width, thick] = (leaf.half * 2.0).to_array();
         // What is above and below the hole that it closes.
         let sill = Slat { half: Vec2::new(shape.half.x, POST_DEPTH - 0.02), ..*shape };
-        self.add_door_box(sill, [0.0, SILL], FRAME);
+        self.add_door_box(sill, [0.0, SILL], FRAME, Finish::Rough);
         let beam = Slat { half: Vec2::new(shape.half.x, POST_DEPTH + BEAM_OUT), ..*shape };
         let top = frame_height(door, DoorStyle::Heavy) - 0.03;
-        self.add_door_box(beam, [SILL + width - 0.03, top], FRAME * 0.92);
+        self.add_door_box(beam, [SILL + width - 0.03, top], FRAME * 0.92, Finish::Rough);
 
         // It is round, so there are plates in all corners, which reach a bit further than its edge.
         const OVERLAP: f32 = 0.05;
@@ -319,10 +342,11 @@ impl Scene {
                     + out * (PLATES[0] + PLATES[1]) * 0.5;
                 let size = vec3(leg, leg, (PLATES[1] - PLATES[0]) * 0.5);
                 let plate = instance(at, size, 0.0, FRAME * 0.85, Layer::StreetDoor);
+                let plate = Finish::Rough.on(plate);
                 // Wedges are open at the bottom, so there is one for each side.
                 for (x, y) in [(inwards, to_middle), (to_middle, inwards)] {
                     let turned = Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y)));
-                    self.wedges.push(Instance { rotation: turned.to_array(), ..plate });
+                    self.street_wedges.push(Instance { rotation: turned.to_array(), ..plate });
                 }
             }
         }
@@ -334,28 +358,32 @@ impl Scene {
         // What the arms turn around. As deep as they are apart, so that both reach it.
         let hinge = (leaf.middle - leaf.along * width * 0.5).extend(middle.z);
         let knuckle = vec3(0.1, thick + 0.22, 0.34);
-        self.solid_cubes.push(tumbling(hinge, knuckle, swung, ARM, Layer::StreetDoor));
+        let part = tumbling(hinge, knuckle, swung, ARM, Layer::StreetDoor);
+        self.street_cubes.push(Finish::Rough.on(part));
         for side in [-1.0, 1.0] {
             // Cylinders are open at the bottom, so there is one for each side.
             let facing = swung * Quat::from_rotation_x(-FRAC_PI_2 * side);
             let out = swung * Vec3::Y * side;
-            let mut round = |size: f32, from: f32, to: f32, color: Vec3| {
+            let mut round = |size: f32, from: f32, to: f32, color: Vec3, finish: Finish| {
                 let size = vec3(size, size, to - from);
                 let at = middle + out * (from + to) * 0.5;
-                self.cylinders.push(tumbling(at, size, facing, color, Layer::StreetDoor));
+                let part = tumbling(at, size, facing, color, Layer::StreetDoor);
+                self.street_cylinders.push(finish.on(part));
             };
-            round(width, 0.0, thick * 0.5, DISK);
+            round(width, 0.0, thick * 0.5, DISK, Finish::Turned);
             let face = thick * 0.5;
-            round(width * 0.78, face, face + 0.025, DISK * 1.35);
-            round(0.24, face, face + 0.11, ARM);
-            round(0.14, face, face + 0.14, lit);
+            round(width * 0.78, face, face + 0.025, DISK * 1.35, Finish::Turned);
+            round(0.24, face, face + 0.11, ARM, Finish::Brushed);
+            round(0.14, face, face + 0.14, lit, Finish::Plain);
             let bar = vec3(width + 0.14, 0.05, 0.12);
             let at = middle + out * (face + 0.035);
-            self.solid_cubes.push(tumbling(at, bar, turned, BAR, Layer::StreetDoor));
+            let part = tumbling(at, bar, turned, BAR, Layer::StreetDoor);
+            self.street_cubes.push(Finish::Brushed.on(part));
             let to_hinge = swung * Vec3::NEG_X * width * 0.25;
             let arm = vec3(width * 0.5, 0.05, 0.16);
             let at = middle + out * (face + 0.085) + to_hinge;
-            self.solid_cubes.push(tumbling(at, arm, swung, ARM, Layer::StreetDoor));
+            let part = tumbling(at, arm, swung, ARM, Layer::StreetDoor);
+            self.street_cubes.push(Finish::Rough.on(part));
         }
     }
 

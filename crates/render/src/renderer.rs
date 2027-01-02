@@ -528,6 +528,8 @@ pub struct Renderer {
     wedge: Mesh,
     solid_cubes: DynamicBuffer,
     street_cubes: DynamicBuffer,
+    street_cylinders: DynamicBuffer,
+    street_wedges: DynamicBuffer,
     decorations: DynamicBuffer,
     round_decorations: DynamicBuffer,
     /// Boxes and cylinders.
@@ -807,6 +809,8 @@ impl Renderer {
             wedge: Mesh::new(&device, mesh::wedge()),
             solid_cubes: DynamicBuffer::new(&device),
             street_cubes: DynamicBuffer::new(&device),
+            street_cylinders: DynamicBuffer::new(&device),
+            street_wedges: DynamicBuffer::new(&device),
             decorations: DynamicBuffer::new(&device),
             round_decorations: DynamicBuffer::new(&device),
             hanging: [(); 2].map(|_| DynamicBuffer::new(&device)),
@@ -893,6 +897,8 @@ impl Renderer {
                 pass.set_bind_group(0, globals, &[]);
                 draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
                 draw_mesh(&mut pass, &self.cube, &self.street_cubes);
+                draw_mesh(&mut pass, &self.cylinder, &self.street_cylinders);
+                draw_mesh(&mut pass, &self.wedge, &self.street_wedges);
                 draw_mesh(&mut pass, &self.wall, &self.walls);
                 draw_mesh(&mut pass, &self.wedge, &self.wedges);
                 draw_mesh(&mut pass, &self.wall, &self.material_walls);
@@ -932,6 +938,8 @@ impl Renderer {
             draw_materials(&mut pass, &self.material_pipelines);
             pass.set_pipeline(&self.street_pipelines[0]);
             draw_mesh(&mut pass, &self.cube, &self.street_cubes);
+            draw_mesh(&mut pass, &self.cylinder, &self.street_cylinders);
+            draw_mesh(&mut pass, &self.wedge, &self.street_wedges);
             pass.set_pipeline(&self.scene_pipeline);
             draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
             // Not in the other passes: they are in front of walls and floors, and people hardly
@@ -962,6 +970,8 @@ impl Renderer {
                 draw_materials(&mut pass, &self.material_feed_pipelines);
                 pass.set_pipeline(&self.street_pipelines[1]);
                 draw_mesh(&mut pass, &self.cube, &self.street_cubes);
+                draw_mesh(&mut pass, &self.cylinder, &self.street_cylinders);
+                draw_mesh(&mut pass, &self.wedge, &self.street_wedges);
                 pass.set_pipeline(solid);
                 draw_mesh(&mut pass, &self.cube, &self.solid_cubes);
                 draw_mesh(&mut pass, &self.wedge, &self.wedges);
@@ -1089,6 +1099,8 @@ impl Renderer {
         let (device, queue) = (&self.device, &self.queue);
         self.solid_cubes.write(device, queue, &frame.scene.solid_cubes);
         self.street_cubes.write(device, queue, &frame.scene.street_cubes);
+        self.street_cylinders.write(device, queue, &frame.scene.street_cylinders);
+        self.street_wedges.write(device, queue, &frame.scene.street_wedges);
         if !Arc::ptr_eq(&self.shown_decorations, &frame.scene.decorations) {
             let Decorations { cubes, cylinders, hanging } = &*frame.scene.decorations;
             self.decorations.write(device, queue, cubes);

@@ -96,8 +96,17 @@ fn vs_scene(
         let angle = atan2(middle.y, middle.x) + pos.x * bend;
         out.surface = vec2<f32>(angle * size_opacity.x / bend, local.z);
     }
+    if i32(pos_layer.w) == STREET_DOOR {
+        // In the space of each part, so that its material moves along.
+        let a = frame.turn;
+        out.turn = vec4<f32>(a.w * rotation.xyz + rotation.w * a.xyz + cross(a.xyz, rotation.xyz), a.w * rotation.w - dot(a.xyz, rotation.xyz));
+        out.attached = own;
+    }
     out.torn = torn;
     out.on_wall = vec4<f32>(pos.xz, 1.0, 1.0) * size_opacity.xzxz;
+    if out.layer == STREET_DOOR {
+        out.on_wall = vec4<f32>(size_opacity.xyz, 0.0);
+    }
     if out.layer == STREET_DETAIL {
         // See `on_street_wall`.
         let away = rotate(frame.turn, rotate(rotation, vec3<f32>(0.0, 1.0, 0.0)));
@@ -879,7 +888,8 @@ fn fs_material(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     return shade(in, front, edge, outer, normal, surface);
 }
 
-// Walls and floors of streets, which are only made of what is in streets.wgsl. The material is the number of their look.
+// Walls, floors and doors of streets, which are only made of what is in streets.wgsl. The material is the number of their look,
+// or of the finish of a part of a door.
 @fragment
 fn fs_street(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     let edge = cut_out(in);
@@ -887,6 +897,12 @@ fn fs_street(in: VsOut, @builtin(front_facing) front: bool) -> Pixel {
     var normal = outer;
     var surface = Surface(in.color.rgb, normal, vec3<f32>(0.0), 20.0, vec3<f32>(0.0));
     let is_floor = in.layer == PLATFORM && outer.z > 0.5;
+    if front && in.layer == STREET_DOOR && i32(in.material.x) != PLAIN_PART {
+        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+        let far = distance(in.world, globals.camera.xyz);
+        surface = door_surface(i32(in.material.x), in.color.rgb, in.attached, rotate(back, outer), in.on_wall.xyz, far);
+        normal = rotate(in.turn, surface.normal);
+    }
     if front && (is_floor || (in.layer == STREET_WALL && outer.z < 0.5)) {
         let back = vec4<f32>(-in.turn.xyz, in.turn.w);
         var spot = spot_at(in.attached, in.surface, rotate(back, outer), distance(in.world, globals.camera.xyz));

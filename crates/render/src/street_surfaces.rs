@@ -21,26 +21,28 @@ const SMALL: f32 = 60.0;
 /// Their numbers must match `streets.wgsl`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Look {
-    Cast,
-    Tiled,
+    /// Large and smooth.
+    Panels,
+    Pressed,
     Plated,
     Painted,
-    Bricks,
+    /// Strips that lie over each other.
+    Lapped,
     Ribbed,
 }
 
 impl Look {
     const ALL: [Self; 6] =
-        [Self::Cast, Self::Tiled, Self::Plated, Self::Painted, Self::Bricks, Self::Ribbed];
+        [Self::Panels, Self::Pressed, Self::Plated, Self::Painted, Self::Lapped, Self::Ribbed];
 
     /// Only where nothing else is drawn, like at the top of walls.
     fn color(self) -> Vec3 {
         match self {
-            Self::Cast => vec3(0.33, 0.33, 0.32),
-            Self::Tiled => vec3(0.36, 0.37, 0.37),
+            Self::Panels => vec3(0.34, 0.35, 0.36),
+            Self::Pressed => vec3(0.26, 0.27, 0.29),
             Self::Plated => vec3(0.27, 0.28, 0.3),
             Self::Painted => vec3(0.35, 0.36, 0.35),
-            Self::Bricks => vec3(0.29, 0.28, 0.27),
+            Self::Lapped => vec3(0.29, 0.3, 0.3),
             Self::Ribbed => vec3(0.3, 0.31, 0.32),
         }
     }
@@ -165,10 +167,11 @@ impl Sections {
         }
         for section in small {
             let plated = !others(&looks, section).contains(&Look::Plated);
-            looks[section] = Some(if plated { Look::Plated } else { Look::Cast });
+            looks[section] = Some(if plated { Look::Plated } else { Look::Panels });
         }
         let looks = looks.into_iter().enumerate();
-        new.looks = looks.map(|(i, look)| (look.unwrap_or(Look::Cast), new.direction(i))).collect();
+        new.looks =
+            looks.map(|(i, look)| (look.unwrap_or(Look::Panels), new.direction(i))).collect();
         Some((new, heavy))
     }
 

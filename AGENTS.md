@@ -597,6 +597,9 @@ Chrome is stricter about WGSL than native: a shader that works natively can leav
   by what floors touch, and remembers all walls and floors. How they look is in `streets.wgsl`, in a shader of its own (`fs_street`) with a few cheap patterns, as all
   materials together are too slow in Chrome: there these take 0.2 ms at most. Keep it that way, and never use red, amber or green. Floors lie over each other where streets meet, so
   a section has one direction for all of its streets, or they would flicker. Rooms have their own, and are a millimetre higher.
+  All of them are metal, like inside a ship. Tiles and concrete are for later biomes.
+- Parts of street doors are made of a `Finish` (`passages.rs` of `render`), which `door_surface` in `streets.wgsl` draws in the space of each part, so patterns move and
+  turn along with it. Keep paint dull enough that it isn't washed out right below a lamp.
 - The client only draws networks closer than `NEAR`. The shadows of ceiling lights are worked out when they are first needed (`LightMaps`).
 - Such a surface has a `Burrow` (`burrow.rs`) in its `Layout`: only a list of floors, dug into something solid. Its walls are wherever floors
   end (`Tunnels`). They aren't segments, so nothing breaks them, and `World::blocks` doesn't know them: ask `Space` (see Lines).
